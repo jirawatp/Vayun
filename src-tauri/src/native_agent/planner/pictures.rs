@@ -462,26 +462,38 @@ impl Shown {
             .ok_or(INVALID)?;
         let text = user["content"].take();
         user["content"] = json!([{"type":"text","text":text}, image]);
-        let mut wire = serde_json::to_string(&body).map_err(|_| INVALID)?;
-        // Every quote in a text is escaped, so only the empty field itself matches.
-        let at = wire
-            .find(slot)
-            .filter(|at| wire.rfind(slot) == Some(*at))
-            .ok_or(INVALID)?;
-        if wire.len() + picture.size() > MAX_REQUEST {
+        let text = serde_json::to_string(&body).map_err(|_| INVALID)?;
+        if text.len() + picture.size() > MAX_REQUEST {
             return Err(TOO_LARGE);
         }
-        wire.insert_str(at + slot.len() - 1, &(head + &picture.data));
-        Ok(wire)
+        fill(&text, slot, &head, &picture.data).ok_or(INVALID)
     }
 
-    fn realtime(&self, longest: u32, stop: &AtomicBool) -> Result<String, &'static str> {
+    fn realtime(&mut self, longest: u32, stop: &AtomicBool) -> Result<String, &'static str> {
         if longest == 0 && self.png.len() <= REALTIME {
-            return Ok(self.png.clone());
+            return Ok(std::mem::take(&mut self.png));
         }
         let jpeg = self.jpeg(&Recipe::realtime(longest), stop)?.ok_or(NO_PICTURE)?;
         Ok(jpeg.data.into_owned())
     }
+}
+
+/// Puts a picture into the one empty field `slot` of a request in JSON. Base64 needs no escape there, so its letters are
+/// copied once and nothing else walks over them.
+pub(super) fn fill(text: &str, slot: &str, head: &str, data: &str) -> Option<String> {
+    // Every quote in a text is escaped, so only the empty field itself matches.
+    let at = text.find(slot).filter(|at| text.rfind(slot) == Some(*at))? + slot.len() - 1;
+    let mut wire = String::with_capacity(text.len() + head.len() + data.len());
+    for part in [&text[..at], head, data, &text[at..]] {
+        wire.push_str(part);
+    }
+    Some(wire)
+}
+
+/// A request in OpenAI's form with a window's PNG in its empty address.
+pub(super) fn with_png(body: &Value, png: &str) -> Option<String> {
+    let text = serde_json::to_string(body).ok()?;
+    fill(&text, r#""url":"""#, "data:image/png;base64,", png)
 }
 
 fn longest(set: Option<&str>) -> u32 {
@@ -490,7 +502,7 @@ fn longest(set: Option<&str>) -> u32 {
 
 /// A request for a realtime model, whose texts go in messages of their own, and its picture as base64.
 pub(super) fn realtime(request: Request, stop: &AtomicBool) -> Result<(Value, Expect, Option<String>), &'static str> {
-    let Request::Picture(shown) = request else {
+    let Request::Picture(mut shown) = request else {
         let (body, expect) = request.text()?;
         return Ok((body, expect, None));
     };

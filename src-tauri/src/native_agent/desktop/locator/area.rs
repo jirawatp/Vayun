@@ -42,14 +42,17 @@ pub(in crate::native_agent) enum Refused {
     Answer(String),
 }
 
+/// From red, green and blue, until a stop.
+type ReadText = fn(&[u8], [u32; 2], &dyn Fn() -> bool) -> Result<Lines>;
+
 struct Tools {
-    text: fn(&[u8], [u32; 2]) -> Result<Lines>,
+    text: ReadText,
     /// The mode of this program that makes them, if any.
     frames: Option<&'static str>,
 }
 
 const TOOLS: Tools = Tools {
-    text: ocr::lines,
+    text: ocr::lines_of,
     frames: Some(MODE),
 };
 
@@ -155,7 +158,9 @@ impl Scene {
         let area = wanted.region;
         let mut place = None;
         let no = |end: End, place| Refused::Answer(end.not_run(place));
-        let picture = self.picture(bytes, self.now()).map_err(|end| no(end, place))?;
+        let picture = self.picture(bytes, self.now());
+        check_cancel(&cancel).map_err(task)?;
+        let picture = picture.map_err(|end| no(end, place))?;
         let size = picture.size.map(|side| side as i32);
         let [_, _, width, height] = self.live.image.rect;
         let scale = f64::from(width.max(1)) / f64::from(size[0]);
@@ -215,11 +220,13 @@ impl Scene {
     fn picture(&self, bytes: &[u8], at: Duration) -> std::result::Result<Picture, End> {
         let lost = |why: &str| End::new(Why::NoPicture, why);
         let (rgb, size) = locator::decode(bytes).ok_or_else(|| lost("it could not be decoded"))?;
+        // Not the input monitor: only `untouched` can tell the echo of our own click from a touch.
+        let lines = (self.tools.text)(&rgb, size, &|| check_cancel(&self.cancel).is_err());
         Ok(Picture {
             size,
             rgb,
             at,
-            lines: Some((self.tools.text)(bytes, size).map_err(lost)?),
+            lines: Some(lines.map_err(lost)?),
             sequence: 0,
         })
     }

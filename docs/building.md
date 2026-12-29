@@ -63,6 +63,15 @@ earlier versions from an installation that it updates.
 Once that has run, `scripts\build-windows-app.ps1 -Package` builds `vayun.exe` again with its files beside it, without
 an installer. It uses the notices, `vayun-mcp.exe` and the speech libraries that are already in `build\`.
 
+The Windows scripts pass [`native-release.toml`](../src-tauri/native-release.toml) to Cargo. It links each program in
+one step (link-time optimization) that leaves out what the program never calls. A plain `cargo build --release` skips
+this step and makes a larger program. In a cross build the largest compiler process needed about 3 GiB of memory with
+and without it, for a library of Windows bindings. The rest of the build stayed at or below 2.1 GiB.
+
+On Windows the app's pages may call the app's own commands and use Tauri's events, nothing else, and the build
+leaves Tauri's other commands out. A page that needs one of them needs its permission in
+[`capabilities/windows.json`](../src-tauri/capabilities/windows.json), and in `default.json` for macOS and Linux.
+
 `scripts\build-exe.ps1 -NativeRuntime` builds a separate test installer for an empty virtual machine. It is
 described in [Moving Vayun to Rust](rust-migration.md#isolated-native-windows-development-package).
 

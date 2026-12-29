@@ -50,8 +50,10 @@ pub(super) use takeover::Front;
 
 #[cfg(windows)]
 use crate::accessibility::Call;
+#[cfg(all(test, windows))]
+pub(crate) use driver::tally;
 #[cfg(windows)]
-use driver::Driver;
+use driver::{Access, Driver, Spare};
 #[cfg(windows)]
 pub(in crate::native_agent) use first::FirstWindow;
 #[cfg(windows)]
@@ -109,6 +111,27 @@ pub(super) fn refusal(action: &Value) -> Option<&'static str> {
     {
         let _ = action;
         None
+    }
+}
+
+/// Where the windows of a worker are, for as long as its driver runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Side {
+    Front,
+    /// Pictures of one window that may be covered.
+    Covered,
+    /// The same, and input for that window alone.
+    Direct,
+}
+
+#[cfg(windows)]
+impl Side {
+    fn access(self) -> Access {
+        match self {
+            Self::Front => Access::Foreground,
+            Self::Covered => Access::Background,
+            Self::Direct => Access::Directed,
+        }
     }
 }
 
@@ -229,8 +252,15 @@ pub(super) struct Desktop {
     shared: Option<String>,
     #[cfg(windows)]
     driver: Option<Driver>,
+    /// The driver of this task before its first step. It counts as none: nothing was asked of it.
+    #[cfg(windows)]
+    spare: Option<Spare>,
     #[cfg(windows)]
     last_start: Option<Instant>,
+    /// That driver did not fail: its task was over. The next one may start at once, and the wait after a failure still
+    /// counts from that start, as if the driver had gone on.
+    #[cfg(windows)]
+    ended_well: bool,
     #[cfg(windows)]
     seen: Option<Observation>,
     #[cfg(windows)]
@@ -263,13 +293,6 @@ pub(crate) fn running_applications() -> Result<Vec<String>> {
     Driver::running_applications(&driver_program()?, budget, &Arc::new(AtomicBool::new(false)))
 }
 
-/// The same names for a task that is about to start. It waits for a short time only, and stops with the task.
-#[cfg(windows)]
-pub(super) fn apps_at_start(cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
-    check_cancel(cancelled)?;
-    Driver::running_applications(&driver_program()?, Duration::from_secs(5), cancelled)
-}
-
 /// The program to start as the computer-use driver: this very program, which
 /// has the driver as a second mode. No other file is looked for.
 #[cfg(windows)]
@@ -288,7 +311,11 @@ impl Desktop {
             #[cfg(windows)]
             driver: None,
             #[cfg(windows)]
+            spare: None,
+            #[cfg(windows)]
             last_start: None,
+            #[cfg(windows)]
+            ended_well: false,
             #[cfg(windows)]
             seen: None,
             #[cfg(windows)]
@@ -314,21 +341,62 @@ impl Desktop {
         }
     }
 
-    /// The driver of an ordinary task, started before its first step. It is
-    /// asked for nothing but what it can do. None: that step starts one.
-    pub(super) fn warm(door: Door, cancelled: &Arc<AtomicBool>) -> Option<Self> {
-        if cfg!(test) {
-            return None; // a test has no driver beside it
-        }
+    /// Starts the driver of a task that begins, so that its first step need not wait for it. Nobody waits here, and it
+    /// is asked for nothing but what it can do. Without it that step starts one, and tells what went wrong.
+    pub(super) fn warm(desktop: &mut Option<Self>, door: Door, side: Side) {
         #[cfg(windows)]
         {
-            let mut desktop = Self::with_door(door);
-            desktop.connect(cancelled).is_ok().then_some(desktop)
+            // Most tests have no driver beside them. One that counts does.
+            #[cfg(test)]
+            if driver::tally::here().is_none() {
+                return;
+            }
+            let desktop = desktop.get_or_insert_with(|| Self::with_door(door));
+            if desktop.driver.is_none() && desktop.spare.is_none() && !desktop.cools_down() {
+                desktop.spare = driver_program()
+                    .ok()
+                    .and_then(|exe| Spare::begin(exe, side.access(), desktop.door));
+            }
         }
         #[cfg(not(windows))]
+        let _ = (desktop, door, side);
+    }
+
+    /// The names of the running apps for a task that starts, or why there are none. Its driver goes on with the task.
+    #[cfg(windows)]
+    pub(super) fn names_at_start(&mut self, side: Side, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+        self.names(side, true, cancelled)
+    }
+
+    /// The start of a driver that nobody has used yet.
+    pub(super) fn spare_since(&self) -> Option<std::time::Instant> {
+        #[cfg(windows)]
+        return self.spare.as_ref().map(Spare::began);
+        #[cfg(not(windows))]
+        None
+    }
+
+    pub(super) fn end_spare(&mut self) {
+        #[cfg(windows)]
         {
-            let _ = (door, cancelled);
-            None
+            self.spare = None;
+        }
+    }
+
+    /// The task is over, and its driver with it. What the desktop knows of its windows goes too.
+    pub(super) fn rest(&mut self) {
+        #[cfg(windows)]
+        {
+            // Many tests end a task and then find no driver, which proves that nothing looked at a window. So one that
+            // did stays for them.
+            #[cfg(test)]
+            if driver::tally::here().is_none() && self.driver.as_ref().is_some_and(|driver| driver.looked) {
+                return;
+            }
+            self.ended_well |= self.driver.as_ref().is_some_and(Driver::works);
+            if self.driver.is_some() || self.spare.is_some() {
+                self.retire();
+            }
         }
     }
 
@@ -470,6 +538,7 @@ impl Desktop {
         #[cfg(windows)]
         {
             self.driver = None;
+            self.spare = None;
         }
     }
 
@@ -477,7 +546,7 @@ impl Desktop {
     /// wait before the next start is for a driver that failed.
     #[cfg(windows)]
     pub(super) fn step_aside(&mut self) {
-        if self.driver.as_ref().is_some_and(|driver| !driver.retired) {
+        if self.driver.as_ref().is_some_and(Driver::works) {
             self.last_start = None;
         }
         self.retire();
@@ -549,6 +618,7 @@ impl Desktop {
     fn fresh_locator(&self, app: &str) -> bool {
         super::private_drive::valid_name(app)
             && self.driver.is_none()
+            && self.spare.is_none()
             && self.last_start.is_none()
             && self.shared.is_none()
             && self.directed.is_none()
@@ -761,7 +831,7 @@ fn image_caption(app: &str, window: u64, [width, height]: [u32; 2]) -> String {
 #[cfg(all(windows, test))]
 pub(crate) fn synthetic_observation(png: &[u8], size: [u32; 2]) -> (String, String) {
     use ring::digest::{digest, SHA256};
-    let index = visual::Index::new(super::ocr::lines(png, size).unwrap(), size).unwrap();
+    let index = visual::Index::new(super::ocr::lines(png, size, &|| false).unwrap(), size).unwrap();
     let [x, y] = index.point(1).unwrap();
     assert!(x > 0 && y > 0 && (x as u32) < size[0] && (y as u32) < size[1]);
     let hash = digest(&SHA256, png);
@@ -853,23 +923,69 @@ impl Desktop {
     }
 
     fn connect(&mut self, cancelled: &Arc<AtomicBool>) -> Result<&mut Driver> {
-        self.open_driver(cancelled, Driver::start_behind)
+        self.open_driver(cancelled, Access::Foreground)
     }
 
-    fn open_driver(
-        &mut self,
-        cancelled: &Arc<AtomicBool>,
-        start: fn(&Path, &Arc<AtomicBool>, Door) -> Result<Driver>,
-    ) -> Result<&mut Driver> {
+    /// The last driver failed, and it had started just before.
+    fn cools_down(&self) -> bool {
+        let recent = |start: Instant| start.elapsed() < Duration::from_secs(30);
+        !self.ended_well && self.last_start.is_some_and(recent)
+    }
+
+    fn started(&mut self, at: Instant) {
+        if !std::mem::take(&mut self.ended_well) {
+            self.last_start = Some(at);
+        }
+    }
+
+    fn open_driver(&mut self, cancelled: &Arc<AtomicBool>, access: Access) -> Result<&mut Driver> {
         if self.driver.is_none() {
-            if self.last_start.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            if self.cools_down() {
                 return Err(RESTARTING);
             }
             check_cancel(cancelled)?;
-            self.last_start = Some(Instant::now());
-            self.driver = Some(start(&driver_program()?, cancelled, self.door)?);
+            let started = match self.spare.take().filter(|spare| spare.is_for(access)) {
+                Some(spare) => {
+                    let began = spare.began();
+                    let started = spare.take(cancelled);
+                    // One that was stopped before anything was asked of it did not fail.
+                    let stopped = check_cancel(cancelled).is_err() || super::input_monitor::interrupted();
+                    if started.is_ok() || !stopped {
+                        self.started(began);
+                    }
+                    started
+                }
+                None => {
+                    self.started(Instant::now());
+                    access.start(&driver_program()?, cancelled, self.door)
+                }
+            };
+            self.driver = Some(started?);
         }
         self.driver.as_mut().ok_or(STALE)
+    }
+
+    /// What the running apps are called, from the driver that this task keeps. `soon`: the task is about to start.
+    fn names(&mut self, side: Side, soon: bool, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+        if self.shared.is_some() {
+            return Err(super::private_drive::REFUSAL);
+        }
+        let budget = if soon {
+            Duration::from_secs(5)
+        } else {
+            crate::running_apps::TIMEOUT
+        };
+        let until = Instant::now() + budget;
+        let names = self
+            .open_driver(cancelled, side.access())?
+            .names(until, soon, cancelled);
+        if names.is_err() {
+            self.invalidate();
+            // The task can do without them. A driver that still answered did not fail.
+            let slow = |driver: &Driver| !driver.works() && driver.answers();
+            self.ended_well |= self.driver.as_ref().is_some_and(slow);
+        }
+        self.finish_request(names, cancelled)
     }
 
     fn run(&mut self, action: &Value, stream: StreamApproval, cancelled: &Arc<AtomicBool>) -> Result<Vec<Value>> {
@@ -952,6 +1068,8 @@ impl Desktop {
                 return Err(OURS);
             }
             std::thread::sleep(Duration::from_millis(10));
+            #[cfg(test)]
+            driver::tally::idle("bar");
         }
     }
 
@@ -1024,7 +1142,7 @@ impl Desktop {
     }
 
     fn finish_request<T>(&mut self, result: Result<T>, cancelled: &Arc<AtomicBool>) -> Result<T> {
-        if self.driver.as_ref().is_some_and(|d| d.retired) {
+        if self.driver.as_ref().is_some_and(|driver| !driver.works()) {
             self.driver = None;
         }
         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
@@ -1118,7 +1236,8 @@ impl Desktop {
                 let scan = cached.map_or_else(
                     || {
                         let size = [width, height];
-                        visual::Index::new(super::ocr::lines(&bytes, size)?, size)
+                        let lines = super::ocr::lines(&bytes, size, &|| check_cancel(cancel).is_err())?;
+                        visual::Index::new(lines, size)
                     },
                     Ok,
                 );

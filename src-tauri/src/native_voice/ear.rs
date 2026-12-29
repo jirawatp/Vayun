@@ -27,17 +27,30 @@ pub(super) struct Heard {
 pub(super) trait Listener {
     /// None when it failed. That is never taken for silence.
     fn feed(&mut self, frame: &[u8; FRAME]) -> Option<Heard>;
-    /// Forget the sentence. False when no fresh detector could be made.
+    /// Forget the sentence. False when the detector cannot start anew.
     fn reset(&mut self) -> bool;
 }
 
-/// The model's answer for one frame, with the state it keeps between frames.
-type Model = Box<dyn FnMut(&[i16; FRAME / 2]) -> Option<bool>>;
+/// Hears whether a frame is speech, with what it remembers of the frames before.
+pub(super) trait Model {
+    fn voiced(&mut self, pcm: &[i16; FRAME / 2]) -> Option<bool>;
+    /// Forget every frame so far. None when it could not.
+    fn reset(&mut self) -> Option<()>;
+}
 
-pub(super) struct Silero {
+impl Model for sherpa::Vad {
+    fn voiced(&mut self, pcm: &[i16; FRAME / 2]) -> Option<bool> {
+        sherpa::Vad::voiced(self, pcm)
+    }
+
+    fn reset(&mut self) -> Option<()> {
+        sherpa::Vad::reset(self)
+    }
+}
+
+pub(super) struct Silero<M = sherpa::Vad> {
     detector: Detector,
-    model: Model,
-    load: Box<dyn Fn() -> Option<Model>>,
+    model: M,
 }
 
 fn detector() -> Detector {
@@ -46,29 +59,32 @@ fn detector() -> Detector {
     detector
 }
 
-impl Silero {
-    /// `load` is asked again for every reset: a used model has heard the sentence that was cut off.
-    pub(super) fn open(load: impl Fn() -> Option<Model> + 'static) -> Option<Self> {
-        Some(Self {
+impl<M: Model> Silero<M> {
+    pub(super) fn new(model: M) -> Self {
+        Self {
             detector: detector(),
-            model: load()?,
-            load: Box::new(load),
-        })
+            model,
+        }
     }
 }
 
-impl Listener for Silero {
+impl<M: Model> Listener for Silero<M> {
     fn feed(&mut self, frame: &[u8; FRAME]) -> Option<Heard> {
         let (mut edges, mut found) = (0, None);
-        self.detector.feed(frame, &mut self.model, |edge| {
-            edges += 1;
-            found = match edge.kind {
-                "start" => Some(Found::Start(edge.preroll)),
-                "cancel" => Some(Found::Cancel),
-                "end" => Some(Found::End),
-                _ => None,
-            };
-        })?;
+        let model = &mut self.model;
+        self.detector.feed(
+            frame,
+            |pcm| model.voiced(pcm),
+            |edge| {
+                edges += 1;
+                found = match edge.kind {
+                    "start" => Some(Found::Start(edge.preroll)),
+                    "cancel" => Some(Found::Cancel),
+                    "end" => Some(Found::End),
+                    _ => None,
+                };
+            },
+        )?;
         // One whole frame leads to one edge at most, and to one this app knows.
         (edges <= 1 && found.is_some() == (edges == 1)).then_some(Heard {
             found,
@@ -78,9 +94,9 @@ impl Listener for Silero {
     }
 
     fn reset(&mut self) -> bool {
-        let Some(model) = (self.load)() else { return false };
-        (self.detector, self.model) = (detector(), model);
-        true
+        // Both have heard the sentence that was cut off.
+        self.detector = detector();
+        self.model.reset().is_some()
     }
 }
 
@@ -112,17 +128,21 @@ impl Ear for Commands {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-    use std::rc::Rc;
 
-    /// A detector whose model hears speech in every frame that is not zero, and fails on 0xff.
-    fn silero(loads: Rc<Cell<usize>>) -> Silero {
-        let load = move || {
-            let left = loads.get().checked_sub(1)?;
-            loads.set(left);
-            Some(Box::new(|pcm: &[i16; FRAME / 2]| (pcm[0] != -1).then_some(pcm[0] != 0)) as Model)
-        };
-        Silero::open(load).unwrap()
+    /// Hears speech in every frame that is not zero, and fails on 0xff. It can start anew this many times.
+    struct Fake {
+        resets: usize,
+    }
+
+    impl Model for Fake {
+        fn voiced(&mut self, pcm: &[i16; FRAME / 2]) -> Option<bool> {
+            (pcm[0] != -1).then_some(pcm[0] != 0)
+        }
+
+        fn reset(&mut self) -> Option<()> {
+            self.resets = self.resets.checked_sub(1)?;
+            Some(())
+        }
     }
 
     const QUIET: [u8; FRAME] = [0; FRAME];
@@ -130,7 +150,7 @@ mod tests {
 
     #[test]
     fn a_sentence_starts_with_the_sound_before_it_and_ends_after_half_a_second() {
-        let mut listener = silero(Rc::new(Cell::new(1)));
+        let mut listener = Silero::new(Fake { resets: 0 });
         for _ in 0..3 {
             let heard = listener.feed(&QUIET).unwrap();
             assert!(heard.found.is_none() && !heard.speaking);
@@ -155,15 +175,14 @@ mod tests {
 
     #[test]
     fn a_failed_model_is_no_silence_and_a_reset_forgets_the_sentence() {
-        let loads = Rc::new(Cell::new(2));
-        let mut listener = silero(loads.clone());
+        let mut listener = Silero::new(Fake { resets: 1 });
         assert!(listener.feed(&[0xff; FRAME]).is_none());
         listener.feed(&LOUD).unwrap();
         assert!(listener.feed(&LOUD).unwrap().speaking);
         assert!(listener.reset());
         assert!(!listener.feed(&LOUD).unwrap().speaking);
         assert!(listener.feed(&LOUD).unwrap().found.is_some(), "a new sentence");
-        assert!(!listener.reset(), "its files are gone");
+        assert!(!listener.reset(), "a model that remembers is a failed one");
     }
 
     #[test]

@@ -531,7 +531,7 @@ impl<'a> Pair<'a> {
         self.sent.uncertain = false;
         self.sent.accepted += 1;
         request.accepted();
-        self.world.last_input.note(request);
+        self.world.last_input.note_message(request);
         self.moved |= step == Step::Move;
         match step {
             Step::Up => Ok(()),
@@ -548,7 +548,7 @@ impl<'a> Pair<'a> {
         let limit = limit.max(ms(1));
         // It may have arrived even if nobody answers.
         let answer = self.win().send(to.hwnd, message, limit);
-        self.world.last_input.note_now();
+        self.world.last_input.note_message_now();
         answer.ok_or(NOT_ANSWERED)?;
         events.forget_transfer();
         Ok(())
@@ -570,7 +570,7 @@ impl<'a> Pair<'a> {
             self.sent.uncertain = notified;
             return Err(if notified { NOT_ANSWERED } else { REFUSED });
         }
-        self.world.last_input.note(request);
+        self.world.last_input.note_message(request);
         self.unseen = !release;
         let ending = release && self.capture.is_some();
         // A stop does not take a posted DOWN back. The whole look is needed to
@@ -763,7 +763,7 @@ impl<'a> Pair<'a> {
     fn cancel_mode(&self, to: Recipient) -> Result<()> {
         to.check(self.win())?;
         let answer = self.win().send(to.hwnd, message(WM_CANCELMODE, 0, 0), BUTTON);
-        self.world.last_input.note_now();
+        self.world.last_input.note_message_now();
         answer.map(drop).ok_or(NOT_ANSWERED)
     }
 
@@ -1016,11 +1016,11 @@ fn turn_wheel(
     request.sending()?;
     sent.uncertain = true;
     let answer = win.send(source.hwnd, wheel, BUTTON.min(request.remaining()));
-    world.last_input.note_now();
+    world.last_input.note_message_now();
     answer.ok_or(NOT_ANSWERED)?;
     sent.uncertain = false;
     sent.accepted += 1;
     request.accepted();
-    world.last_input.note(request);
+    world.last_input.note_message(request);
     Ok(())
 }

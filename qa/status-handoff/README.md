@@ -4,7 +4,7 @@
 
 Both runs used an isolated desktop and one native MCP client with the same
 OpenAI Decisions provider, saved decision credential and `gpt-6-luna`.
-The [fixed test window](../decision-target/main.rs) changed from Ready to
+The fixed test window (`qa/decision-target`, only in the history now) changed from Ready to
 Saved on a timer. The only plan step was `wait`. The MCP client checked
 foreground ownership, private prompts, the OCR labels and a visual marker.
 Only the new short status label was eligible for the model. The PNG stayed

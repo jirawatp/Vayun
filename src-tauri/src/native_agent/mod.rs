@@ -27,7 +27,7 @@ pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
-pub(crate) use desktop::synthetic_observation;
+pub(crate) use desktop::{synthetic_observation, tally};
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 // A reference table. The engine asks for every read and input instead.
@@ -380,6 +380,12 @@ enum WorkerOrigin {
     BackgroundHandoff,
 }
 
+/// One closure type for every caller of `start_worker`, so that the program
+/// holds the engine's code once.
+fn sink(lines: std::rc::Rc<dyn Fn(String)>) -> impl Fn(String) {
+    move |line| lines(line)
+}
+
 pub(crate) struct Backend {
     tx: Option<mpsc::SyncSender<Message>>,
     planning_task: Option<String>,
@@ -610,7 +616,7 @@ impl Backend {
         #[cfg(test)]
         let watched = crate::accessibility::record::watched();
         #[cfg(all(test, windows))]
-        let (port, eye) = (fake_model::PORT.get(), locator::eye::EYE.get());
+        let (port, eye, counted) = (fake_model::PORT.get(), locator::eye::EYE.get(), tally::here());
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             #[cfg(test)]
             crate::accessibility::record::join(watched);
@@ -618,13 +624,15 @@ impl Backend {
             {
                 fake_model::PORT.set(port);
                 locator::eye::EYE.set(eye);
+                tally::join(counted);
             }
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(windows)]
+                let recognizer = ocr::keep();
                 let mut monitor = input_monitor::Monitor::new(&config);
                 monitor.pause_on_input(pausing);
                 let emit: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(emit);
-                let lines = emit.clone();
-                let mut engine = session::Engine::with_sink(config, move |line| lines(line));
+                let mut engine = session::Engine::with_sink(config, sink(emit.clone()));
                 engine.aside = Some(aside::Aside::new(signal, emit));
                 engine.controls = shared;
                 engine.seat = conversation::Seat::shared();
@@ -648,19 +656,32 @@ impl Backend {
                 engine.numbers = numbers;
                 engine.door = door;
                 loop {
-                    let message = if let Some(timeout) = monitor.timeout(&engine) {
+                    let timeout = monitor.timeout(&engine);
+                    // Nothing runs, and this can take for ever. A connection that waits for a follow-up reads no text.
+                    #[cfg(windows)]
+                    if timeout.is_none() {
+                        recognizer.rest();
+                        #[cfg(test)]
+                        tally::idle("rest");
+                    }
+                    let timeout = timeout.into_iter().chain(planner::link::waits()).min();
+                    let message = if let Some(timeout) = timeout {
                         match rx.recv_timeout(timeout) {
                             Ok(message) => message,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
+                                #[cfg(all(test, windows))]
+                                tally::idle("mailbox");
+                                planner::link::expire();
                                 monitor.poll(&mut engine);
                                 continue;
                             }
                             Err(_) => break,
                         }
-                    } else if let Ok(message) = rx.recv() {
-                        message
                     } else {
-                        break;
+                        match rx.recv() {
+                            Ok(message) => message,
+                            Err(_) => break,
+                        }
                     };
                     if done.load(Ordering::Acquire) {
                         break;
@@ -668,6 +689,7 @@ impl Backend {
                     monitor.accept(&mut engine, message);
                 }
             }));
+            planner::link::close();
             done.store(true, Ordering::Release);
             on_exit();
         })?;

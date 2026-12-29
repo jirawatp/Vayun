@@ -535,6 +535,10 @@ body {
   height: 1100%;
   max-width: none;
 }
+@media (prefers-reduced-motion: no-preference) {
+  /* The sheet is drawn once, as a layer of its own, then only moved from cell to cell. */
+  .mascot-cell img { will-change: transform; }
+}
 .mascot-signal {
   /* A small speech bubble beside the hair, clear of the face and hands. */
   position: absolute;

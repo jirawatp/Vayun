@@ -1,12 +1,9 @@
 //! Qwen2-VL text stack, single sequence ending at the pointer pad. Image
 //! embeddings are substituted directly. Never project to vocabulary logits.
 //! Dimensions and token IDs are fixed by the authenticated GUI-Actor snapshot.
-use super::{
-    checkpoint::Checkpoint,
-    math::{attention, linear, rotate},
-    tokenizer::Prompt,
-};
+use super::{checkpoint::Checkpoint, tokenizer::Prompt};
 use std::io::{Read, Seek};
+use vayun_vision::dense::{attention, linear, rotate};
 
 pub(super) const WIDTH: usize = 1536;
 const FF: usize = 8960;

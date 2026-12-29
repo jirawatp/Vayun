@@ -4,7 +4,6 @@ mod checkpoint;
 pub(crate) mod eye;
 mod inference;
 mod language;
-mod math;
 mod preprocess;
 mod tokenizer;
 mod tool;

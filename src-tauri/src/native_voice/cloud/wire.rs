@@ -131,7 +131,9 @@ impl Wire {
         let sound = size(&what);
         self.unsent.add(sound);
         let taken = self.sends.try_send(what).is_ok();
-        if !taken {
+        if taken {
+            self.cancel.bell().ring();
+        } else {
             self.unsent.take(sound);
         }
         taken
@@ -318,13 +320,17 @@ impl<S: Studio> Line<S> {
     ) -> Result<(), ConnFault> {
         let mut leaving: Option<Instant> = None;
         loop {
+            let mut more = true;
             for _ in 0..BURST {
                 if self.cancel.is_cancelled() {
                     return Ok(());
                 }
                 let what = match work.try_recv() {
                     Ok(what) => what,
-                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Empty) => {
+                        more = false;
+                        break;
+                    }
                     Err(TryRecvError::Disconnected) => return Ok(()),
                 };
                 let events = send(connection, &what);
@@ -335,12 +341,15 @@ impl<S: Studio> Line<S> {
                 }
                 self.pass_on(events?, books);
             }
-            // Waits a few milliseconds at most, and ends the waits for a transcript that are due.
-            let events = connection.pump()?;
+            // Sleeps until the service, the conversation or a time limit has something for this thread.
+            let rest = if more {
+                Duration::ZERO
+            } else {
+                leaves_in(connection, &books.tally, leaving).unwrap_or(Duration::MAX)
+            };
+            let events = connection.pump_for(rest)?;
             self.pass_on(events, books);
-            // Between sentences only. The conversation passes it over while one is being said, so it is told again.
-            let idle = !books.tally.speaking && books.tally.owed.is_empty();
-            if idle && connection.renew_due() && leaving.is_none_or(|told| told.elapsed() >= TOLD_AGAIN) {
+            if leaves_in(connection, &books.tally, leaving).is_some_and(|left| left.is_zero()) {
                 leaving = Some(Instant::now());
                 self.tell(News::Event(LiveEvent::GoingAway));
             }
@@ -405,6 +414,13 @@ impl Books {
             self.told += usage.usd;
         }
     }
+}
+
+/// How long until the conversation has to hear, or hear again, that this connection ends soon. None unless it is between
+/// sentences: the conversation passes it over while one is being said.
+fn leaves_in<T: Transport>(connection: &VoiceConnection<T>, tally: &Tally, told: Option<Instant>) -> Option<Duration> {
+    let again = told.map_or(Duration::ZERO, |told| TOLD_AGAIN.saturating_sub(told.elapsed()));
+    (!tally.speaking && tally.owed.is_empty()).then(|| connection.renew_in().max(again))
 }
 
 fn send<T: Transport>(connection: &mut VoiceConnection<T>, what: &Send) -> Result<Vec<LiveEvent>, ConnFault> {

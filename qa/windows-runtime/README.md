@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-To compare the original and the end build of a phase, follow [phase-bench.md](phase-bench.md).
+To compare the original and the end build of a phase, follow [phase-bench.md](phase-bench.md). What round 23
+made faster and smaller, and what is still to confirm on Windows, is in [optimize-23.md](optimize-23.md).
 
 The other pages are records of their day. Some scripts that they name drove the packaged Python worker, the C# driver or
 the two DLLs for that worker. Those are not in the checkout any more, and neither is the Python side (`--reference`,

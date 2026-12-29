@@ -14,7 +14,7 @@ const CELL: &str = "the lit cell";
 
 /// The word of the form is where it is painted. The block of the game is
 /// wherever its colour is, and otherwise nothing stands out.
-fn eye(pixels: &[u8], size: [u32; 2], what: &str, view: [u32; 4]) -> Option<Located> {
+pub(super) fn eye(pixels: &[u8], size: [u32; 2], what: &str, view: [u32; 4]) -> Option<Located> {
     let [x, y] = if what == CELL {
         let first = pixels.as_chunks().0.iter().position(|pixel| *pixel == LIT);
         let Some(first) = first else {
@@ -48,7 +48,11 @@ impl World {
     fn presses(&mut self) -> Vec<[i32; 2]> {
         sleep(Duration::from_millis(100));
         let place = |line: String| {
-            let (x, y) = line.strip_prefix("0x201 0x1 ")?.split(' ').next()?.split_once(',')?;
+            // A quick second press on the same place comes as a double click.
+            let press = line
+                .strip_prefix("0x201 0x1 ")
+                .or_else(|| line.strip_prefix("0x203 0x1 "))?;
+            let (x, y) = press.split(' ').next()?.split_once(',')?;
             Some([x.parse().ok()?, y.parse().ok()?])
         };
         self.app.seen().into_iter().filter_map(place).collect()
@@ -124,7 +128,7 @@ fn clicks_that_the_model_proposes_make_no_accessibility_call() {
             json!({"done":"Clicked."}),
         ];
         world.again(|world| {
-            world.calls.streams();
+            world.streams();
             let server = world.model(&answers);
             world.task(
                 false,
@@ -141,7 +145,7 @@ fn clicks_that_the_model_proposes_make_no_accessibility_call() {
             world.pressed(&places, &told)?;
             assert!(told.contains("3 times") && told.contains("the click limit"), "{told}");
             world.stepped_aside(aside);
-            assert_eq!(world.calls.streams(), aside, "the stream belongs to an area alone");
+            assert_eq!(world.streams(), aside, "the stream belongs to an area alone");
             Ok(())
         });
         world.nobody_asked();

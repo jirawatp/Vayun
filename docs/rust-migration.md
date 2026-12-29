@@ -575,11 +575,14 @@ Nothing is started in another program for that. See [the setup check](setup-chec
 
 ### Windows pixel checks in the packaged agent
 
-The app links [vayun-vision](../native/vision/). Its safe
-Rust functions operate on RGB buffers without knowing about a desktop.
+The app links [vayun-vision](../native/vision/). Its Rust functions
+operate on RGB buffers without knowing about a desktop. Two inner loops name
+SSE instructions, which every x64 processor has. The rest is safe Rust.
 They count and bound differences, and check a control's shape, tone, position, label, row and window context, and
 the agreed block's colour, geometry, uniqueness and overlap with text.
 They join changed blocks within or around the agreed area and flag new text.
+The crate also makes pictures smaller, chooses the PNG filter of each row and multiplies the matrices of the local
+locator, because release builds compile the app for size and this crate for speed.
 Recognition, orchestration, input monitoring, consent and click
 dispatch remain separate. macOS and Linux keep the Pillow implementations in the bridge. See the
 [pixel comparison](../qa/windows-runtime/vision-library.md) and
@@ -1302,7 +1305,8 @@ Plain images are opaque and the detector only recognizes specific English
 and Thai text. It does not guarantee detection on all screens.
 
 The release worker starts the [desktop driver](#standalone-windows-driver)
-from the app's own executable.
+from the app's own executable, once for each task and ahead of its first step
+([`session/ready.rs`](../src-tauri/src/native_agent/session/ready.rs)).
 
 The [Windows worker](../src-tauri/src/native_agent/desktop.rs) connects
 directly to that driver. It uses Win32 checks, the

@@ -95,6 +95,11 @@ impl Window {
         self.0.window
     }
 
+    /// Both mean the window that was identified at one certain moment.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn pid(&self) -> u32 {
         self.0.pid
     }

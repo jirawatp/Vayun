@@ -62,6 +62,8 @@ unsafe extern "C" fn release(value: *const Recognition) {
 #[ignore = "requires a staged Windows C API library, no models"]
 fn synthetic_stream_owns_and_releases_each_result_and_session() {
     let path = PathBuf::from(std::env::var_os("VAYUN_TEST_SPEECH_DLL").unwrap());
+    let runtime = Runtime::open(&path).unwrap();
+    assert!(VadApi::load(&runtime.0).is_some() && AsrApi::load(&runtime.0).is_some());
     let mut spotter = Spotter {
         api: AsrApi {
             create,
@@ -82,8 +84,9 @@ fn synthetic_stream_owns_and_releases_each_result_and_session() {
         _paths: Paths {
             transducer: [c"encoder", c"decoder", c"joiner"].map(CStr::to_owned),
             tokens: c"tokens".to_owned(),
+            model_type: None,
         },
-        _library: library(&path).unwrap(),
+        _runtime: runtime,
     };
     assert_eq!(spotter.finish(), Some(""));
     spotter.begin().unwrap();

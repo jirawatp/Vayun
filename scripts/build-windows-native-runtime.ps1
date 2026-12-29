@@ -122,12 +122,15 @@ function Invoke-VayunNativeCargo {
     $ConfigText = Get-VayunIsolatedConfig $Overlay
     $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
     $ConfigBefore = $env:TAURI_CONFIG
+    $UnusedBefore = $env:REMOVE_UNUSED_COMMANDS
     $EncodingBefore = Set-VayunOutputEncoding
     Push-Location -LiteralPath $Root
     try {
         . "$PSScriptRoot\windows-rustflags.ps1"
         $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
         $env:TAURI_CONFIG = $ConfigText
+        # What Tauri's CLI sets for removeUnusedCommands in tauri.windows.conf.json.
+        $env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'
         $Found = 0
         $Embedded = $false
         $Options = @('--features', 'tauri/custom-protocol', '--config', 'src-tauri/native-release.toml',
@@ -148,6 +151,7 @@ function Invoke-VayunNativeCargo {
     } finally {
         [void](Set-VayunOutputEncoding $EncodingBefore)
         $env:TAURI_CONFIG = $ConfigBefore
+        $env:REMOVE_UNUSED_COMMANDS = $UnusedBefore
         $env:CARGO_ENCODED_RUSTFLAGS = $FlagsBefore
         Pop-Location
     }

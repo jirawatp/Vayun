@@ -523,6 +523,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         if self.task.is_none() {
             self.return_at_end();
+            self.end_driver();
         }
         self.publish();
     }

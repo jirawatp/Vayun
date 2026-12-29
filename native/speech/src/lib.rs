@@ -8,6 +8,8 @@ pub mod detector;
 mod loader;
 pub mod normalize;
 pub mod numbers;
+#[cfg(windows)]
+mod onnx;
 pub mod overlap;
 pub mod policy;
 #[cfg(windows)]

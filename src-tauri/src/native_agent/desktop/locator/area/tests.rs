@@ -29,7 +29,7 @@ const SHIPPED: Tools = Tools {
     frames: Some(MODE),
 };
 
-fn score(_: &[u8], _: [u32; 2]) -> Result<Lines> {
+fn score(_: &[u8], _: [u32; 2], _: &dyn Fn() -> bool) -> Result<Lines> {
     Ok(vec![("Score 12".into(), [20, 8, 80, 16])])
 }
 
@@ -80,6 +80,18 @@ fn offer(app: &mut Program, tools: Tools, clicks: u32, cancel: &Arc<AtomicBool>)
     }
 }
 
+thread_local! {
+    static STOP: Cell<Option<Arc<AtomicBool>>> = const { Cell::new(None) };
+}
+
+/// The person presses Stop in the middle of the reading.
+fn stopped(_: &[u8], _: [u32; 2], stop: &dyn Fn() -> bool) -> Result<Lines> {
+    assert!(!stop());
+    STOP.take().expect("one reading").store(true, Ordering::Release);
+    assert!(stop());
+    Err("stopped")
+}
+
 struct Game {
     app: Program,
     cancel: Arc<AtomicBool>,
@@ -107,7 +119,11 @@ impl Game {
 fn presses(app: &mut Program) -> Vec<[i32; 2]> {
     let mut found = Vec::new();
     for line in app.seen() {
-        if let Some(at) = line.strip_prefix("0x201 0x1 ").and_then(|rest| rest.split(' ').next()) {
+        // A quick second press on the same place comes as a double click.
+        let press = line
+            .strip_prefix("0x201 0x1 ")
+            .or_else(|| line.strip_prefix("0x203 0x1 "));
+        if let Some(at) = press.and_then(|rest| rest.split(' ').next()) {
             let (x, y) = at.split_once(',').unwrap();
             found.push([x.parse().unwrap(), y.parse().unwrap()]);
         }
@@ -133,6 +149,36 @@ fn disturbed(end: &End) -> bool {
 
 fn middle(turn: u32) -> [i32; 2] {
     place_of(turn).map(|side| (side + BLOCK / 2) as i32)
+}
+
+#[test]
+fn a_stop_while_the_text_is_read_ends_the_task_and_is_no_answer_for_the_model() {
+    let Some(mut game) = Game::open() else { return };
+    let end = Instant::now() + LONG;
+    loop {
+        game.app.ask("front");
+        thread::sleep(Duration::from_millis(60));
+        input_monitor::arm_for_test();
+        let (name, cancel) = (game.app.app.clone(), Arc::default());
+        let deadline = Instant::now() + LONG;
+        let opened = Live::open(Desktop::new(), &name, &cancel, deadline, Driver::start_watch);
+        let (live, _, bytes) = match opened {
+            Ok(opened) => opened,
+            Err(reason) => {
+                assert!(Instant::now() < end, "{reason}");
+                continue;
+            }
+        };
+        let tools = Tools {
+            text: stopped,
+            ..DRIVER_ONLY
+        };
+        let scene = Scene::new(live, std::env::current_exe().unwrap(), &name, &cancel, tools).unwrap();
+        STOP.set(Some(cancel.clone()));
+        let made = scene.offer(&terms(&name, 1), &bytes, deadline, &mut find, str::to_owned);
+        assert!(matches!(made, Err(Refused::Task(reason)) if check_cancel(&cancel) == Err(reason)));
+        return;
+    }
 }
 
 #[test]

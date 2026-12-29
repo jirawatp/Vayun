@@ -398,8 +398,8 @@ impl<F: Fn(String)> Engine<F> {
         if self.private || self.keeps_to_one_app() {
             return self.refuse(task, id, PRIVATE_LIST);
         }
-        let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
-        let result = desktop.app_names(cancelled);
+        let side = self.side();
+        let result = self.desktop().app_names(side, cancelled);
         if interrupted(cancelled) {
             return self.interrupted_result(task, id);
         }

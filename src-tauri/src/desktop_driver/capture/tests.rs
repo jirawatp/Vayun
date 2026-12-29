@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const AREA: Rect = Rect {
+pub(super) const AREA: Rect = Rect {
     left: 100,
     top: 50,
     right: 400,
@@ -60,20 +60,40 @@ fn pixels(area: Rect) -> Pixels {
     Pixels { area, rgb }
 }
 
-struct Scene {
-    cx: Context,
-    fake: Fake,
+pub(super) struct Scene {
+    pub(super) cx: Context,
+    pub(super) fake: Fake,
     screen: Screen,
-    glass: Glass,
+    pub(super) glass: Glass,
     step: Arc<Mutex<Step>>,
-    clock: Manual,
+    pub(super) clock: Manual,
     binding: Binding,
 }
 
-const WINDOW: Hwnd = Hwnd(40);
+pub(super) const WINDOW: Hwnd = Hwnd(40);
 
 impl Scene {
     fn new() -> Self {
+        let mut scene = Self::blind();
+        let (seen, next) = (scene.glass.clone(), scene.step.clone());
+        scene.see(Box::new(move || {
+            seen.note("make");
+            let (glass, step) = (seen.clone(), next.clone());
+            Ok(Box::new(Lens { glass, step }))
+        }));
+        scene
+    }
+
+    /// Where the pixels come from.
+    pub(super) fn see(&mut self, make: Make) {
+        let surface: Arc<dyn Surface> = Arc::new(self.glass.clone());
+        self.cx.capture = State(Some(Eyes {
+            worker: Worker::new(surface.clone(), make),
+            surface,
+        }));
+    }
+
+    pub(super) fn blind() -> Self {
         let fake = Fake::new();
         fake.process(4, "notes");
         fake.window(WINDOW.0, 4, "Draft");
@@ -90,26 +110,12 @@ impl Scene {
             capture: None,
         };
         let screen = Screen::new();
-        let mut cx = Context::new(windows, Rc::new(screen.clone()));
-        let glass = Glass::new(AREA);
-        let step: Arc<Mutex<Step>> = Arc::new(Mutex::new(Box::new(|_, _| Ok(pixels(AREA)))));
-        let (seen, next) = (glass.clone(), step.clone());
-        let make: Make = Box::new(move || {
-            seen.note("make");
-            let (glass, step) = (seen.clone(), next.clone());
-            Ok(Box::new(Lens { glass, step }))
-        });
-        let surface: Arc<dyn Surface> = Arc::new(glass.clone());
-        cx.capture = State(Some(Eyes {
-            worker: Worker::new(surface.clone(), make),
-            surface,
-        }));
         Self {
-            cx,
+            cx: Context::new(windows, Rc::new(screen.clone())),
             fake,
             screen,
-            glass,
-            step,
+            glass: Glass::new(AREA),
+            step: Arc::new(Mutex::new(Box::new(|_, _| Ok(pixels(AREA))))),
             clock,
             binding,
         }
@@ -120,12 +126,12 @@ impl Scene {
         *self.step.lock().unwrap_or_else(PoisonError::into_inner) = Box::new(step);
     }
 
-    fn take(&mut self, max: u32) -> Result<Value> {
+    pub(super) fn take(&mut self, max: u32) -> Result<Value> {
         let request = self.clock.request(Duration::from_secs(6)).0;
         self.take_with(max, &request)
     }
 
-    fn take_with(&mut self, max: u32, request: &Request) -> Result<Value> {
+    pub(super) fn take_with(&mut self, max: u32, request: &Request) -> Result<Value> {
         let before = request.effect();
         let reply = window(&mut self.cx, &self.binding.clone(), max, request);
         assert_eq!((before, request.effect()), (Effect::None, Effect::None));
@@ -133,12 +139,12 @@ impl Scene {
     }
 
     /// The reason of a reply without a picture.
-    fn miss(&mut self) -> String {
+    pub(super) fn miss(&mut self) -> String {
         let reply = self.take(1280).expect("a reply without a picture");
         missed(&reply, &self.binding)
     }
 
-    fn log(&self) -> Vec<&'static str> {
+    pub(super) fn log(&self) -> Vec<&'static str> {
         self.glass.facts().log.clone()
     }
 }
@@ -155,7 +161,7 @@ fn missed(reply: &Value, binding: &Binding) -> String {
     reasons[0].as_str().unwrap().to_owned()
 }
 
-fn unpacked(reply: &Value) -> (png::Info<'static>, Vec<u8>) {
+pub(super) fn unpacked(reply: &Value) -> (png::Info<'static>, Vec<u8>) {
     let text = reply["image"]["png"].as_str().unwrap();
     let bytes = base64::engine::general_purpose::STANDARD.decode(text).unwrap();
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
@@ -164,7 +170,7 @@ fn unpacked(reply: &Value) -> (png::Info<'static>, Vec<u8>) {
     (reader.info().clone(), pixels)
 }
 
-fn soon(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn soon(what: &str, mut done: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < end, "{what}");
@@ -439,6 +445,28 @@ fn after_any_failure_the_graphics_device_is_made_again() {
     assert_eq!(scene.log(), expected);
 }
 
+/// In real time, like every pause of the client.
+#[test]
+fn a_pause_gives_the_graphics_device_back() {
+    let mut scene = Scene::new();
+    let (glass, step) = (scene.glass.clone(), scene.step.clone());
+    let make: Make = Box::new(move || {
+        glass.note("make");
+        let (glass, step) = (glass.clone(), step.clone());
+        Ok(Box::new(Lens { glass, step }))
+    });
+    let surface: Arc<dyn Surface> = Arc::new(scene.glass.clone());
+    scene.cx.capture = State(Some(Eyes {
+        worker: Worker::resting(surface.clone(), make, Duration::from_millis(300)),
+        surface,
+    }));
+    scene.take(1280).unwrap();
+    soon("the device is gone", || scene.log().len() == 3);
+    assert_eq!(scene.log(), ["make", "grab", "drop"]);
+    scene.take(1280).unwrap();
+    assert_eq!(scene.log()[3..], ["make", "grab"]);
+}
+
 #[test]
 fn a_slow_window_costs_one_picture_and_not_the_session() {
     let mut scene = Scene::new();
@@ -634,4 +662,42 @@ fn an_unknown_missed_or_changed_display_gives_no_pixels() {
     );
     scene.screen.0.borrow_mut().interactive = false;
     assert_eq!(show(&mut scene, "B").unwrap_err().code, Code::DesktopUnavailable);
+}
+
+/// Makes the picture smaller itself, as the compositor's source does.
+struct Narrow(u32);
+
+impl Source for Narrow {
+    fn limit(&mut self, max: u32) {
+        self.0 = max;
+    }
+
+    fn grab(&mut self, _: &Window, _: &Request) -> Result<Pixels> {
+        let size = Geometry::new([0, 0], AREA.size().unwrap(), self.0)?.size();
+        Ok(Pixels {
+            area: AREA,
+            rgb: vec![[9, 8, 7]; (size[0] * size[1]) as usize],
+        })
+    }
+}
+
+#[test]
+fn a_source_is_told_the_longest_side_and_may_send_the_small_picture() {
+    let mut scene = Scene::new();
+    let surface: Arc<dyn Surface> = Arc::new(scene.glass.clone());
+    scene.cx.capture = State(Some(Eyes {
+        worker: Worker::new(surface.clone(), Box::new(|| Ok(Box::new(Narrow(1))))),
+        surface,
+    }));
+    let native = AREA.size().unwrap();
+    for max in [1280, 100, 60] {
+        let reply = scene.take(max).unwrap();
+        let (info, pixels) = unpacked(&reply);
+        let size = Geometry::new([0, 0], native, max).unwrap().size();
+        assert_eq!([info.width, info.height], size);
+        assert!(pixels.as_chunks().0.iter().all(|pixel| *pixel == [9, 8, 7]));
+        // The area on the screen stays the native one.
+        let ratio = f64::from(native[0]) / f64::from(size[0]);
+        assert_eq!(reply["coordinates"]["toNative"][0], json!(ratio));
+    }
 }

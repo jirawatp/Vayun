@@ -251,6 +251,12 @@ impl System for Live {
         }
     }
 
+    /// Makes the shell load its list of applications and says nothing about
+    /// the programs of the person.
+    fn first_label(&self) -> Option<&'static str> {
+        Some("Vayun.NoSuchApplication")
+    }
+
     fn same_text(&self, left: &[u16], right: &[u16]) -> bool {
         let (Ok(l), Ok(r)) = (i32::try_from(left.len()), i32::try_from(right.len())) else {
             return false;

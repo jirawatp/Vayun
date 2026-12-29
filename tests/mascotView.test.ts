@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import { initialState, reduce, type OverlayInput, type OverlayState } from "../src/core/overlayState";
 import { createMascotView, poseFor } from "../src/ui/mascotView";
@@ -19,6 +20,14 @@ describe("poseFor", () => {
   ] as const)("is %s → %s", (_name, s, pose) => {
     expect(poseFor(s)).toBe(pose);
   });
+});
+
+it("ships no picture that no phase shows: all of public/ goes into the program", () => {
+  const phases = Object.keys({
+    idle: 0, prompt: 0, thinking: 0, working: 0, guiding: 0, paused: 0, confirm: 0, undone: 0, failed: 0, stopped: 0, done: 0,
+  } satisfies Record<OverlayState["phase"], 0>) as OverlayState["phase"][];
+  const used = new Set(phases.map((phase) => `glide-${poseFor({ ...initialState(), phase })}.svg`));
+  expect(readdirSync("public/mascot").sort()).toEqual([...used].sort());
 });
 
 describe("createMascotView", () => {

@@ -149,21 +149,25 @@ pub(crate) fn models_ready(dir: &Path) -> bool {
     installed(dir).is_some()
 }
 
+/// The speech library for one voice session. Its files are read and checked here, once for both models.
+pub(super) fn library(dir: &Path) -> Option<sherpa::Runtime> {
+    local(dir)?;
+    crate::speech_resources::installed(dir)
+        .then(|| sherpa::Runtime::open(&dir.join(API)))
+        .flatten()
+}
+
 /// Silero alone: where an utterance starts and ends, and nothing about its
 /// words.
-pub(super) fn silero(dir: &Path) -> Option<Silero> {
-    let dir = dir.to_owned();
-    Silero::open(move || {
-        let (path, _files) = vad_files(&dir)?;
-        let mut vad = sherpa::Vad::new(&dir.join(API), &path)?;
-        Some(Box::new(move |pcm| vad.voiced(pcm)))
-    })
+pub(super) fn silero(dir: &Path, library: &sherpa::Runtime) -> Option<Silero> {
+    let (path, _files) = vad_files(dir)?;
+    Some(Silero::new(sherpa::Vad::new(library, &path)?))
 }
 
 /// The recognizer of short commands. It takes some seconds to load.
-pub(super) fn commands(dir: &Path) -> Option<Commands> {
+pub(super) fn commands(dir: &Path, library: &sherpa::Runtime) -> Option<Commands> {
     let files = installed(dir)?;
-    Some(Commands(sherpa::Spotter::new(&dir.join(API), &files.folder)?))
+    Some(Commands(sherpa::Spotter::new(library, &files.folder)?))
 }
 
 /// Seconds since 1970 and since this computer started, as every writer of
@@ -186,11 +190,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_without_the_packaged_speech_files_opens_no_detector_or_recognizer() {
+    fn a_folder_without_the_packaged_speech_files_opens_no_library() {
         let folder = tempfile::tempdir().unwrap();
         for dir in [folder.path(), Path::new("relative")] {
-            assert!(!vad_ready(dir) && !models_ready(dir));
-            assert!(silero(dir).is_none() && commands(dir).is_none());
+            assert!(!vad_ready(dir) && !models_ready(dir) && library(dir).is_none());
         }
     }
 

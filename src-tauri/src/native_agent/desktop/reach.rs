@@ -1,6 +1,6 @@
 //! Steps that send no input: bring a named window forward, open an app and
 //! wait. Each one runs only after its own question.
-use super::{Desktop, Result};
+use super::{Desktop, Result, Side};
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
 
@@ -147,13 +147,17 @@ impl Desktop {
     }
 
     /// The running apps' names, never a window title.
-    pub(in crate::native_agent) fn app_names(&mut self, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+    pub(in crate::native_agent) fn app_names(
+        &mut self,
+        side: Side,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<String>> {
         #[cfg(test)]
         if let Some(script) = &mut self.script {
             script.calls.push("list".into());
             return Ok(script.names.clone());
         }
-        self.running_names(cancelled)
+        self.names(side, false, cancelled)
     }
 }
 
@@ -244,19 +248,6 @@ mod system {
                 std::thread::sleep(left.min(Duration::from_millis(15)));
             }
         }
-
-        // A separate session that cannot capture a window or send input.
-        pub(super) fn running_names(&self, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
-            if self.shared.is_some() {
-                return Err(crate::native_agent::private_drive::REFUSAL);
-            }
-            check_cancel(cancelled)?;
-            super::super::Driver::running_applications(
-                &super::super::driver_program()?,
-                crate::running_apps::TIMEOUT,
-                cancelled,
-            )
-        }
     }
 
     /// Text never goes into a field that hides it. Windows can fail to say
@@ -295,7 +286,7 @@ impl Desktop {
         Err("Waiting for a window requires Windows.")
     }
 
-    fn running_names(&self, _: &Arc<AtomicBool>) -> Result<Vec<String>> {
+    fn names(&mut self, _: Side, _: bool, _: &Arc<AtomicBool>) -> Result<Vec<String>> {
         Err("The list of running apps requires Windows.")
     }
 }

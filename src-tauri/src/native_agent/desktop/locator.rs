@@ -98,7 +98,8 @@ impl Desktop {
         active(cancel, deadline)?;
         let position = infer(pixels)?;
         active(cancel, deadline)?;
-        let lines = ocr::lines(&bytes, [live.image.width, live.image.height]).unwrap_or_default();
+        let stop = || active(cancel, deadline).is_err();
+        let lines = ocr::lines(&bytes, [live.image.width, live.image.height], &stop).unwrap_or_default();
         let text = locator::line_at(&lines, position).map(str::to_owned);
         drop(bytes);
         active(cancel, deadline)?;

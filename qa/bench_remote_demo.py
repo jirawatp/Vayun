@@ -22,8 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "qa"), str(ROOT / "scripts")]
 import test_windows as limits
 from bench_mcp_handoff import launch, sample
-from check_windows_foreground import environment
 
+WINDOWS = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
+           "PATH", "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+           "PATHEXT", "PSMODULEPATH", "NUMBER_OF_PROCESSORS", "PUBLIC", "USERNAME", "COMPUTERNAME")
 
 MODEL = {"provider": "demo", "model": "scripted"}
 STEPS = ["Reading the window", "Opening the File menu", "Clicking Export", "Checking the saved file"]
@@ -42,7 +44,15 @@ class ProbeFailure(Exception):
     """Only fixed, non-sensitive diagnostics may be displayed."""
 
 
-def guard():
+def environment(folder):
+    """What Windows itself needs and a profile in this folder. No key, proxy or Vayun switch of the person's."""
+    env = {name: value for name, value in os.environ.items() if name.upper() in WINDOWS}
+    return dict(env, VAYUN_NATIVE_DRIVE="1", VAYUN_HOME=str(folder), VAYUN_MCP_FILE=str(folder / "mcp.json"),
+                WEBVIEW2_USER_DATA_FOLDER=str(folder / "webview"))
+
+
+def guard(cpu_percent=limits.CPU_PERCENT):
+    """The limits of a Windows test for this process and all it starts. Only the CPU cap can be another one."""
     # Do not nest another CPU quota under an already capped test runner.
     kernel = ct.WinDLL("kernel32", use_last_error=True)
     cpu, job = limits.CpuRate(), limits.Limits()
@@ -53,8 +63,9 @@ def guard():
               and cpu.flags & hard == hard and 0 < cpu.rate <= 1000
               and job.flags & limits.JOB_OBJECT_LIMIT_JOB_MEMORY and 0 < job.job_memory <= 2 * 1024**3
               and job.flags & limits.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    require(not capped or cpu_percent == limits.CPU_PERCENT, "This window already has the CPU cap. Use a new one")
     if not capped:
-        limits.limit_process_tree()
+        limits.limit_process_tree(cpu_percent)
 
 
 def headroom():

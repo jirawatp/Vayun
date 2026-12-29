@@ -6,15 +6,6 @@ Windows installers also put `vayun-mcp.exe` next to `vayun.exe`. This smaller
 stdio entry point uses the same loopback token and permissions. It has no
 separate key store. Installing the package does not edit client configuration.
 
-The optional developer test in `qa/check_windows_decision.py` creates a
-temporary Vayun profile and WebView data under `build/`. The local case uses
-a fixed sample window. With explicit permission the online cases send the
-sample status or sample window image and option descriptions to OpenAI using
-the existing decision credential. They can incur API charges. The JSON report
-contains counts, timing, decisions and dimensions. It excludes images, keys
-and recognized text. The test closes its own processes and requests removal
-of the temporary profile on exit.
-
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
@@ -265,6 +256,12 @@ have been billed. The one exception is a server that refuses the picture, see
 below. When a request fails, Vayun shows one of its own sentences,
 never the provider's text. The time a question waits for you does not count
 toward the task's 15 minutes.
+
+When a request from the bar has its answer, the connection stays open for up to
+55 seconds, so that a follow-up in the same conversation needs no new one.
+Nothing is sent over it until you allow that request. Vayun closes it early at
+a stop, a failure, a new conversation or Private mode, and never uses it for
+another model, address, key or proxy. The same holds for a model on this PC.
 
 With **Dictation** as the voice, words you dictate into the bar and submit are
 the text of such a request, after the same question. This worker gets no audio.
@@ -702,14 +699,6 @@ question never appears in the client. From then on the client gets no step
 titles, questions or answer, only where the task stands. Your app notes do not
 go along.
 
-The manual [Windows check](../qa/foreground/README.md) uses an isolated
-temporary profile under `build/`. Its test window records its own geometry,
-initial cursor position, focus and event counters there. It compares
-characters in memory and never writes typed text or screenshots. The
-client writes timings and image dimensions to `build/real-foreground.json`.
-It connects to a local MCP process only. Closing the test deletes the
-temporary profile on a normal exit. A crash can leave the directory behind.
-
 The Windows MCP Demo Handoff runs scripted tasks in memory without a
 model, real capture or input. For a real model, sharing, reads and inputs each require consent.
 This introduces no additional network destination or stored preference.
@@ -835,11 +824,17 @@ follows no redirects. A server on your computer can still forward or log what it
 MCP Decision settings remain separate and can send screenshots to the selected
 provider as described below.
 
-A read starts the Windows driver on demand. It is a second process of `vayun.exe`. The adapter checks
+The Windows driver is a second process of `vayun.exe`. It starts together with a task, while you read the first
+question. Until you agree it is asked only what it can do: no list of apps, no window title and no picture. When it
+starts it also looks up one made-up app name in Windows' own list of apps, so that Windows has that list ready. It
+learns nothing about your apps from that. The same process then does every list, picture and input of that task. It ends when the task does, also with **Stop** or a
+no, and after a minute without commands. A local search or a run of clicks has a driver of its own. After that, and
+after such a minute, the task gets a new one while you read the question about its next picture. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
-a digest and target metadata for revalidation in memory. The worker releases
-the driver after a minute without commands. If `VAYUN_NATIVE_AGENT` is set, all tasks are off.
+a digest and target metadata for revalidation in memory. The last picture of a window can stay in the memory of the
+graphics card and the driver for up to 10 seconds after it was taken. It is not written to disk. If
+`VAYUN_NATIVE_AGENT` is set, all tasks are off.
 
 The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)
 uses the same driver to sample an approved foreground window
@@ -1290,13 +1285,18 @@ mix samples. The [target comparison](../qa/compare_mcp_launch_targets.py) writes
 [Archived results](../qa/latency/) include the synthetic reports and test job totals.
 These checks add no provider, persistent profile data, permission or network destination.
 
-The [phase comparison](../qa/windows-runtime/phase-bench.md) starts two unpacked builds in Demo or against a scripted app
-on 127.0.0.1. Each run has a settings folder under `build/` that is deleted afterwards. It writes one JSON file per build
-into the folder the developer names: timings, process, GPU and connection counters, file sizes and digests, the Windows
-build number, the number of processors and the memory size. It reads the TCP table of the computer and keeps only how
+The [phase comparison](../qa/windows-runtime/phase-bench.md) starts two unpacked builds in Demo, against a scripted app
+on 127.0.0.1, or as the whole app in dry mode in front of a [small window of its own](../qa/bench-window/main.rs). That
+window shows fixed words and a clock and is the only one a build is asked to look at. Its pictures stay in memory. One
+workload opens the DevTools port of the Demo's browser on 127.0.0.1, at a free port, to ask the bar's page when a
+question is on the screen. Any program on the computer could use that port while the Demo runs. The port ends with it.
+Each run has a settings folder under `build/` that is deleted afterwards. The comparison writes one JSON file per build
+into the folder the developer names: timings, process, GPU and connection counters, the names and sizes of the build's
+files, digests, the Windows build number, the number of processors and the memory size. It reads the TCP table of the computer and keeps only how
 many connections belong to the processes it started. It saves no address, path, user name or computer name, and it sends
 nothing anywhere. The desktop app itself makes sure at every start that its folder
 `%LOCALAPPDATA%\com.jirawatp.vayun` exists. On a PC that never had Vayun, that folder stays behind.
+Its `look` command reads the counters of a Vayun that is open and prints them. It saves nothing.
 The installed app does not contain the phase comparison.
 
 The standalone Windows launcher can query its own profile directory with a

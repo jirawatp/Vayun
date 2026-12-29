@@ -35,7 +35,6 @@ pub(super) struct Frames {
     // other end of its output.
     _pipes: (ChildStdin, BufReader<ChildStdout>),
     reader: Reader<'static>,
-    size: [u32; 2],
     /// Only newer pictures are of use: the last click was here.
     after_ns: u64,
 }
@@ -129,7 +128,6 @@ impl Frames {
             child,
             _pipes: pipes,
             reader,
-            size: [image.width, image.height],
             after_ns: 0,
         })
     }
@@ -157,14 +155,9 @@ impl Frames {
             match self.reader.next(after, None, now_ns) {
                 Ok(frame) => {
                     let age = Duration::from_nanos(now_ns().saturating_sub(frame.captured_ns));
-                    let [width, height] = self.size.map(|side| side as usize);
-                    let mut rgb = Vec::with_capacity(width * height * 3);
-                    for &[blue, green, red, _] in frame.bgra.as_chunks::<4>().0 {
-                        rgb.extend([red, green, blue]);
-                    }
                     return Next::New(Seen {
                         sequence: frame.sequence,
-                        rgb,
+                        rgb: colours(&frame.bgra),
                         age,
                     });
                 }
@@ -179,6 +172,26 @@ impl Frames {
             thread::sleep(left.min(TURN));
         }
     }
+}
+
+/// Up to 60 pictures a second go through here, and this file is compiled for its size: writing into bytes that are
+/// there already takes less than half the time of adding them pixel by pixel.
+fn colours(bgra: &[u8]) -> Vec<u8> {
+    let pixels = bgra.as_chunks::<4>().0;
+    let mut rgb = vec![0; pixels.len() * 3];
+    for (into, &[blue, green, red, _]) in rgb.as_chunks_mut().0.iter_mut().zip(pixels) {
+        *into = [red, green, blue];
+    }
+    rgb
+}
+
+#[cfg(test)]
+#[test]
+fn every_pixel_keeps_its_colour() {
+    let bgra: Vec<u8> = (0..=255).collect();
+    let rgb = colours(&bgra);
+    assert_eq!(rgb.len(), 64 * 3);
+    assert!((0..64u8).all(|n| rgb[usize::from(n) * 3..][..3] == [n * 4 + 2, n * 4 + 1, n * 4]));
 }
 
 fn end(child: &mut Child) {

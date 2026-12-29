@@ -243,6 +243,13 @@ pub(in crate::native_agent::desktop) fn ended(pid: u32) -> bool {
         .is_none_or(|process| unsafe { WaitForSingleObject(process.as_raw_handle(), 1000) } != WAIT_TIMEOUT)
 }
 
+/// As if this driver of ours crashed.
+pub(super) fn end(pid: u32) {
+    let driver = process(pid, PROCESS_TERMINATE).expect("the driver we started");
+    // SAFETY: an open handle of our own child.
+    unsafe { TerminateProcess(driver.as_raw_handle(), 1) };
+}
+
 pub(in crate::native_agent::desktop) fn pid(driver: &Driver) -> u32 {
     driver.process.id()
 }
@@ -611,11 +618,7 @@ fn a_driver_that_dies_in_a_drag_leaves_no_window_with_the_mouse() {
     let Some(mut scene) = Scene::open(true) else { return };
     scene.app.ask("hold");
     let drag = scene.action("drag", json!({"x": 20, "y": 20, "end_x": 380, "end_y": 280}));
-    let kill = |pid: u32, _: &AtomicBool| {
-        let driver = process(pid, PROCESS_TERMINATE).expect("the driver we started");
-        // SAFETY: an open handle of our own child.
-        unsafe { TerminateProcess(driver.as_raw_handle(), 1) };
-    };
+    let kill = |pid: u32, _: &AtomicBool| end(pid);
     let (reason, lines) = scene.interrupted(&drag, kill);
     assert_eq!(reason, UNKNOWN);
     assert_eq!((count(&lines, DOWN), count(&lines, UP)), (1, 0), "{lines:?}");

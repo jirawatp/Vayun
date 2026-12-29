@@ -5,10 +5,11 @@
 //! * It runs on the app's async runtime and is given up at its deadline, on [`Scribe::cancel`], when the connection's
 //!   [`Cancel`] flag is set, or when its owner goes. After that no answer of it can come.
 //! * Faults are kinds only: no error text, answer or key is kept or logged.
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
 use std::time::Duration;
 
 use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE};
@@ -16,13 +17,11 @@ use reqwest::{redirect, retry, Client, Method, Request, Url};
 use tauri::async_runtime::JoinHandle;
 
 use super::super::realtime::{
-    connection::{Cancel, Credential, Scribe, TransportFault},
+    connection::{Bell, Cancel, Credential, RingAtEnd, Scribe, TransportFault},
     voice::{words, TurnId},
 };
 
 const CONNECT: Duration = Duration::from_secs(4);
-/// How often a running request looks at the connection's stop flag.
-const LOOK: Duration = Duration::from_millis(25);
 
 type Answer = Result<Vec<u8>, TransportFault>;
 
@@ -58,6 +57,10 @@ impl Scribe for Writer {
 
     fn cancel(&mut self) {
         self.runner.cancel();
+    }
+
+    fn rings(&self, bell: &Bell) -> bool {
+        self.runner.cancel.bell().is(bell)
     }
 }
 
@@ -99,8 +102,11 @@ impl<I: Copy> Runner<I> {
         }
         let (tx, answer) = mpsc::sync_channel(1);
         let cancel = self.cancel.clone();
+        // The bell is the last field: it rings when the answer is there, or when it is known that none will come.
+        let out = (tx, RingAtEnd(cancel.bell().clone()));
         let task = tauri::async_runtime::spawn(async move {
-            let _ = tx.try_send(within(timeout, &cancel, request).await);
+            let out = out;
+            let _ = out.0.try_send(within(timeout, &cancel, request).await);
         });
         self.running = Some(Running { id, answer, task });
         Ok(())
@@ -123,17 +129,11 @@ impl<I: Copy> Runner<I> {
 /// The whole request inside its deadline. It also ends on the stop flag, even while the connection's own thread waits
 /// in a send.
 async fn within(timeout: Duration, cancel: &Cancel, request: impl Future<Output = Answer>) -> Answer {
-    let watched = async {
-        let mut request = pin!(request);
-        loop {
-            if cancel.is_cancelled() {
-                return Err(TransportFault::Closed);
-            }
-            if let Ok(answer) = tokio::time::timeout(LOOK, request.as_mut()).await {
-                return answer;
-            }
-        }
-    };
+    let mut request = pin!(request);
+    let watched = poll_fn(|cx| match cancel.poll_cancelled(cx) {
+        Poll::Ready(()) => Poll::Ready(Err(TransportFault::Closed)),
+        Poll::Pending => request.as_mut().poll(cx),
+    });
     tokio::time::timeout(timeout, watched)
         .await
         .unwrap_or(Err(TransportFault::Timeout))
@@ -224,8 +224,8 @@ fn add(bytes: &mut Vec<u8>, chunk: &[u8], max: usize) -> Result<(), TransportFau
 mod tests {
     //! Synthetic requests only. The one socket goes to a made-up proxy on this PC.
     use super::*;
-    use std::future::{pending, poll_fn, ready};
-    use std::task::Poll;
+    use std::future::{pending, ready};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     const LONG: Duration = Duration::from_secs(60);
@@ -277,6 +277,50 @@ mod tests {
         cancel.cancel();
         assert_eq!(answered(&mut runner), (3, Err(TransportFault::Closed)));
         assert_eq!(runner.start(4, LONG, pending()), Err(TransportFault::Closed));
+    }
+
+    #[test]
+    fn the_connections_thread_is_woken_for_an_answer_a_deadline_and_a_crash() {
+        let cancel = Cancel::default();
+        let mut runner = Runner::new(cancel.clone());
+        let later = |time| async move {
+            tokio::time::sleep(Duration::from_millis(time)).await;
+            Ok(vec![1])
+        };
+        runner.start(1, LONG, later(60)).unwrap();
+        let began = Instant::now();
+        let woken = |runner: &mut Runner<u8>| {
+            cancel.bell().wait(LONG);
+            assert!(began.elapsed() < LONG / 2, "nobody rang");
+            runner.poll().expect("it rang before the answer was there")
+        };
+        assert_eq!(woken(&mut runner), (1, Ok(vec![1])));
+        runner.start(2, Duration::from_millis(40), pending()).unwrap();
+        assert_eq!(woken(&mut runner), (2, Err(TransportFault::Timeout)));
+        let crash = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            panic!("synthetic")
+        };
+        runner.start(3, LONG, crash).unwrap();
+        assert_eq!(woken(&mut runner), (3, Err(TransportFault::Failed)));
+    }
+
+    #[test]
+    fn a_request_that_waits_is_looked_at_once_and_still_ends_with_the_stop() {
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        let cancel = Cancel::default();
+        let mut runner = Runner::new(cancel.clone());
+        let waits = poll_fn(|_| {
+            LOOKS.fetch_add(1, Ordering::AcqRel);
+            Poll::Pending
+        });
+        runner.start(1, LONG, waits).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(LOOKS.load(Ordering::Acquire), 1, "it woke up for nothing");
+        let began = Instant::now();
+        cancel.cancel();
+        assert_eq!(answered(&mut runner), (1, Err(TransportFault::Closed)));
+        assert!(began.elapsed() < LONG / 2);
     }
 
     #[test]

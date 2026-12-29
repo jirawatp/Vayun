@@ -126,6 +126,13 @@ impl Device {
         Ok(Self { context, native })
     }
 
+    /// `false` once Windows took the graphics card away. No call on this
+    /// device works any more then.
+    pub(super) fn alive(&self) -> bool {
+        // SAFETY: a plain call on an owned object.
+        unsafe { self.native.GetDeviceRemovedReason() }.is_ok()
+    }
+
     /// The same device as the capture API wants to see it.
     fn winrt(&self) -> Result<IDirect3DDevice> {
         let device: IDXGIDevice = self.native.cast()?;
@@ -143,7 +150,8 @@ pub(super) struct Events {
     pub(super) closed: Box<dyn Fn() + Send>,
 }
 
-/// A running capture. It ends when this is dropped, on every path.
+/// A capture. It reads nothing before `run` and ends when this is dropped, on
+/// every path.
 pub(super) struct Capture {
     pool: Direct3D11CaptureFramePool,
     session: Option<GraphicsCaptureSession>,
@@ -152,11 +160,11 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn start(
+    pub(super) fn open(
         device: &Device,
         item: &GraphicsCaptureItem,
         [width, height]: [u32; 2],
-        events: Option<Events>,
+        Events { arrived, closed }: Events,
     ) -> Result<Self> {
         let size = SizeInt32 {
             Width: i32::try_from(width).map_err(|_| Error::from(E_BOUNDS))?,
@@ -176,18 +184,20 @@ impl Capture {
             // A cursor in the picture would make two equal windows differ.
             session.SetIsCursorCaptureEnabled(false)?;
         }
-        if let Some(Events { arrived, closed }) = events {
-            capture.pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
-                arrived();
-                Ok(())
-            }))?;
-            item.Closed(&TypedEventHandler::new(move |_, _| {
-                closed();
-                Ok(())
-            }))?;
-        }
-        session.StartCapture()?;
+        capture.pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            arrived();
+            Ok(())
+        }))?;
+        item.Closed(&TypedEventHandler::new(move |_, _| {
+            closed();
+            Ok(())
+        }))?;
         Ok(capture)
+    }
+
+    /// From here on frames come, and Windows shows its border.
+    pub(super) fn run(&self) -> Result<()> {
+        self.session.as_ref().ok_or(Error::from(E_POINTER))?.StartCapture()
     }
 
     /// The oldest waiting frame, if there is one.
@@ -398,6 +408,7 @@ mod tests {
     fn a_part_of_a_texture_is_read_back_row_by_row() {
         let _apartment = Apartment::enter().unwrap();
         let device = Device::new().unwrap();
+        assert!(device.alive());
         let source = texture(&device, [70, 50]);
         // An odd width gives rows with padding at the end.
         let mut readback = Readback::new(&device, [13, 9]).unwrap();

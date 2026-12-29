@@ -41,13 +41,19 @@ METRICS = {
     "handoff_ms": Metric("ms", "a detached Handoff task is accepted", "samples"),
     "task_ms": Metric("ms", "one scripted Agent task, start to done", "samples"),
     "observe_ms": Metric("ms", "one observation", "samples"),
+    "first_observe_ms": Metric("ms", "the first observation of a window, which opens the driver", "once"),
+    "observe_new_ms": Metric("ms", "one observation of a window that has just changed", "samples"),
+    "picture_age_ms": Metric("ms", "age of a window's picture when the client has it", "samples"),
+    "stale_frames": Metric("pictures", "pictures that show the window as it was before"),
+    "labels_missed": Metric("names", "names in the window that the first observation leaves out"),
     "act_ms": Metric("ms", "one accepted synthetic step", "samples"),
     "plan_ms": Metric("ms", "one checked plan", "samples"),
     "plan_external_ms": Metric("ms", "a plan with a mock status choice", "samples"),
     "plan_vision_ms": Metric("ms", "a plan with mock choices over synthetic pictures", "samples"),
     "frame_age_ms": Metric("ms", "age of the last synthetic picture when the click that relies on it arrives", "samples"),
     "finish_ms": Metric("ms", "a task is finished", "samples"),
-    "approval_ms": Metric("ms", "a step needs a yes until its question is shown to the client", "samples"),
+    "approval_ms": Metric("ms", "a step needs a yes until the client has its question", "samples"),
+    "shown_ms": Metric("ms", "a step needs a yes until its question is on the screen", "samples"),
     "cancel_ms": Metric("ms", "a request is cancelled until it is answered", "samples"),
     "stop_ms": Metric("ms", "stop until the task has stopped", "samples"),
     "reconnect_ms": Metric("ms", "lost app connection until the next answer", "samples"),
@@ -81,6 +87,7 @@ METRICS = {
     "io_read": Metric("bytes", "bytes read, files and pipes together"),
     "io_write": Metric("bytes", "bytes written, files and pipes together"),
     "net_connections": Metric("connections", "most open TCP connections seen"),
+    "net_requests": Metric("messages", "messages the MCP process sends to the app"),
     "net_bytes": Metric("bytes", "loopback bytes between the MCP process and the app"),
     "growth_private": Metric("bytes", "private bytes gained over the paced cycles", "once"),
     "growth_handles": Metric("handles", "handles gained over the paced cycles", "once"),
@@ -88,16 +95,41 @@ METRICS = {
 }
 # A program that runs has some of each. A zero here is a counter that does not work, not a saving. The CPU time of one
 # short phase is not in the list: Windows adds it up in steps of about 16 ms, and a small program can stay below one.
-NEVER_ZERO = {"cpu_total_ms", "io_read", "io_write", "net_connections", "net_bytes",
+NEVER_ZERO = {"cpu_total_ms", "io_read", "io_write", "net_connections", "net_requests", "net_bytes",
               *(f"{name}_{state}" for name in ("private", "ws", "handles", "threads", "processes")
                 for state in ("idle", "peak", "stopped"))}
 # A value that cannot get better: a program is at least one process, and the rest cannot fall below nothing. An end build
 # that is there in every run passes without a gain. Anything else that stays the same is for a person to decide.
 LEAST = {**{f"processes_{state}": 1 for state in ("idle", "peak", "stopped")},
-         **dict.fromkeys((name for name in METRICS if name.startswith(("gpu_", "growth_"))), 0)}
+         **dict.fromkeys((name for name in METRICS if name.startswith(("gpu_", "growth_"))), 0),
+         "stale_frames": 0, "labels_missed": 0}
 RESOURCES = tuple(name for name in METRICS if name.split("_")[0] in (
     "cpu", "private", "ws", "handles", "threads", "processes", "gpu", "io", "net", "growth"))
 OFFLINE = tuple(name for name in RESOURCES if not name.startswith("net_"))  # Pipes only, no connection to count.
+# The points the owner wants better, in his order, and the metrics that answer each. Every metric answers one.
+TOPICS = {
+    "Start": ("start_cold_ms",),
+    "Warm start": ("start_warm_ms",),
+    "First answer": ("client_start_ms",),
+    "Observation": ("first_observe_ms", "observe_new_ms", "observe_ms", "labels_missed"),
+    "Frame age": ("picture_age_ms", "stale_frames", "frame_age_ms"),
+    "Question to a person": ("shown_ms", "approval_ms"),
+    "Stop": ("stop_ms", "cancel_ms", "close_ms"),
+    "Throughput": ("work_per_s",),
+    "Other waits": ("tools_list_ms", "status_ms", "begin_ms", "handoff_ms", "task_ms", "act_ms", "plan_ms",
+                    "plan_external_ms", "plan_vision_ms", "finish_ms", "reconnect_ms", "transaction_ms"),
+    "Memory, steady": ("private_idle", "ws_idle", "growth_private"),
+    "Memory, peak": ("private_peak", "ws_peak"),
+    "Memory after stop": ("private_stopped", "ws_stopped"),
+    **{title: tuple(name for name in METRICS if name.startswith(starts)) for title, starts in {
+        "CPU": "cpu_", "GPU": "gpu_",
+        "Handles": ("handles_", "growth_handles"), "Threads": ("threads_", "growth_threads"),
+        "Processes": "processes_"}.items()},
+    "Disk space": ("disk_bytes",),
+    "Disk traffic": ("io_read", "io_write"),
+    "Network": ("net_connections", "net_requests", "net_bytes"),
+    "Must stay at zero": ("failed_runs", "leftover", "net_remote"),
+}
 SESSION = ("start_cold_ms", "start_warm_ms", "close_ms", "work_per_s")
 MCP = (*SESSION, "tools_list_ms", "status_ms", "cancel_ms", "stop_ms", "reconnect_ms")
 
@@ -108,19 +140,30 @@ class Workload(NamedTuple):
     launches: int  # Program starts a run needs. They are at least half a minute apart.
     seconds: int  # What a run takes besides those gaps, for the plan only.
     needs: str = ""  # A command line that only some builds have.
+    least: dict = {}  # Like LEAST, where the least depends on what the workload starts.
+
+
+# One end of the connection to the scripted app. In the desktop app both ends belong to the build.
+LINKED, BOTH_ENDS = {"net_connections": 1}, {"net_connections": 2}
 
 
 WORKLOADS = {
     "mcp-handoff": Workload("vayun.exe --mcp --tools handoff against a scripted app",
-                            (*MCP, "begin_ms", *RESOURCES), 2, 50),
+                            (*MCP, "begin_ms", *RESOURCES), 2, 50, least=LINKED),
     "mcp-drive": Workload("vayun.exe --mcp --tools drive against a scripted app",
-                          (*MCP, "begin_ms", "observe_ms", "act_ms", "plan_ms", "finish_ms", *RESOURCES), 2, 50),
+                          (*MCP, "begin_ms", "observe_ms", "act_ms", "plan_ms", "finish_ms", *RESOURCES), 2, 50,
+                          least=LINKED),
     "mcp-decision": Workload("checked plans with mock choices and synthetic pictures",
                              (*MCP, "begin_ms", "plan_ms", "plan_external_ms", "plan_vision_ms", "frame_age_ms",
-                              *RESOURCES), 2, 60),
+                              *RESOURCES), 2, 60, least=LINKED),
     "desktop-demo": Workload("the whole desktop app in Demo, with one MCP client",
                              (*MCP, "client_start_ms", "begin_ms", "handoff_ms", "observe_ms", "approval_ms",
-                              *RESOURCES), 3, 110),
+                              *RESOURCES), 3, 110, least=BOTH_ENDS),
+    "window": Workload("the whole desktop app looks at the kit's own test window",
+                       ("start_cold_ms", "client_start_ms", "begin_ms", "first_observe_ms", "observe_new_ms", "observe_ms",
+                        "picture_age_ms", "stale_frames", "labels_missed", "stop_ms", "close_ms", "work_per_s", *RESOURCES),
+                       2, 105, least=BOTH_ENDS),
+    "question": Workload("a question on the bar of the desktop app in Demo", ("shown_ms",), 1, 10),
     "worker": Workload("the scripted Agent and Drive of the packaged worker, over its pipe",
                        (*SESSION, "task_ms", "observe_ms", "approval_ms", "stop_ms", *OFFLINE), 2, 50),
     "driver-pipe": Workload("empty transactions with the packaged Windows driver",
@@ -128,15 +171,14 @@ WORKLOADS = {
 }
 # What no run of this kit can show. Printed with every result, so that a clean table is not read as a release.
 UNCOVERED = (
-    "Reading, capturing and streaming a real window: needs a prepared window and a person",
+    "Reading a window of a person's, and streaming one: the kit only ever looks at its own small test window",
     "Real pointer and keyboard input and its latency: the kit never sends any",
-    "The question on the bar and in the panel: only its arrival at the MCP client is timed",
+    "What a person sees besides a question on the bar: the panel, the settings and the marks on the screen",
     "Live models, voice and the microphone: need keys and a person",
-    "GPU use while a real window is captured",
     "Installing, upgrading and downgrading: need a clean virtual machine",
 )
 NO_COMMAND = "The reference has no command that opens the driver alone"
-STAGES = ("start", "cold start", "client start", "idle", "requests", "paced work", "back to back",
+STAGES = ("start", "cold start", "client start", "idle", "requests", "paced work", "back to back", "questions",
           "cancel, stop and reconnect", "close", "warm start")
 OWN_WORDS = {KIT_NAME, "reference", "end", NO_COMMAND, *STAGES, *WORKLOADS, *METRICS}
 
@@ -262,7 +304,9 @@ def compare(reference, end):
         need(isinstance(report, dict) and report.get("format") == FORMAT and report.get("kit") == KIT_NAME,
              "Not a report of this kit")
     need((reference["role"], end["role"]) == ("reference", "end"), "Give the reference report first, then the end report")
-    need(reference["identity"]["digest"] != end["identity"]["digest"], "Both reports are of the same build")
+    itself = [report.get("itself", False) for report in (reference, end)]
+    need(itself[0] is itself[1], "Only one report is of a build against itself")
+    need((reference["identity"]["digest"] == end["identity"]["digest"]) is itself[0], "Both reports are of the same build")
     for key in ("protocol", "machine"):
         need(reference[key] == end[key], f"The two reports differ in their {key}")
     stopped = _interrupted(reference, end)
@@ -297,7 +341,7 @@ def compare(reference, end):
                 continue
             for statistic in values[0]:
                 a, b = values[0][statistic], values[1][statistic]
-                verdict, found = judge(a, b, METRICS[metric].higher, LEAST.get(metric))
+                verdict, found = judge(a, b, METRICS[metric].higher, {**LEAST, **workload.least}.get(metric))
                 rows.append(row(name, metric, statistic, verdict, median(a), median(b), found,
                                 "too few runs" if verdict == MISSING else ""))
     size = [report["identity"]["bytes"] for report in (reference, end)]
@@ -307,8 +351,58 @@ def compare(reference, end):
     verdicts = {item["verdict"] for item in rows}
     overall = FAIL if FAIL in verdicts else PASS if verdicts == {PASS} else "blocked"
     skipped = {**reference["no_counterpart"], **end["no_counterpart"]}
-    return dict(verdict=overall, rows=rows, no_counterpart=skipped, interrupted=stopped,
-                uncovered=list(UNCOVERED))
+    return dict(verdict="itself" if itself[0] else overall, rows=rows, no_counterpart=skipped, interrupted=stopped, uncovered=list(UNCOVERED),
+                package=_package(reference, end), cpu_percent=reference["protocol"].get("cpu_percent"),
+                builds=[report["identity"]["digest"] for report in (reference, end)])
+
+
+def _package(*reports):
+    """The bytes of each file by name, for both builds. None where a build has no such file among its largest."""
+    listed = [dict(report.get("package", {}).get("largest", ())) for report in reports]
+    others = [report.get("package", {}).get("others") for report in reports]
+    names = sorted(listed[0].keys() | listed[1].keys(), key=lambda name: -max(part.get(name, 0) for part in listed))
+    return dict(files=[[name, *(part.get(name) for part in listed)] for name in names], others=others)
+
+
+def noise(result):
+    """For a build against itself: how far apart the same program measures, per row. A smaller gain cannot be shown.
+
+    `apart` marks a range without zero. There is no real difference, so the computer or the kit made this one.
+    """
+    return [dict(workload=item["workload"], metric=item["metric"], statistic=item["statistic"], value=item["reference"],
+                 off=max(map(abs, item["interval"])), apart=not item["interval"][0] <= 0 <= item["interval"][1])
+            for item in result["rows"] if item["interval"] and item["workload"] != "installation"]
+
+
+ANSWERS = {PASS: "yes", FAIL: "NO, WORSE", EQUAL: "no, the same", INCONCLUSIVE: "not shown, measure more",
+           NOISE: "not shown, unsteady", MISSING: "not measured"}
+# From the best to the worst. A metric with two statistics is as good as the worse one.
+SEVERITY = (PASS, EQUAL, INCONCLUSIVE, NOISE, MISSING, FAIL)
+OTHER_ROWS = {"disk_bytes": ("bytes", "size of the package"), "failed_runs": ("runs", "failed runs"),
+              "leftover": ("processes", "processes left behind"),
+              "net_remote": ("connections", "connections past this computer"), "all": ("", "the whole workload")}
+
+
+def summary(result):
+    """One line per metric and workload, in the owner's order, with the answer in plain words."""
+    groups = {}
+    for item in result["rows"]:
+        groups.setdefault((item["metric"], item["workload"]), []).append(item)
+    lines = []
+    for topic, metrics in {**TOPICS, "Not run": ("all",)}.items():
+        for (metric, workload), items in groups.items():
+            if metric not in metrics:
+                continue
+            verdict = max((item["verdict"] for item in items), key=SEVERITY.index)
+            unit, about = METRICS[metric][:2] if metric in METRICS else OTHER_ROWS[metric]
+            answer = ANSWERS[verdict]
+            if verdict == PASS and topic == "Must stay at zero":
+                answer = "zero"
+            elif verdict == PASS and any(low <= 0 <= high for low, high in (item["interval"] for item in items)):
+                answer = "cannot get better"  # A pass whose range reaches "the same": the value is at its least.
+            lines.append(dict(topic=topic, metric=metric, about=about, workload=workload, unit=unit, verdict=verdict,
+                              answer=answer, **{side: [item[side] for item in items] for side in ("reference", "end")}))
+    return lines
 
 
 UNSAFE = re.compile(r"[\\/:@%$~\r\n]")

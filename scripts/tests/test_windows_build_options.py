@@ -1,0 +1,84 @@
+"""What keeps the Windows programs small, and what the size settings must not take away."""
+
+import json
+import re
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TAURI = ROOT / "src-tauri"
+
+
+def toml(name: str) -> dict:
+    return tomllib.loads((TAURI / name).read_text(encoding="utf-8"))
+
+
+def data(name: str) -> dict:
+    return json.loads((TAURI / name).read_text(encoding="utf-8"))
+
+
+class WindowsBuildOptions(unittest.TestCase):
+    def test_only_the_windows_scripts_link_the_whole_program_at_once(self) -> None:
+        release = toml("native-release.toml")["profile"]["release"]
+        self.assertEqual(release["lto"], "fat")
+        # macOS, Linux and the builds of tests keep Cargo's own profiles.
+        self.assertNotIn("profile", toml("Cargo.toml"))
+        for script in ("app", "mcp", "native-runtime", "demo"):
+            text = (ROOT / f"scripts/build-windows-{script}.ps1").read_text(encoding="utf-8")
+            self.assertIn("src-tauri/native-release.toml", text, script)
+
+    def test_unwinding_and_the_speed_of_our_own_crates_stay(self) -> None:
+        release = toml("native-release.toml")["profile"]["release"]
+        # Held keys and buttons are let go in Drop, which needs unwinding.
+        self.assertNotIn("panic", release)
+        self.assertNotIn("opt-level", release)
+        ours = {toml(str(path))["package"]["name"] for path in (ROOT / "native").glob("*/Cargo.toml")}
+        self.assertIn("vayun-vision", ours)
+        self.assertFalse(ours & release["package"].keys())
+
+    def test_windows_leaves_out_the_permission_lists_that_only_dynamic_rules_need(self) -> None:
+        cargo = toml("Cargo.toml")
+        tauri = cargo["dependencies"]["tauri"]
+        self.assertIs(tauri["default-features"], False)
+        self.assertNotIn("dynamic-acl", tauri["features"])
+        self.assertLessEqual({"common-controls-v6", "compression", "wry"}, set(tauri["features"]))
+        # Tauri's defaults come back for macOS and Linux.
+        self.assertEqual(cargo["target"]["cfg(not(windows))"]["dependencies"]["tauri"], "2")
+        for path in (TAURI / "src").rglob("*.rs"):
+            self.assertNotIn("add_capability", path.read_text(encoding="utf-8"), path.name)
+
+    def test_windows_pages_get_the_commands_they_call_and_no_others(self) -> None:
+        config, rules, others = data("tauri.windows.conf.json"), data("capabilities/windows.json"), data("capabilities/default.json")
+        # Tauri then leaves out each command of its plugins that this file does not allow.
+        self.assertIs(config["build"]["removeUnusedCommands"], True)
+        self.assertEqual(config["app"]["security"]["capabilities"], [rules["identifier"]])
+        self.assertEqual(rules["platforms"], ["windows"])
+        self.assertEqual(rules["windows"], others["windows"])
+        self.assertEqual(rules["permissions"], ["core:event:default"])
+        # A page that imports more of Tauri needs its permission in windows.json too.
+        used = set()
+        for path in (ROOT / "src").rglob("*.ts*"):
+            text = path.read_text(encoding="utf-8")
+            used |= set(re.findall(r"""@tauri-apps/([\w/-]+)""", text))
+            self.assertNotRegex(text, r"data-tauri-drag-region|plugin:\w", path.name)
+        self.assertEqual(used, {"api/core", "api/event"})
+        # Tauri's own tool passes the setting on. Plain Cargo needs the variable.
+        native = (ROOT / "scripts/build-windows-native-runtime.ps1").read_text(encoding="utf-8")
+        self.assertLess(native.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"), native.index("cargo build"))
+        self.assertIn("$env:REMOVE_UNUSED_COMMANDS = $UnusedBefore", native.split("} finally {", 1)[1])
+
+    def test_what_the_driver_needs_to_stop_is_loaded_at_its_start(self) -> None:
+        build = (TAURI / "build.rs").read_text(encoding="utf-8")
+        later = set(re.findall(r'"([a-z0-9_]+)"', build.split("const LATER", 1)[1].split("];", 1)[0]))
+        self.assertIn("shell32", later)
+        # Input and windows, processes and pipes, COM for the button list, the lock screen, the display's
+        # power and the network's error codes. Common controls stay too: their version comes from the manifest.
+        self.assertFalse(later & {"user32", "gdi32", "dwmapi", "kernel32", "ntdll", "advapi32", "combase", "ole32", "oleaut32",
+                                  "bcrypt", "bcryptprimitives", "wtsapi32", "powrprof", "ws2_32", "comctl32", "webview2loader"})
+        # delayimp.lib comes with the MSVC linker only.
+        self.assertIn('if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {\n        delay("vayun", &LATER);', build)
+
+
+if __name__ == "__main__":
+    unittest.main()

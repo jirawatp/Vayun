@@ -102,7 +102,7 @@ impl Proxy {
 }
 
 /// What Windows itself says.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Hash)]
 pub(crate) struct Manual {
     pub(crate) server: Option<String>,
     pub(crate) except: Option<String>,
@@ -112,7 +112,7 @@ pub(crate) struct Manual {
 }
 
 /// Everything the rule looks at. It has no Debug: an address can hold a login.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Hash)]
 pub(crate) struct Settings {
     https: Option<String>,
     all: Option<String>,
@@ -215,6 +215,11 @@ impl Settings {
 #[cfg(any(test, windows))]
 pub(crate) fn way(host: &str, port: u16) -> Way {
     Settings::now().way(host, port)
+}
+
+/// What the rule looks at now, only to tell whether it changed: a connection that is open knows nothing of that.
+pub(crate) fn settings() -> impl std::hash::Hash {
+    Settings::now()
 }
 
 /// Why `url` may have been out of reach, if a proxy stands in between. None without one.

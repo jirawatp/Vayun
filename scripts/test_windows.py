@@ -81,7 +81,7 @@ def _bind(api, name, result, *types):
     return fn
 
 
-def limit_process_tree():
+def limit_process_tree(cpu_percent=CPU_PERCENT):
     """Join the job before launching children. Abort if Windows cannot apply either cap."""
     if sys.platform != "win32":
         raise SystemExit("This runner requires Windows. Use scripts/test.sh on Unix.")
@@ -102,11 +102,11 @@ def limit_process_tree():
     limits.priority_class = subprocess.BELOW_NORMAL_PRIORITY_CLASS
     limits.job_memory = MEMORY_MIB * 1024**2
     cpu = CpuRate(JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-                  CPU_PERCENT * 100)
+                  cpu_percent * 100)
     configure(job, EXTENDED_LIMIT_INFORMATION, ct.byref(limits), ct.sizeof(limits))
     configure(job, CPU_RATE_CONTROL_INFORMATION, ct.byref(cpu), ct.sizeof(cpu))
     assign(job, current())
-    print(f"Windows test job: CPU <= {CPU_PERCENT}%, committed memory <= {MEMORY_MIB} MiB, "
+    print(f"Windows test job: CPU <= {cpu_percent}%, committed memory <= {MEMORY_MIB} MiB, "
           f"processes <= {MAX_PROCESSES}",
           flush=True)
 

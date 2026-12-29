@@ -5,7 +5,7 @@ use super::{
     check_cancel,
     elements::{Act, List, Mark, Way},
     protocol::Frame,
-    visual, Action, Desktop, DirectedProfile, Driver, Image, Instant, Readout, Result, STALE,
+    visual, Access, Action, Desktop, DirectedProfile, Driver, Image, Instant, Readout, Result, STALE,
 };
 use serde_json::Value;
 use std::sync::{atomic::AtomicBool, Arc};
@@ -32,7 +32,7 @@ impl Desktop {
         self.invalidate();
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
-        let driver = self.open_driver(cancel, Driver::connect_background)?;
+        let driver = self.open_driver(cancel, Access::Background)?;
         let start = Instant::now();
         let result = driver.capture_background(app, cancel);
         let (Frame { image, png, bytes }, window, target) = self.finish_request(result, cancel)?;
@@ -511,7 +511,7 @@ impl Desktop {
         if !profile.permits_read(app, evidence, prior) {
             return Err(STALE);
         }
-        self.open_driver(cancel, Driver::connect_directed)?;
+        self.open_driver(cancel, Access::Directed)?;
         let result = self.driver.as_mut().ok_or(STALE)?.capture_directed(
             app,
             profile,
@@ -593,7 +593,9 @@ impl Desktop {
             }
         }
         let size = [image.width, image.height];
-        match ocr::lines(bytes, size).and_then(|lines| visual::Index::new(lines, size)) {
+        let lines = ocr::lines(bytes, size, &|| check_cancel(cancel).is_err());
+        check_cancel(cancel)?;
+        match lines.and_then(|lines| visual::Index::new(lines, size)) {
             Ok(index) => {
                 let mut text = index.render_background(app, serial, image.fingerprint());
                 if self.driver.as_ref().is_some_and(Driver::lists) {

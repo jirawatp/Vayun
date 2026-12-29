@@ -3,7 +3,13 @@
   plan                                       what would run and for how long. Touches nothing.
   run --build NAME=FOLDER --build NAME=FOLDER --out FOLDER
                                              reference first, then the end build. Writes NAME.json for each.
+  run --itself --build NAME=FOLDER --out FOLDER
+                                             one build in both places, to see how far the same program measures apart.
+  look --seconds 60                          the counters of a Vayun you opened yourself. Starts, changes and ends nothing.
   compare REFERENCE.json END.json            a verdict for every metric of every workload.
+  summary REFERENCE.json END.json [REFERENCE.json END.json]
+                                             the same for a reader: what was measured, before, after, better or not.
+                                             The second pair is from run --without-cpu-cap and adds its times.
 
 Both builds are unpacked folders. Nothing is installed, and no key, model, personal window or real input is used.
 Steps for a PC: qa/windows-runtime/phase-bench.md. How to read the result: docs/performance.md.
@@ -13,26 +19,32 @@ import argparse
 import asyncio
 import hashlib
 from importlib.util import find_spec
+from itertools import pairwise
 import json
 from pathlib import Path
 import secrets
+from statistics import median
 import sys
 import tempfile
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "qa"))
+import bench_window
 import phase_rules as rules
 
 BLOCKS = 5
 # The slowest launches of a computer come right after another one: scanners and caches are still busy with it.
 GAP_S = 31
 RUN_LIMIT_S = 600
+NOTABLE = 0.05  # Two runs of one program that differ by less are not worth a line.
+LARGEST = 200  # Files a report names with their size. The rest is one sum.
 WATCH_S = 5  # As often as the other Windows test runners look at the memory of the computer.
 # Everything that decides what is measured. Two reports with another version of any of these are not comparable.
 KIT = ("qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_workloads.py", "qa/phase_windows.py", "qa/bench_mcp_batch.py",
        "qa/bench_mcp_decision.py", "qa/bench_mcp_drive.py", "qa/bench_mcp_handoff.py", "qa/bench_native_agent.py",
-       "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "scripts/test_windows.py", "bridge/tests/fake_app.py")
+       "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "scripts/test_windows.py", "bridge/tests/fake_app.py",
+       "qa/phase_page.py", "qa/bench_window.py", "qa/bench-window/main.rs", "qa/bench-window/Cargo.lock")
 
 
 class Build(NamedTuple):
@@ -41,6 +53,7 @@ class Build(NamedTuple):
     exe: Path
     python: Path | None
     identity: dict
+    sizes: dict = {}  # The bytes of every file, by its path in the folder.
 
 
 def digest(path):
@@ -65,35 +78,38 @@ def open_build(text):
         if any(path.is_symlink() or path.is_junction() for path in paths):
             raise SystemExit(f"{label}: the folder has links, so its size is not its own")
         files = [path for path in paths if path.is_file()]
-        whole, total = hashlib.sha256(), 0
+        whole, sizes = hashlib.sha256(), {}
         for path in files:
-            whole.update(f"{path.relative_to(folder).as_posix()}\n{digest(path)}\n".encode())
-            total += path.stat().st_size
+            name = path.relative_to(folder).as_posix()
+            whole.update(f"{name}\n{digest(path)}\n".encode())
+            sizes[name] = path.stat().st_size
     except OSError as error:
         raise SystemExit(f"{label}: the build cannot be read ({type(error).__name__})") from None
     python = folder / "bridge/runtime/python.exe"
     python = python if python.is_file() else None
-    identity = dict(exe_sha256=digest(exe), exe_bytes=exe.stat().st_size, files=len(files), bytes=total,
+    identity = dict(exe_sha256=digest(exe), exe_bytes=exe.stat().st_size, files=len(files), bytes=sum(sizes.values()),
                     digest=whole.hexdigest(), python=python is not None)
-    return Build(label, folder, exe, python, identity)
+    return Build(label, folder, exe, python, identity, sizes)
 
 
-def protocol():
+def protocol(uncapped=False):
     kit = hashlib.sha256()
     for name in KIT:
         kit.update((ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
-    return dict(kit=kit.hexdigest(), gap_s=GAP_S, cpu_percent=10, memory_mib=1920)
+    return dict(kit=kit.hexdigest(), gap_s=GAP_S, cpu_percent=100 if uncapped else 10, memory_mib=1920)
 
 
 def minutes(names, blocks):
-    return sum((work.launches * GAP_S + work.seconds) * blocks * len(rules.ORDER)
+    """The work of a run lasts longer than one gap, so its warm start waits for nothing. Every other start does."""
+    return sum((max(1, work.launches - 1) * GAP_S + work.seconds) * blocks * len(rules.ORDER)
                for work in map(rules.WORKLOADS.get, names)) / 60
 
 
-def plan(names, blocks):
+def plan(names, blocks, uncapped=False):
     print(f"{blocks} blocks per workload. A block is four runs: reference, end, end, reference.")
     print("Each run: cold start, idle, paced work, the same work back to back, cancel, stop, reconnect, close, warm start.")
-    print(f"At least {GAP_S} s between two program starts. CPU 10%, memory 1,920 MiB for everything together.\n")
+    print(f"At least {GAP_S} s between two program starts. CPU {'without a cap' if uncapped else '10%'}, "
+          "memory 1,920 MiB for everything together.\n")
     for name in names:
         work = rules.WORKLOADS[name]
         note = f" Only if both builds know {work.needs}." if work.needs else ""
@@ -111,9 +127,20 @@ def cause(error):
     return type(error).__name__
 
 
-def fresh(build, role, machine):
+def package(sizes, private):
+    """The largest files of a build, and the rest as one sum. A slash cannot stand in a report, so " > " does."""
+    largest = sorted(sizes, key=lambda name: (-sizes[name], name))[:LARGEST]
+    listed = []
+    for n, name in enumerate(largest, 1):
+        shown = rules.UNSAFE.sub("_", name.replace("/", " > "))[-110:]
+        listed.append([f"file {n}" if rules.names_someone(shown, private) else shown, sizes[name]])
+    return dict(largest=listed, others=[len(sizes) - len(largest), sum(sizes.values()) - sum(size for _, size in listed)])
+
+
+def fresh(build, role, machine, private=(), itself=False, uncapped=False):
     return dict(format=rules.FORMAT, kit=rules.KIT_NAME, role=role, label=build.label, identity=build.identity,
-                protocol=protocol(), machine=machine, workloads={}, no_counterpart={}, interrupted=[])
+                itself=itself, protocol=protocol(uncapped), machine=machine, workloads={}, no_counterpart={}, interrupted=[],
+                package=package(build.sizes, private))
 
 
 def load(path):
@@ -131,16 +158,17 @@ def save(out, reports, private):
         pending.replace(out / f"{report['label']}.json")
 
 
-def prepare(out, builds, names, machine):
+def prepare(out, builds, names, machine, private=(), itself=False, uncapped=False):
     """New reports, or the earlier ones of the same builds, kit and computer, to add workloads to."""
-    reports = [fresh(build, role, machine) for build, role in zip(builds, ("reference", "end"))]
+    reports = [fresh(build, role, machine, private, itself, uncapped) for build, role in zip(builds, ("reference", "end"))]
     for n, report in enumerate(reports):
         path = out / f"{report['label']}.json"
         if not path.exists():
             continue
         try:
             earlier = load(path)
-            same = all(earlier[key] == report[key] for key in ("format", "kit", "role", "identity", "protocol", "machine"))
+            same = all(earlier[key] == report[key]
+                       for key in ("format", "kit", "role", "itself", "identity", "protocol", "machine"))
         except (ValueError, KeyError, TypeError, OSError):
             same = False
         if not same:
@@ -187,6 +215,17 @@ async def session(builds, names, blocks, host, pacer, out, reports, kinds, measu
         save(out, reports, private)
 
 
+async def opened(host, names, work):
+    """The work, with the test window open around it when a workload looks at it."""
+    try:
+        if "window" in names:
+            await host.window.front()  # It may need one click of the person, who is still here now.
+        await work
+    finally:
+        work.close()
+        await host.window.close()
+
+
 async def watched(work, headroom):
     """The work, ended when it takes too long or when the computer runs short of memory while it goes on."""
     task = asyncio.ensure_future(work)
@@ -219,6 +258,8 @@ async def one(kind, build, host, pacer, measure):
 def run(args, names):
     if not __debug__:
         raise SystemExit("Run without -O: the scripted app checks every message with an assertion")
+    if args.itself and len(args.build) != 1:
+        raise SystemExit("Give one build with --itself. It takes both places")
     if not 1 <= len(args.build) <= 2:
         raise SystemExit("Give the reference build first and then the end build. One build alone is only a trial")
     if not (find_spec("mcp") and find_spec("PIL")):
@@ -228,28 +269,68 @@ def run(args, names):
         raise SystemExit("The folder above --out does not exist")
     builds = [open_build(text) for text in args.build]
     if len({build.label for build in builds}) != len(builds) or len({b.identity["digest"] for b in builds}) != len(builds):
-        raise SystemExit("Give two different builds with two different names")
+        raise SystemExit("Give two different builds with two different names. For one build in both places use --itself")
+    if args.itself:
+        builds.append(builds[0]._replace(label=f"{builds[0].label[:26]}-again"))
     from phase_windows import Host
 
-    host = Host()
+    host = Host(100) if args.without_cpu_cap else Host()
     from phase_workloads import KINDS, measure
     from profile_mcp_calls import Pacer
 
+    if "window" in names and not bench_window.EXE.is_file():
+        raise SystemExit(f"Build the test window first: {bench_window.BUILD}")
     args.out.mkdir(exist_ok=True)
-    reports = prepare(args.out, builds, names, host.machine())
+    reports = prepare(args.out, builds, names, host.machine(), host.private(), args.itself,
+                      args.without_cpu_cap)
     try:
         rules.check_private(reports, host.private())  # Found out later, this would cost the measurement.
     except ValueError:
         raise SystemExit("Name the builds without the name of this user or computer") from None
-    plan(names, args.blocks)
+    plan(names, args.blocks, args.without_cpu_cap)
     print("\nLeave the computer alone until the end. Ctrl+C stops, and only what the kit started ends.\n", flush=True)
     try:
-        asyncio.run(session(builds, names, args.blocks, host, Gap(Pacer()), args.out, reports, KINDS, measure))
+        asyncio.run(opened(host, names, session(builds, names, args.blocks, host, Gap(Pacer()), args.out, reports, KINDS,
+                                                measure)))
     except KeyboardInterrupt:
         raise SystemExit("Stopped. Finished workloads are saved, the open one has to be run again") from None
     except host.refused as error:
         raise SystemExit(f"Stopped: {error}. Finished workloads are saved, the open one has to be run again") from None
     print("Done. Next: compare with the reference report first, then the end report.")
+    return 0
+
+
+def seen(readings):
+    """What a person writes down about a Vayun that was watched for a while: the usual value, and the most."""
+    def added(name):  # A process that ends takes its counters along. That is no work undone.
+        return sum(max(0, after[name] - before[name]) for before, after in pairwise(readings))
+
+    spent = readings[-1]["at"] - readings[0]["at"]
+    rows = [("CPU", "% of one core", added("cpu_ms") / spent / 10, None)]
+    for name, title, unit in (("gpu_percent", "GPU", "%"), ("private", "Private memory", "bytes"),
+                              ("ws", "Working set", "bytes"), ("gpu_memory", "GPU memory", "bytes"),
+                              ("handles", "Handles", "handles"), ("threads", "Threads", "threads"),
+                              ("processes", "Processes", "processes"),
+                              ("net_connections", "Connections inside this computer", "connections"),
+                              ("net_remote", "Connections past this computer", "connections")):
+        # The first GPU value covers no time yet.
+        values = [reading[name] for reading in readings[name == "gpu_percent":]]
+        rows.append((title, unit, *((None, None) if None in values else (median(values), max(values)))))
+    for name, title in (("read_bytes", "Read, files and pipes"), ("write_bytes", "Written, files and pipes")):
+        rows.append((title, "bytes", added(name), None))
+    return rows
+
+
+def look(args):
+    from phase_windows import look
+
+    print(f"Looking for {args.seconds} s. Nothing is started, changed or ended.\n", flush=True)
+    readings = look(args.seconds)
+    if len(readings) < 2 or readings[-1]["processes"] == 0:
+        raise SystemExit("Vayun was closed meanwhile")
+    print("| Over this time | Usual, or in total | Most |\n| --- | ---: | ---: |")
+    for title, unit, usual, most in seen(readings):
+        print(f"| {title} | {readable(usual, unit)} | {readable(most, unit)} |")
     return 0
 
 
@@ -286,6 +367,34 @@ def report_result(result, every):
     for item in rows:
         counts[item["verdict"]] = counts.get(item["verdict"], 0) + 1
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.items()))
+    report_open(result)
+
+
+def report_noise(result, every):
+    rows = rules.noise(result)
+    print("One build in both places. Any difference is the computer, not a build. A gain below the last column cannot be "
+          "shown on it.\n")
+    print(f"{'workload':<13} {'metric':<20} {'':<7} {'usual value':>14} {'measured apart':>16} {'of the value':>13}")
+    for item in rows:
+        share = item["off"] / abs(item["value"]) if item["value"] else None
+        if every or item["apart"] or share is None or share > NOTABLE:
+            print(f"{item['workload']:<13} {item['metric']:<20} {item['statistic']:<7} {shown(item['value']):>14} "
+                  f"{shown(item['off']):>16} {'-' if share is None else format(share, '.1%'):>13}"
+                  f"{'  a false difference' if item['apart'] else ''}")
+    apart = sum(item["apart"] for item in rows)
+    print(f"\n{len(rows)} rows. {apart} show a difference that is not there. Up to one row in twenty does that by chance."
+          f"{'' if every else f' Rows below {NOTABLE:.0%} are left out.'}")
+    if missing := [item for item in result["rows"] if item["verdict"] == rules.MISSING]:
+        print(f"{len(missing)} rows have no value: "
+              + ", ".join(sorted({f"{item['workload']} {item['metric']}" for item in missing})[:12]))
+    if failed := [item for item in result["rows"] if item["metric"] in rules.TOPICS["Must stay at zero"] and item["end"]]:
+        print("Failed runs, processes left behind or outside connections in: "
+              + ", ".join(sorted({item["workload"] for item in failed})))
+    print("This is no verdict about any build.")
+
+
+def report_open(result):
+    """What the numbers above leave open, and the verdict. It ends every kind of output."""
     for name, why in result["no_counterpart"].items():
         print(f"No counterpart, so not compared: {name}. {why}.")
     for item in result["interrupted"]:
@@ -299,7 +408,81 @@ def report_result(result, every):
            "blocked": "\nBLOCKED: nothing is shown to be worse, but not every metric is shown to be better."}[result["verdict"]])
 
 
-def compare(args):
+def readable(value, unit):
+    """A number as a person writes it."""
+    if value is None:
+        return "-"
+    if unit == "bytes" and abs(value) >= 1024:
+        power = 2 if abs(value) >= 2**20 else 1
+        return f"{value / 1024**power:,.1f} {' KM'[power]}iB"
+    if unit.startswith("ms") and abs(value) >= 1000:
+        return f"{value / 1000:,.2f} s{unit[2:]}"
+    number = f"{value:,.0f}" if value == int(value) or abs(value) >= 100 else f"{value:.3g}"
+    return f"{number}{'' if unit.startswith('%') else ' '}{unit}".strip()
+
+
+TABLE = "| What | Metric | Where | Original | End | Better? |\n| --- | --- | --- | ---: | ---: | --- |"
+
+
+def table_row(line):
+    cells = [" / ".join(readable(value, line["unit"]) for value in line[side]) for side in ("reference", "end")]
+    return f"| {line['topic']} | {line['about']} | {line['workload']} | {cells[0]} | {cells[1]} | {line['answer']} |"
+
+
+def report_summary(result, free=None):
+    """Markdown, so that it can go into the write-up as it is. `free` is a comparison without the CPU cap."""
+    lines = rules.summary(result)
+    print("| What the owner asked for | Better | Not better | Not shown |\n| --- | ---: | ---: | ---: |")
+    for topic in dict.fromkeys(line["topic"] for line in lines):
+        verdicts = [line["verdict"] for line in lines if line["topic"] == topic]
+        good, bad = verdicts.count(rules.PASS), sum(verdict in (rules.FAIL, rules.EQUAL) for verdict in verdicts)
+        print(f"| {topic} | {good} | {bad} | {len(verdicts) - good - bad} |")
+    print("\nA time, a peak and a growth have two values: the usual one, and a slow or bad case. "
+          "The answer is that of the worse one.")
+    for title, passed in (("Not better, or not shown", False), ("Better", True)):
+        chosen = [line for line in lines if (line["verdict"] == rules.PASS) is passed]
+        if chosen:
+            print("", f"**{title}**", "", TABLE, *map(table_row, chosen), sep="\n")
+    if free:
+        times = [line for line in rules.summary(free) if line["unit"] in ("ms", "1/s") and line["verdict"] != rules.MISSING]
+        print("", "**The times without the CPU cap**", "", TABLE, *map(table_row, times), sep="\n")
+    report_package(result["package"], 15)
+    print()
+    report_open(result)
+
+
+def summary(args):
+    """The pair under the cap, and next to it the times of a second pair of the same builds without the cap."""
+    if len(args.reports) not in (2, 4):
+        print("Give the original and the end report, and then the same two without the CPU cap if there are any",
+              file=sys.stderr)
+        return 2
+    pairs = []
+    for at in range(0, len(args.reports), 2):
+        code = read_reports(argparse.Namespace(reference=args.reports[at], end=args.reports[at + 1]), pairs.append)
+        if len(pairs) != at // 2 + 1:
+            return code  # Not comparable, or a build against itself. That was printed.
+    if len(pairs) == 2 and ([pair["cpu_percent"] for pair in pairs] != [10, 100] or pairs[0]["builds"] != pairs[1]["builds"]):
+        print("Not comparable: the second pair must be the same builds, measured without the CPU cap", file=sys.stderr)
+        return 2
+    report_summary(*pairs)
+    codes = [EXIT.get(pair["verdict"], 2) for pair in pairs]
+    return 1 if 1 in codes else max(codes)
+
+
+def report_package(package, most):
+    files = package["files"][:most]
+    if files:
+        print(f"\n| The {len(files)} largest files of the package | Original | End |\n| --- | ---: | ---: |")
+        for name, *sizes in files:
+            print(f"| {name} | {' | '.join(readable(size, 'bytes') for size in sizes)} |")
+
+
+EXIT = {rules.PASS: 0, rules.FAIL: 1}
+
+
+def read_reports(args, show):
+    """Compare two saved reports and show the result. Returns it, or the exit code when that was not possible."""
     try:
         result = rules.compare(load(args.reference), load(args.end))
     except rules.NotComparable as error:
@@ -309,15 +492,27 @@ def compare(args):
         print(f"Not comparable: a report is missing or not complete ({type(error).__name__})", file=sys.stderr)
         return 2
     try:
+        if result["verdict"] == "itself":
+            report_noise(result, getattr(args, "all", False))
+        else:
+            show(result)
+    except OSError as error:
+        print(f"The verdict is not shown or not saved. --json needs a new file ({type(error).__name__})", file=sys.stderr)
+        return 2
+    return EXIT.get(result["verdict"], 2)
+
+
+def compare(args):
+    def show(result):
         report_result(result, args.all)
+        if args.all:
+            report_package(result["package"], None)
         if args.json:
             with args.json.open("x", encoding="utf8") as stream:
                 json.dump(result, stream, indent=1)
                 stream.write("\n")
-    except OSError as error:
-        print(f"The verdict is not shown or not saved. --json needs a new file ({type(error).__name__})", file=sys.stderr)
-        return 2
-    return {rules.PASS: 0, rules.FAIL: 1}.get(result["verdict"], 2)
+
+    return read_reports(args, show)
 
 
 def main(argv=None):
@@ -331,18 +526,31 @@ def main(argv=None):
         if name == "run":
             command.add_argument("--build", action="append", default=[], metavar="NAME=FOLDER")
             command.add_argument("--out", type=Path, required=True)
+            command.add_argument("--itself", action="store_true",
+                                 help="measure the one build given in both places, for the noise of this computer")
+        command.add_argument("--without-cpu-cap", action="store_true",
+                             help="leave out the 10%% CPU cap, for times as in daily use. The other limits stay")
+    command = commands.add_parser("look")
+    command.add_argument("--seconds", type=int, default=60, choices=range(5, 3601), metavar="5-3600")
     command = commands.add_parser("compare")
     command.add_argument("reference", type=Path)
     command.add_argument("end", type=Path)
-    command.add_argument("--all", action="store_true", help="also list the metrics that passed")
+    command.add_argument("--all", action="store_true", help="also list the metrics that passed, and every file")
     command.add_argument("--json", type=Path, help="write every verdict to this new file")
+    command = commands.add_parser("summary")
+    command.add_argument("reports", type=Path, nargs="+", metavar="REPORT.json",
+                         help="the original and the end report, then the same two without the CPU cap if there are any")
     args = parser.parse_args(argv)
+    if args.command == "look":
+        return look(args)
     if args.command == "compare":
         return compare(args)
+    if args.command == "summary":
+        return summary(args)
     names = [name for name in rules.WORKLOADS if not args.only or name in args.only]
     if args.command == "run":
         return run(args, names)
-    plan(names, args.blocks)
+    plan(names, args.blocks, args.without_cpu_cap)
     return 0
 
 

@@ -12,6 +12,7 @@ import io
 import ipaddress
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -21,7 +22,9 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
+STAND_INS = Path(__file__).with_name("phase_stand_ins.py")
 sys.path.insert(0, str(ROOT / "qa"))
+import bench_window
 import phase_bench as kit
 import phase_rules as rules
 import phase_windows as windows
@@ -70,8 +73,9 @@ class Tree:
 class Computer:
     refused = Refused
 
-    def __init__(self, **odd):
-        self.odd, self.jobs = odd, []
+    def __init__(self, cpu_percent=10, **odd):
+        self.cpu_percent, self.odd, self.jobs = cpu_percent, odd, []
+        self.window = SimpleNamespace(front=AsyncMock(), close=AsyncMock())
 
     def headroom(self):
         pass
@@ -117,9 +121,22 @@ class Plan(unittest.TestCase):
                 "assert not {'phase_windows', 'phase_workloads'} & set(sys.modules)")
         subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "qa")], capture_output=True, timeout=60, check=True)
 
-    def test_the_time_counts_every_launch_gap(self):
-        work = rules.WORKLOADS["mcp-drive"]
-        self.assertEqual(kit.minutes(["mcp-drive"], 5) * 60, 20 * (2 * kit.GAP_S + work.seconds))
+    def test_the_time_counts_the_gaps_that_no_work_fills(self):
+        for name, gaps in (("mcp-drive", 1), ("desktop-demo", 2)):
+            self.assertEqual(kit.minutes([name], 5) * 60, 20 * (gaps * kit.GAP_S + rules.WORKLOADS[name].seconds))
+
+    def test_the_table_for_the_owner_names_every_metric_and_the_work_that_gives_it(self):
+        text = (ROOT / "qa/windows-runtime/phase-bench.md").read_text(encoding="utf8")
+        rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in
+                text.split("## What is measured", 1)[1].split("\n## ", 1)[0].splitlines() if line.startswith("| ")][1:]
+        points = {row[0]: (set(re.findall(r"`(\w+)`", row[1])), row[2]) for row in rows}
+        self.assertEqual({point: names for point, (names, _) in points.items() if names},
+                         {topic: set(names) for topic, names in rules.TOPICS.items()})
+        for topic, (names, where) in points.items():
+            giving = {name for name, work in rules.WORKLOADS.items() if names & set(work.metrics)}
+            if giving:  # The size comes from the folders, and what must stay at zero from every run.
+                named = set(re.findall(r"`([\w-]+)`", where))
+                self.assertEqual(set(rules.WORKLOADS) - named if where.startswith("every one") else named, giving, topic)
 
     def test_every_workload_has_its_work_and_every_metric_a_meaning(self):
         self.assertEqual(set(workloads.KINDS), set(rules.WORKLOADS))
@@ -144,6 +161,18 @@ class Builds(unittest.TestCase):
         before = build.identity["digest"]
         (self.folder / "bridge/runtime/python.exe").write_bytes(b"ZM")
         self.assertNotEqual(kit.open_build(f"reference={self.folder}").identity["digest"], before)
+
+    def test_the_report_names_the_largest_files_and_adds_up_the_rest(self):
+        (self.folder / "LICENSE").write_bytes(b"x" * 5)
+        build = kit.open_build(f"reference={self.folder}")
+        with patch.object(kit, "LARGEST", 2):
+            found = kit.package(build.sizes, ())
+        self.assertEqual(found, dict(largest=[["vayun.exe", 20], ["LICENSE", 5]], others=[1, 2]))
+        found = kit.package({"bridge/run~time/someone.pyd": 7, f"{'long/' * 40}end.dll": 3}, ["Someone"])
+        self.assertEqual(found["largest"][0], ["file 1", 7])  # A file can carry the name of the person.
+        self.assertTrue(found["largest"][1][0].endswith("long > end.dll"))
+        rules.check_private(found, ["someone"])
+        self.assertEqual(kit.package({"a/b~c": 1}, ())["largest"], [["a > b_c", 1]])
 
     @unittest.skipIf(sys.platform == "win32", "Links need a privilege there")
     def test_an_installation_a_cargo_folder_and_a_link_are_refused_without_their_path(self):
@@ -300,15 +329,15 @@ class Run(unittest.TestCase):
             (self.folder / name).mkdir()
             (self.folder / name / "vayun.exe").write_text(name, encoding="utf8")
 
-    def run_kit(self, *labels):
+    def run_kit(self, *labels, more=(), host=Computer):
         async def measure(*args, **more):
             return dict(net_remote=0, leftover=0)
 
-        argv = ["run", "--out", str(self.folder / "out"), "--only", "worker", "--blocks", "1"]
+        argv = ["run", "--out", str(self.folder / "out"), "--only", "worker", "--blocks", "1", *more]
         for label, name in zip(labels, ("before", "after")):
             argv += ["--build", f"{label}={self.folder / name}"]
         with (patch.object(kit, "find_spec", return_value=True), patch.object(kit, "Gap"), redirect_stdout(io.StringIO()),
-              patch.object(windows, "Host", Computer), patch.object(workloads, "measure", measure),
+              patch.object(windows, "Host", host), patch.object(workloads, "measure", measure),
               patch.dict(sys.modules, profile_mcp_calls=SimpleNamespace(Pacer=Pacer))):  # The real one needs mcp.
             return kit.main(argv)
 
@@ -319,10 +348,48 @@ class Run(unittest.TestCase):
         self.assertEqual([len(report["workloads"]["worker"]["runs"]) for report in reports], [2, 2])
         self.assertEqual(rules.compare(*reports)["verdict"], "blocked")
 
+    def test_one_build_can_take_both_places_and_says_so(self):
+        self.assertEqual(self.run_kit("before", more=["--itself"]), 0)
+        reports = [json.loads((self.folder / f"out/{name}.json").read_text(encoding="utf8"))
+                   for name in ("before", "before-again")]
+        self.assertEqual([(report["role"], report["itself"]) for report in reports], [("reference", True), ("end", True)])
+        self.assertEqual(rules.compare(*reports)["verdict"], "itself")
+        with self.assertRaisesRegex(SystemExit, "one build with --itself"):
+            self.run_kit("before", "after", more=["--itself"])
+        with self.assertRaisesRegex(SystemExit, "another build"):  # A later evening without the switch.
+            self.run_kit("before", "after")
+
+    def test_a_run_without_the_cpu_cap_tells_the_computer_and_the_report(self):
+        hosts = []
+
+        def host(*args):
+            hosts.append(Computer(*args))
+            return hosts[-1]
+
+        self.assertEqual(self.run_kit("before", "after", more=["--without-cpu-cap"], host=host), 0)
+        with self.assertRaisesRegex(SystemExit, "another build, kit or computer"):  # Never into the same report.
+            self.run_kit("before", "after", host=host)
+        self.assertEqual([made.cpu_percent for made in hosts], [100, 10])
+        report = json.loads((self.folder / "out/after.json").read_text(encoding="utf8"))
+        self.assertEqual((report["protocol"]["cpu_percent"], report["protocol"]["memory_mib"]), (100, 1920))
+
     def test_a_build_named_after_the_person_is_refused_before_anything_runs(self):
         with self.assertRaisesRegex(SystemExit, "without the name"):
             self.run_kit("before", "someone-build")
         self.assertEqual(list((self.folder / "out").iterdir()), [])
+
+    def test_the_test_window_is_built_first_and_open_only_around_the_work_that_needs_it(self):
+        with patch.object(bench_window, "EXE", self.folder / "none"), self.assertRaisesRegex(SystemExit, "cargo build"):
+            self.run_kit("before", "after", more=["--only", "window"])
+
+        async def work():
+            raise KeyError
+
+        for names, opened in ((["worker"], 0), (["worker", "window"], 1)):
+            host = Computer()
+            with self.assertRaises(KeyError):
+                asyncio.run(kit.opened(host, names, work()))
+            self.assertEqual((host.window.front.await_count, host.window.close.await_count), (opened, 1))
 
     def test_a_start_that_failed_is_followed_by_the_same_gap(self):
         class Paced:
@@ -350,13 +417,13 @@ class Verdict(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def compare(self, reference, end, *more):
+    def compare(self, reference, end, *more, command="compare"):
         paths = [self.folder / "reference.json", self.folder / "end.json"]
         for path, content in zip(paths, (reference, end)):
             path.write_text(json.dumps(content), encoding="utf8")
         self.text = io.StringIO()
         with redirect_stdout(self.text), redirect_stderr(self.text):
-            return kit.main(["compare", *map(str, paths), *more])
+            return kit.main([command, *map(str, paths), *more])
 
     def test_the_exit_code_tells_pass_fail_and_blocked_apart(self):
         saved = self.folder / "verdict.json"
@@ -369,6 +436,65 @@ class Verdict(unittest.TestCase):
         blocked["workloads"]["worker"]["runs"][0]["metrics"]["gpu_memory_peak"] = None
         self.assertEqual(self.compare(report("reference"), blocked), 2)
         self.assertRegex(self.text.getvalue(), r"worker +gpu_memory_peak .* missing")
+
+    def test_a_build_against_itself_prints_its_noise_and_never_a_verdict(self):
+        pair = report("reference"), report("end")
+        for side in pair:
+            side.update(itself=True)
+            side["identity"]["digest"] = "one"
+        for run in pair[1]["workloads"]["worker"]["runs"]:
+            run["metrics"]["handles_idle"] = 50
+        for command in ("compare", "summary"):
+            self.assertEqual(self.compare(*pair, command=command), 2)
+            self.assertRegex(self.text.getvalue(), r"worker +handles_idle +value +100\S* +50\S* +50\.\d% +a false difference")
+            self.assertIn("1 show a difference that is not there", self.text.getvalue())
+            self.assertNotIn("passed", self.text.getvalue())
+
+    def test_the_summary_says_better_or_not_for_a_reader_and_keeps_the_open_points(self):
+        end = report("end", 0.9)
+        self.assertEqual(self.compare(report("reference"), end, command="summary"), 0)
+        self.assertIn("| Start | new profile, process start to the first usable answer | worker |", self.text.getvalue())
+        self.assertNotIn("Not better", self.text.getvalue().split("**Better**")[0].split("\n\n", 1)[1])
+        for run in end["workloads"]["worker"]["runs"]:
+            run["metrics"]["private_idle"] = 3 * 2**20
+        self.assertEqual(self.compare(report("reference"), end, command="summary"), 1)
+        first = self.text.getvalue().split("**Not better, or not shown**")[1].split("**Better**")[0]
+        self.assertRegex(first, r"Memory, steady \| private bytes, idle \| worker \| 100 bytes \| 3\.0 MiB \| NO, WORSE")
+        self.assertIn("Live models", self.text.getvalue())
+        self.assertIn("FAIL", self.text.getvalue())
+
+    def test_the_times_without_the_cap_stand_next_to_the_others(self):
+        def pair(percent, scale):
+            made = report("reference"), report("end", scale)
+            for side in made:
+                side["protocol"]["cpu_percent"] = percent
+            return made
+
+        def summary(*reports):
+            paths = [self.folder / f"{n}.json" for n in range(len(reports))]
+            for path, content in zip(paths, reports):
+                path.write_text(json.dumps(content), encoding="utf8")
+            self.text = io.StringIO()
+            with redirect_stdout(self.text), redirect_stderr(self.text):
+                return kit.main(["summary", *map(str, paths)])
+
+        self.assertEqual(summary(*pair(10, 0.5), *pair(100, 0.9)), 0)
+        capped, free = self.text.getvalue().split("**The times without the CPU cap**")
+        self.assertIn("| yes |", capped)
+        rows = [line.split("|") for line in free.split("\n\n")[1].splitlines()[2:]]
+        self.assertEqual({row[2].strip() for row in rows}, {
+            metric.about for name, metric in rules.METRICS.items() if metric.unit in ("ms", "1/s")})
+        # Worse without the cap is worse, although it is better with it.
+        self.assertEqual(summary(*pair(10, 0.5), *pair(100, 1.5)), 1)
+        self.assertEqual(summary(*pair(10, 0.5), *pair(10, 0.5)), 2)
+        self.assertIn("without the CPU cap", self.text.getvalue())
+        self.assertEqual(summary(*pair(10, 0.5), report("reference")), 2)
+
+    def test_numbers_are_written_as_a_person_writes_them(self):
+        for value, unit, text in ((1234.5, "ms", "1.23 s"), (12.345, "ms", "12.3 ms"), (2500, "ms CPU", "2.50 s CPU"),
+                                  (2048, "bytes", "2.0 KiB"), (-3 * 2**20, "bytes", "-3.0 MiB"), (7, "handles", "7 handles"),
+                                  (3.5, "% of one core", "3.5% of one core"), (None, "ms", "-"), (0, "bytes", "0 bytes")):
+            self.assertEqual(kit.readable(value, unit), text)
 
     def test_a_verdict_that_cannot_be_saved_does_not_look_like_a_worse_build(self):
         saved = self.folder / "verdict.json"
@@ -397,8 +523,10 @@ class Workloads(unittest.TestCase):
         self.home = Path(folder.name) / "home"
         self.home.mkdir()
         exe = Path(folder.name) / "vayun.exe"
-        # What vayun.exe --mcp starts in a build with Python: the MCP server, with the arguments passed on.
-        exe.write_text(f'#!/bin/sh\nshift\ncd "{ROOT / "bridge"}" || exit 1\n'
+        # What vayun.exe --mcp starts in a build with Python: the MCP server, with the arguments passed on. Without
+        # arguments it is the desktop app.
+        exe.write_text(f'#!/bin/sh\n[ $# = 0 ] && exec "{sys.executable}" -B "{STAND_INS}" desktop\n'
+                       f'shift\ncd "{ROOT / "bridge"}" || exit 1\n'
                        f'exec "{sys.executable}" -B -m tests.mcp_reference.mcp_server "$@"\n', encoding="utf8")
         exe.chmod(0o755)
         self.build = SimpleNamespace(label="reference", folder=ROOT, exe=exe, python=sys.executable)
@@ -408,9 +536,18 @@ class Workloads(unittest.TestCase):
 
     def measure_kind(self, kind, **odd):
         self.host, self.pacer, self.stages = Computer(**odd), Pacer(), []
-        return asyncio.run(asyncio.wait_for(workloads.measure(
-            kind, self.build, self.home, self.host, self.pacer, idle=0, settle=0,
-            stage=self.stages.append), 60))
+        self.host.window = bench_window.BenchWindow(Refused, (sys.executable, "-B", STAND_INS, "window",
+                                                             self.home.parent / "screen"))
+
+        async def run():
+            try:
+                return await asyncio.wait_for(workloads.measure(
+                    kind, self.build, self.home, self.host, self.pacer, idle=0, settle=0,
+                    stage=self.stages.append), 60)
+            finally:
+                await self.host.window.close()
+
+        return asyncio.run(run())
 
     def check(self, name):
         values = self.measure(name)
@@ -428,6 +565,8 @@ class Workloads(unittest.TestCase):
         values = self.check("mcp-handoff")
         self.assertEqual([len(values[name]) for name in ("begin_ms", "cancel_ms", "reconnect_ms")], [6, 8, 8])
         self.assertGreater(values["net_bytes"], 1000)
+        # Every task is one message and so is every stop. The rest are the first lines of the connections.
+        self.assertGreaterEqual(values["net_requests"], 2 * 8 + 8)
 
     @WITH_MCP
     def test_drive(self):
@@ -439,6 +578,47 @@ class Workloads(unittest.TestCase):
         values = self.check("mcp-decision")
         self.assertEqual(len(values["frame_age_ms"]), 6 * 4)
         self.assertGreater(min(values["frame_age_ms"]), 0)
+
+    @WITH_MCP
+    def test_the_desktop_app_in_demo(self):
+        values = self.check("desktop-demo")
+        self.assertEqual([len(values[name]) for name in ("observe_ms", "approval_ms", "handoff_ms", "reconnect_ms")],
+                         [8, 6, 6, 8])
+
+    @WITH_MCP
+    def test_the_app_looks_at_the_test_window(self):
+        values = self.check("window")
+        self.assertEqual([len(values[name]) for name in ("observe_new_ms", "observe_ms", "picture_age_ms", "begin_ms")], [6] * 4)
+        self.assertEqual((values["labels_missed"], values["stale_frames"]), (0, 0))
+        self.assertGreater(values["net_bytes"], 10_000)  # The pictures.
+        self.assertTrue(all(0 <= age < 5000 for age in values["picture_age_ms"]))
+
+    @WITH_MCP
+    def test_a_name_left_out_and_a_picture_from_before_are_counted(self):
+        (self.home.parent / "blind").touch()
+        self.assertEqual(self.measure("window")["labels_missed"], 1)
+        (self.home.parent / "stale").touch()
+        for path in sorted(self.home.rglob("*"), reverse=True):
+            path.rmdir() if path.is_dir() else path.unlink()
+        with self.assertRaises(workloads.Unexpected):  # The very first picture has to be the one asked for.
+            self.measure("window")
+
+    @WITH_MCP
+    def test_a_question_is_timed_until_the_page_has_it(self):
+        values = self.check("question")
+        self.assertEqual(len(values["shown_ms"]), 8)
+        self.assertEqual(self.stages, ["cold start", "questions"])
+
+    def test_the_only_look_that_gets_a_yes_is_the_one_at_the_test_window(self):
+        head = "Vayun needs your permission for this step.\n\n"
+        for share in ("the window image and text recognized locally from it",
+                      "the window image and text recognized locally from it, or instead of that text the names, states and "
+                      "text of its controls,"):
+            self.assertTrue(workloads.LOOK.fullmatch(f"{head}Capture vayun-bench-window and share {share} with the MCP client?"))
+        for other in ("Capture Notes and share the window image with the MCP client?",
+                      "Capture vayun-bench-window and Notes and share the window image with the MCP client? Allow all",
+                      "Allow this one action on the observed window? computer.click(at=(1, 2))"):
+            self.assertFalse(workloads.LOOK.fullmatch(head + other), other)
 
     def test_worker(self):
         values = self.check("worker")
@@ -481,6 +661,84 @@ class Workloads(unittest.TestCase):
         self.assertTrue(settings["confirmAll"] and settings["confirmRisky"] and settings["pauseOnInput"])
         self.assertEqual((settings["model"]["provider"], settings["mode"]), ("demo", "dry"))
         self.assertFalse(settings["checkUpdates"] or settings["micOn"] or settings["voiceOn"] or settings["keepHistory"])
+
+
+class BenchWindow(unittest.TestCase):
+    """What the kit says to its window and reads out of a picture of it, with a stand-in for the window."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.screen = Path(folder.name) / "screen"
+
+    def talk(self, use, *front):
+        async def run():
+            window = bench_window.BenchWindow(Refused, (sys.executable, "-B", STAND_INS, "window", self.screen, *front))
+            try:
+                return await use(window)
+            finally:
+                await window.close()
+
+        self.text = io.StringIO()
+        with redirect_stdout(self.text), patch.object(bench_window, "CLICK_S", 5), patch.object(
+                bench_window, "CLICK_GAP_S", 0), patch.object(bench_window, "CALM_S", 0):
+            return asyncio.run(run())
+
+    def test_it_asks_the_person_only_when_windows_does_not_let_it_to_the_front(self):
+        async def use(window):
+            await window.front()
+            return await window.tell("show 7")
+
+        self.assertTrue(self.talk(use))
+        self.assertEqual((self.text.getvalue(), self.screen.read_text(encoding="utf8")), ("", "7"))
+        self.assertTrue(self.talk(use, 3))
+        self.assertEqual(self.text.getvalue().count("Click once"), 1)
+        with self.assertRaisesRegex(Refused, "did not come to the front"):
+            self.talk(use, 9)
+
+    def test_a_window_that_was_closed_says_nothing_about_a_build(self):
+        async def use(window):
+            await window.front()
+            window.process.kill()
+            await window.tell("clock")
+
+        with self.assertRaisesRegex(Refused, "is gone"):
+            self.talk(use)
+
+    @unittest.skipUnless(find_spec("PIL"), "Needs pillow")
+    def test_the_number_comes_out_of_a_picture_of_any_usual_size_or_is_refused(self):
+        from PIL import Image
+        from phase_stand_ins import picture
+
+        for shown in (0, 1, 0x8000, 0xA53C, 0xFFFF):
+            for scale in (0.5, 0.8, 1, 1.5, 2.25):
+                self.assertEqual(bench_window.number(picture(shown, scale)), shown)
+
+        def changed(change):
+            with Image.open(io.BytesIO(picture(0xA53C))) as image:
+                data = io.BytesIO()
+                change(image).save(data, "PNG")
+            return bench_window.number(data.getvalue())
+
+        def covered(image):
+            image.paste("gray", (140, 40, 220, 90))
+            return image
+
+        self.assertIsNone(changed(covered))
+        self.assertIsNone(changed(lambda image: image.crop((0, 0, 400, 429))))
+        self.assertIsNone(changed(lambda image: Image.new("RGB", image.size)))
+
+    def test_the_age_survives_the_moment_the_clock_starts_again(self):
+        self.assertEqual(bench_window.age_ms(65530, 3 * 65536 + 4), 10)
+
+    def test_the_program_and_the_reader_agree_on_names_and_colors(self):
+        source = (ROOT / "qa/bench-window/main.rs").read_text(encoding="utf8")
+        self.assertEqual(re.findall(r'BS_\w+, "(\w+)"|"STATIC", 0, "(\w+)"', source),
+                         [(name, "") for name in bench_window.LABELS[:8]] + [("", name) for name in bench_window.LABELS[8:]])
+        for name, color in (("GREEN", bench_window.GREEN), ("RED", bench_window.RED)):
+            found = re.search(rf"const {name}: u32 = 0x([0-9a-f_]+);", source)[1].replace("_", "")
+            self.assertEqual(bytes.fromhex(found)[::-1][:3], bytes(color))  # Windows writes blue first.
+        self.assertIn("name = \"vayun-bench-window\"", (ROOT / "qa/bench-window/Cargo.toml").read_text(encoding="utf8"))
 
 
 class Clock:
@@ -544,6 +802,40 @@ class Arithmetic(unittest.TestCase):
             self.assertAlmostEqual(values["cpu_active_ms"], 60.0)
         self.assertEqual(self.measure(gpu_percent=3.0)["gpu_active_percent"], 3.0)
 
+    def test_the_paced_work_already_fills_the_gap_before_the_warm_start(self):
+        clock, waited = self.clock, []
+
+        class Paced:
+            """The rule of qa/profile_mcp_calls.py: the next program starts 30 s after the last one was ready."""
+
+            ready = 0
+
+            async def wait(self):
+                waited.append(max(0, self.ready - clock.now))
+                clock.now += waited[-1]
+
+            def started(self):
+                self.ready = clock.now + 30
+
+        class Quick(workloads.Work):
+            async def start(self, job):
+                return 5.0
+
+            async def cycle(self):
+                clock.now += 0.01
+
+            async def close(self):
+                pass
+
+        gap = kit.Gap(Paced())
+
+        async def runs():
+            for _ in range(3):
+                await workloads.measure(Quick, None, Path("unused"), Computer(), gap)
+
+        asyncio.run(runs())
+        self.assertEqual([seconds > 0 for seconds in waited], [False, False, True, False, True, False])
+
     def test_a_process_that_stays_is_counted_and_waited_for_only_so_long(self):
         class Stays(Tree):
             def pids(self):
@@ -598,9 +890,25 @@ class Arithmetic(unittest.TestCase):
             reader.feed_data(b"four\n")
             line = await workloads.Counted(reader, app).readline()
             await app._tell(SimpleNamespace(write=written.append, drain=AsyncMock()), "\u00e9")
-            return app.bytes, len(line), sum(map(len, written))
+            return app.bytes, app.requests, len(line), sum(map(len, written))
 
-        self.assertEqual(asyncio.run(talk()), (8, 5, 3))
+        self.assertEqual(asyncio.run(talk()), (8, 1, 5, 3))
+
+    def test_the_relay_counts_what_the_client_asks_and_every_byte(self):
+        async def talk():
+            async def app(reader, writer):
+                writer.write(b"one\ntwo\n" if await reader.readline() else b"")
+                writer.close()
+
+            server = await asyncio.start_server(app, "127.0.0.1", 0)
+            async with server, workloads.Relay(server.sockets[0].getsockname()[1]) as relay:
+                reader, writer = await asyncio.open_connection("127.0.0.1", relay.port)
+                writer.write(b"ask\n")
+                answer = await reader.read()
+                writer.close()
+                return answer, relay.requests, relay.bytes
+
+        self.assertEqual(asyncio.run(talk()), (b"one\ntwo\n", 1, 12))
 
 
 class WindowsTables(unittest.TestCase):
@@ -623,6 +931,43 @@ class WindowsTables(unittest.TestCase):
                 v6(5, "2001:db8::1", "2001:db8::2", 7), v6(2, "::1", "::", 7)]
         table = list(windows.tcp_rows(struct.pack("<I", 5) + b"".join(rows), 6))
         self.assertEqual(windows.connections(table, {7}), (2, 2))  # The open port and the connection to outside.
+
+    def test_the_vayun_a_person_opened_is_found_and_never_guessed(self):
+        running = {4: (0, "system"), 10: (4, "explorer.exe"), 20: (10, "vayun.exe"), 21: (20, "vayun.exe"),
+                   22: (20, "msedgewebview2.exe")}
+        self.assertEqual(windows.opened(running), [20])
+        for changed, words in (({30: (10, "vayun.exe")}, "Open one Vayun"), ({20: (10, "other.exe"), 21: (20, "x")}, "No Vayun")):
+            with self.assertRaisesRegex(SystemExit, words):
+                windows.opened(running | changed)
+
+    def test_looking_at_an_open_vayun_only_reads(self):
+        counters = dict(processes=3, handles=500, threads=40, private=100 * 2**20, ws=150 * 2**20)
+        rounds = [dict(counters, cpu_ms=1000 + 20 * n, read_bytes=10 * n, write_bytes=0) for n in range(6)]
+        rounds[4]["cpu_ms"], rounds[5]["cpu_ms"] = 500, 520  # A process ended and took its share along.
+        clock = Clock()
+        taken = iter([rounds[0], rounds[1], OSError(), *rounds[3:]])
+
+        def sample(tree):
+            self.assertIn(tree, ([20], {20: 1, 21: 2}))
+            if isinstance(totals := next(taken), OSError):
+                raise totals
+            return totals, {20: 1, 21: 2}
+
+        gpu = SimpleNamespace(read=lambda pids: dict(percent=0.0, memory=5 * 2**20))
+        rows = [(2, windows.ipaddress.ip_address("127.0.0.1"), windows.ipaddress.ip_address("0.0.0.0"), 20)]
+
+        def wait(seconds):
+            clock.now += seconds
+
+        text = io.StringIO()
+        with (patch.object(windows, "processes", lambda: {20: (1, "vayun.exe")}), patch.object(windows, "sample", sample),
+              patch.object(windows, "Gpu", lambda: gpu), patch.object(windows, "tcp_table", lambda: rows),
+              patch.object(windows, "perf_counter", clock), patch.object(windows.look, "__defaults__", (wait,)),
+              patch.object(windows.sys, "platform", "win32"), redirect_stdout(text)):
+            self.assertEqual(kit.main(["look", "--seconds", "5"]), 0)
+        for line in ("| CPU | 1.6% of one core | - |", "| Private memory | 100.0 MiB | 100.0 MiB |", "| GPU | 0% | 0% |",
+                     "| Connections past this computer | 0 connections | 0 connections |", "| Read, files and pipes | 50 bytes | - |"):
+            self.assertIn(line, text.getvalue())
 
     def test_gpu_use_is_summed_for_the_run_and_unknown_when_one_part_is(self):
         items = [("pid_70_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 0, 1.5), ("pid_7_luid_0x0_0x1_phys_0", 1, 2.0),
@@ -686,6 +1031,8 @@ class WindowsTables(unittest.TestCase):
     def test_measuring_is_refused_elsewhere(self):
         with self.assertRaisesRegex(SystemExit, "64-bit Windows"):
             windows.Host()
+        with patch.object(windows.sys, "platform", "linux"), self.assertRaisesRegex(SystemExit, "needs Windows"):
+            windows.look(5)
 
 
 if __name__ == "__main__":

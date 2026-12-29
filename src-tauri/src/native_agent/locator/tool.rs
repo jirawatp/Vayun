@@ -197,6 +197,7 @@ impl Search {
         let needs = super::threshold().ok_or(FAILED)?;
         let png = STANDARD.decode(image.into_png(&request.app)?).map_err(|_| FAILED)?;
         let (rgb, size) = super::decode(&png).ok_or(FAILED)?;
+        drop(png);
         if request
             .region
             .is_some_and(|[_, _, r, b]| r as u32 > size[0] || b as u32 > size[1])
@@ -220,7 +221,7 @@ impl Search {
             };
         };
         let at = [point.x as i32, point.y as i32];
-        let note = match ocr::lines(&png, size) {
+        let note = match ocr::lines_of(&rgb, size, &stop) {
             Ok(lines) => text_at(&lines, at),
             Err(_) => "Not checked against a name: Windows gave no text recognition for this picture.".into(),
         };

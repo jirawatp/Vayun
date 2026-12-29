@@ -62,11 +62,16 @@ starts are at least 31 seconds apart.
 | `mcp-handoff`, `mcp-drive` | `vayun.exe --mcp` against a scripted app | the same command line |
 | `mcp-decision` | checked plans with mock choices, and pictures whose age is known | the same command line |
 | `desktop-demo` | the desktop app in Demo with one MCP client that shows forms | the same, with `VAYUN_FAKE=1` |
+| `window` | the whole desktop app, in dry mode, looks at a [small window of the kit](../qa/bench-window/main.rs) | the same. It did not ask before it looked, the newer builds do, and the kit says yes at once |
+| `question` | a question on the bar of the Demo | the same, asked by the kit without an MCP process |
 | `worker` | the scripted Agent and Drive on the worker's own pipe | the packaged `python.exe -m openskydive_bridge`, which became `vayun.exe --native-bridge` |
 | `driver-pipe` | empty transactions with the packaged driver | no counterpart, so for Phase 2 only |
 
 Other test commands, such as `qa/bench_ui_demo.py` and `bench_local_visual.py`, need a test binary of the core that no
 installation of `70aabdfa` has. They measure one build and stay diagnostics.
+
+The [table point by point](../qa/windows-runtime/phase-bench.md#what-is-measured) says which workload gives which metric, and
+what stays open. Voice is the one point measured by hand: `look` reads the counters of a Vayun that a person has opened.
 
 **The verdicts.** Every end run is paired with every original run of the same workload, and the kit looks at all those
 differences. It takes the range that holds the real difference with at least 95% confidence. The range comes from
@@ -90,13 +95,16 @@ not make it.
 Latencies have two rows, `median` and `p95`. With up to 20 samples in a run, `p95` is its slowest one. A start, a close, a
 peak and the growth over the cycles exist only once per run. They have `value` and `worst`, the worse of the two runs of
 each block, so that a leak in a few runs is not lost behind the others. A `worst` row has only five values per build by
-default, and four are the least for a verdict. With 52 to 72 rows per workload a chance `fail` can happen: each has up to a
+default, and four are the least for a verdict. With 52 to 73 rows in most workloads a chance `fail` can happen: each has up to a
 2.5% chance when nothing changed. Measure again into a new folder and keep both reports.
 
 **Limits of the numbers.**
 
 - Everything shares the 10% CPU cap of the [Windows test limits](../native/guard/README.md), so times are longer than
-  in daily use. They compare two builds and say little about either alone.
+  in daily use. They compare two builds and say little about either alone. `run --without-cpu-cap` measures the same
+  without that one limit, into reports of its own. `summary` puts its times next to the others.
+- Two runs of the same program differ too. `run --itself` puts one build in both places and shows by how much, for every
+  metric. That is never a verdict, and it does not soften one: the rule stays the same.
 - `cpu_active_percent` and `gpu_active_percent` are taken at a fixed pace. Back to back, a faster build would look busier
   because it finishes more. When a build cannot keep the pace, both are `missing`.
 - Windows adds up CPU time in steps of about 16 ms. A small program can show 0 for its start or its idle window. Only a
@@ -109,10 +117,17 @@ default, and four are the least for a verdict. With 52 to 72 rows per workload a
   Agent steps have slightly different pauses in the two builds, so the kit does not time them there.
 - `start_cold_ms` and `start_warm_ms` end at the first answer to a client. In `desktop-demo` they end when the app has
   published its connection for MCP clients. That says nothing about what is on the screen by then.
-- `approval_ms` ends when the question reaches the MCP client. When it is visible on the bar is not measured. In `worker`
-  it runs from the start of a task to its first question.
+- `approval_ms` ends when the question reaches the MCP client. In `worker` it runs from the start of a task to its first
+  question. `shown_ms` ends when the bar's page has drawn the question, two frames after it was put there. A short fade
+  can still go on then. The page tells it over the DevTools port of its browser, which only this workload opens.
+- `picture_age_ms` is read out of the picture: the window paints the time into itself about every 16 ms. The age runs until
+  the MCP client has the picture. `observe_new_ms` is for a window that has just changed and `observe_ms` for the same
+  picture again. A build may answer that one without a second picture.
+- The names in the window are counted once per run, in the first observation, because a build may leave out later what has
+  not changed. `labels_missed` counts a name that neither its list of controls nor its text recognition has.
+- `net_requests` counts the messages of the MCP process to the app. The answers are in `net_bytes`.
 
-**What it cannot show.** Reading, capturing and streaming a real window, real input, voice, live models and the installer
+**What it cannot show.** Streaming a window or reading one of a person's, real input, voice, live models and the installer
 need a prepared PC and a person. The kit prints that list with every result. Until those have evidence of their own, a
 phase is not accepted, even when the kit reports only `pass`.
 
@@ -136,6 +151,14 @@ It also creates the mascot at startup when it is enabled. A disabled
 mascot waits until the user enables it, and the full-screen guide waits
 until its first mark. Both replay the latest bar state after loading.
 This saves idle WebViews at the cost of first-use initialization.
+
+At rest nothing polls; the update check looks at the clock once an hour.
+The bar's page has no timer unless a task runs or has just ended, and
+draws nothing while its window is hidden. Glide is the one picture that
+draws all the time, at the screen's rate, until its window is hidden; a
+personal mascot draws only when its picture changes. On Windows the app
+keeps two async threads, however many processors the computer has, and
+work that blocks gets a thread for as long as it takes.
 
 The [paired Windows probes](../qa/cold-cloud/README.md) distinguish
 process creation, connection file publication, first task and repeated
@@ -206,7 +229,8 @@ launch of a new release, new processes started from an already-used file,
 warm operations, and an authorized visible-window MCP check. In the accepted
 build the first scripted task took 2.777 s, including 2.763 s until process
 creation returned. The in-process Drive worker avoids a new bridge process
-for each task. The first approved read still starts the Windows driver.
+for each task. The Windows driver starts with the task, while the first question is on screen, and one driver
+serves the whole task. A [test](../src-tauri/src/app/handoff/route/whole_path/counts.rs) counts its starts and requests.
 Warm foreground actions include the test client's stability and approval
 checks. Some repeated operations and working-set samples increased.
 
@@ -284,6 +308,57 @@ Four idle clients used 9.70 MiB private memory against 197.61 MiB. No processes 
 The unmodified handoff comparator passed against both the frozen release and the fresh
 default sample. The guarded build peaked at 1,428.8 MiB. Full GUI, desktop, safety and
 installer gates remain open. Earlier failed runs are retained below.
+
+### Size of the Windows programs
+
+The scripts for Windows build both programs with [`native-release.toml`](../src-tauri/native-release.toml).
+These sizes come from cross builds for `x86_64-pc-windows-gnu` in a Linux container, each source with its own
+official options and the pages in the program, stripped of symbols. They compare the sources with each other.
+They are not the sizes of the Windows release, which another linker makes.
+
+| Bytes | 70aabdfa | 1914c1e5 | 609ebea | With the steps below |
+| --- | ---: | ---: | ---: | ---: |
+| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,280,448 |
+| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,276,352 |
+| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,024 |
+
+The last column also has the other changes listed in [optimize-23.md](../qa/windows-runtime/optimize-23.md). Together they
+change the size by less than 2 KB.
+70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
+The linker for Windows drops unused functions by itself, so the difference is smaller there. A build that
+imitates this with another linker (one section per function, unused and equal ones dropped) gave 11,573,248,
+14,402,048, 15,590,912 and 10,118,144 bytes, the last one with one unit for the app as well.
+
+| Step | `vayun.exe` after it |
+| --- | ---: |
+| Link the whole program in one step (`lto = "fat"`) | 12,485,632 |
+| Leave out Tauri's permission lists for rules made at run time | 12,292,608 |
+| Allow the pages only the Tauri commands they call and leave out the others | 10,635,776 |
+| Hold the code of the agent's engine once | 10,456,576 |
+| Compile the libraries in one unit each | 10,280,960 |
+
+Tried and left out: `lto = "thin"` (15,073,280 bytes after the first step, and more processor time), one unit for the
+app as well (10,117,632, but slower JSON), level 2 or 3 for the app (2.5 and 2.8 MB more) and level `s` for every
+library without a hot loop (0.1 MB less).
+
+The last step runs at the level of the app, which is compiled for size, also for crates with a higher level. Loops that
+the compiler turns into vector instructions by itself lose some or all of that there. A test program that calls
+`vayun_vision` from code at level `z` was built with the options of a plain release build and with those of
+`native-release.toml` (`x86_64-pc-windows-gnu` under Wine, median of 5 runs, ms):
+
+| Loop | Without the last step | With it | Now |
+| --- | ---: | ---: | ---: |
+| Matrix product of the local locator, 128 patches | 60.7 | 234.6 | 60.6 |
+| Its attention, 1,024 patches | 1,200 | 2,073 | 1,309 |
+| Its pointer head, 256 patches | 401 | 1,152 | 454 |
+| Differences of two full HD pictures | 0.81 | 1.31 | 0.80 |
+| Full HD picture to 1280x720 | 10.3 | 12.1 | 12.1 |
+| Packing 1280x720 as PNG | 24.4 | 29.9 | 29.9 |
+| Grid of a full HD picture | 2.1 | 2.8 | 2.8 |
+
+The first three name their vector instructions now ([`lanes.rs`](../native/vision/src/lanes.rs)), and the fourth is
+never inlined into code of the app. The others would need the last step at level 3. That level belongs to the package
+of the app, so it would make the app about 2.8 MB larger. Measure a hot loop in a build with `native-release.toml`.
 
 ### Windows x64 results on 25 December 2026
 
