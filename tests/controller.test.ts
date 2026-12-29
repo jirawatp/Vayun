@@ -548,6 +548,34 @@ describe("Controller", () => {
     expect(last()).toMatchObject({ phase: "done", fresh: false, message: "Sent the report" });
   });
 
+  it("lets the page sleep unless a task runs or has just ended", () => {
+    expect(vi.getTimerCount()).toBe(0);
+    controller.handle({ type: "open" });
+    controller.handle({ type: "typed", text: "Export this report" });
+    expect(vi.getTimerCount()).toBe(0);
+    controller.handle({ type: "submit", text: "Export this report" });
+    for (const [i, event] of ([
+      { type: "step", task: "t1", n: 1, title: "Click", dry: false },
+      { type: "confirm", task: "t1", id: "c1", question: "Send it?", allow: "Send", skip: "Skip", detail: "" },
+    ] as AgentEvent[]).entries()) {
+      transport.deliver(event);
+      now += 1_000;
+      vi.advanceTimersByTime(1_000);
+      expect(last().elapsedMs).toBe((i + 1) * 1_000);
+      expect(vi.getTimerCount()).toBe(1);
+    }
+    transport.deliver({ type: "done", task: "t1", summary: "Sent", steps: 1 });
+    expect(vi.getTimerCount()).toBe(1);
+    now += NOTICE_MS;
+    vi.advanceTimersByTime(NOTICE_MS);
+    expect(last()).toMatchObject({ phase: "done", fresh: false });
+    expect(vi.getTimerCount()).toBe(0);
+    controller.handle({ type: "submit", text: "Again" });
+    expect(vi.getTimerCount()).toBe(1);
+    controller.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("sends no stop when nothing is running", () => {
     controller.handle({ type: "stop" });
     expect(transport.sent).toEqual([]);
