@@ -28,6 +28,7 @@ mod realtime;
 mod restart;
 #[cfg(all(test, windows, feature = "native-runtime"))]
 pub(super) mod scripted;
+mod takeover;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) mod tools;
 mod verify;
@@ -121,6 +122,7 @@ pub(super) struct Planner {
     background: bool,
     background_gestures: bool,
     background_editor: visual::Editor,
+    takeover: takeover::Takeover,
     guide: bool,
     /// The running app that the request names, for the first proposal. The list it came from is not kept.
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -181,7 +183,7 @@ impl Expect {
     fn read(&self, content: &str) -> Option<Turn> {
         match self {
             Self::Step => proposal(content),
-            Self::Listed => proposal_with(content, listed::valid),
+            Self::Listed => proposal_with(content, |action| listed::valid(action) || takeover::explained(action)),
             Self::Dry(ask) => dry::decode(content, ask),
             Self::Guide(None) => proposal_with(content, |action| action["kind"] == "read" && valid_action(action)),
             Self::Guide(Some(app)) => {
@@ -511,6 +513,7 @@ impl Planner {
             background,
             background_gestures,
             background_editor,
+            takeover: Default::default(),
             guide: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             first_app: None,
@@ -865,15 +868,20 @@ impl Planner {
             let previous = self.conversation.history.back().filter(|step| !restart::lost(step));
             let previous = previous.map(|h| &h["action"]);
             let only = self.conversation.private_app.as_deref();
-            let (wire, frame) = if let Some(app) = only.filter(|_| !self.background) {
+            let (wire, frame) = if let Some(app) = only.filter(|_| !self.background && !self.takeover.ahead()) {
                 visual::prepare_private(body, app, previous, image, &self.conversation)?
-            } else if self.background {
+            } else if self.background || self.takeover.ahead() {
+                let rules = if self.background {
+                    visual::background_rules(self.background_gestures, &self.background_editor)?
+                } else {
+                    visual::RULES.into()
+                };
                 let (wire, frame) = visual::prepare_background(
                     body,
                     previous,
                     image,
                     &self.conversation,
-                    visual::background_rules(self.background_gestures, &self.background_editor)?,
+                    rules + self.takeover.rules(),
                     only,
                 )?;
                 approved_size = frame.as_ref().map(visual::Frame::size);
@@ -932,7 +940,7 @@ impl Planner {
         // A second request for the same turn counts too, whatever came of it.
         #[cfg(all(windows, feature = "native-runtime"))]
         let remaining = self.settle(remaining);
-        let turn = match turn? {
+        let mut turn = match turn? {
             Turn::Titled(action, title) => {
                 self.titled = Some((action.clone(), title));
                 Turn::Action(action)
@@ -962,6 +970,8 @@ impl Planner {
             self.propose_tool(tool, remaining)?;
             return Ok(turn);
         }
+        let looked = approved_size.is_some() || list.is_some();
+        let front = self.asks_for_front(&mut turn, looked)?;
         if let Some(app) = self.conversation.private_app.as_deref() {
             match &turn {
                 Turn::Done(_) => {}
@@ -973,7 +983,9 @@ impl Planner {
                 _ => return Err(INVALID),
             }
         }
-        if self.background && self.lists() {
+        if front {
+            // Its own checks are done, and it is no input.
+        } else if self.background && self.lists() {
             if !self.covered_step(&turn, list.as_ref(), remaining) {
                 return Err(INVALID);
             }
@@ -1183,7 +1195,9 @@ fn framed(mut root: Value, len: usize, frame: &visual::Frame) -> Option<Turn> {
             return Some(Turn::Batch(batch));
         }
     }
-    proposal_value(root, len, |action| valid_action(action) || frame.allows_gesture(action))
+    proposal_value(root, len, |action| {
+        valid_action(action) || frame.allows_gesture(action) || takeover::explained(action)
+    })
 }
 
 fn decode_with(bytes: &[u8], parse: impl FnOnce(&str) -> Option<Turn>) -> Option<Turn> {

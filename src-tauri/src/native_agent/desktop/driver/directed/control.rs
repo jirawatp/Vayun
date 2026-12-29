@@ -20,7 +20,8 @@ pub(in crate::native_agent::desktop::driver) struct Submission {
 
 impl Submission {
     pub(in crate::native_agent::desktop::driver) fn check(&self) -> Result<()> {
-        self.observed.check()
+        self.observed.check()?;
+        self.observed.untouched()
     }
 }
 
@@ -41,13 +42,14 @@ impl Directed {
 impl Driver {
     pub(in crate::native_agent::desktop) fn act_directed(
         &mut self,
-        approved: Directed,
+        mut approved: Directed,
         profile: DirectedProfile,
         pin: Option<&Pin>,
         (mark, act): (&Mark, Act),
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Frame, bool)> {
         approved.check_origin(profile, pin)?;
+        approved.beside = input_monitor::lenient();
         if self.access != Access::Directed
             || approved.target.binding["session"] != self.session
             || !input_monitor::armed()
@@ -63,6 +65,7 @@ impl Driver {
         };
         same(&approved, self)?;
         approved.check()?;
+        approved.untouched()?;
         let target = approved.target.binding.clone();
         let observed = Arc::new(approved);
         let guard = |operation: &str| {
@@ -72,6 +75,7 @@ impl Driver {
                 operation: operation.to_owned(),
             })
         };
+        let before = input_monitor::observed_tick();
         let acted = self.once(&target, mark, act, guard, cancel).map_err(|reason| {
             // Nobody saw what became of a covered window, so the person looks.
             if reason != UNANSWERED {
@@ -80,15 +84,31 @@ impl Driver {
             self.retired = true;
             UNKNOWN
         })?;
+        let person = observed.beside && input_monitor::observed_tick() != before;
         // The app may have come forward by itself. Then this is no background
-        // work any more, and the person has to look.
-        let after = match acted.front {
-            Some(false) => same(&observed, self),
-            _ => Err(UNKNOWN),
+        // work any more, and the person has to look. If the person changed the
+        // window in front, the next capture still has to find this one behind.
+        let after = if stayed(acted.front, person) {
+            same(&observed, self)
+        } else {
+            Err(UNKNOWN)
         };
         if after.is_err() {
             self.retired = true;
         }
         after.map(|frame| (frame, acted.confirmed)).map_err(|_| UNKNOWN)
+    }
+}
+
+/// The driver tells only that the window in front changed, not who did it.
+fn stayed(changed: Option<bool>, person: bool) -> bool {
+    changed == Some(false) || person
+}
+
+#[test]
+fn another_window_in_front_is_the_persons_only_if_they_did_something() {
+    for changed in [Some(false), Some(true), None] {
+        assert!(stayed(changed, true));
+        assert_eq!(stayed(changed, false), changed == Some(false));
     }
 }

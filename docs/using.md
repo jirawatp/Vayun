@@ -7,7 +7,7 @@
 | Mode | What happens |
 | --- | --- |
 | Act | The agent does the task. It brings the app it works in to the front, so you see what it does. It tries to ask first before sending, deleting or paying. |
-| Background | As Act, with the same questions, but the app is left where it is and touching the mouse or keyboard does not pause it: you keep using the computer while it works. A step that needs the real mouse and keyboard, such as a click at a point on the screen, still asks first and brings its app forward, and while that step runs, touching the mouse or keyboard pauses it as in Act. |
+| Background | As Act, with the same questions, but the app is left where it is and touching the mouse or keyboard does not pause it: you keep using the computer while it works. A step that needs the real mouse and keyboard, such as a click at a point on the screen, still asks first and brings its app forward, and while that step runs, touching the mouse or keyboard pauses it as in Act. When the task ends or you press Pause, the app you had in front comes back, unless you went to another one meanwhile or the system does not allow it. |
 | Dry run | The agent plans and shows each step; nothing is clicked or typed. When it is done, **Run it for real** does the same request in Act mode. A follow-up has no such button. |
 | Guide | The agent shows you each step to do yourself, with a circle where it can tell the place. On Windows it names one step at a time and looks at the app again after each one ([how](#a-guide-on-windows)). |
 
@@ -99,7 +99,9 @@ Turn on **Settings → Privacy and safety → Send input directly to controls (W
 before starting a task. The agent can click or type in supported controls even when another window covers
 them. Global mouse and keyboard input and repeated clicking are disabled. If a control requires the foreground,
 the agent needs your help. Keep the window open and restored. Apps may bring themselves forward.
-**Pause when I use the mouse or keyboard** still pauses the task in Act mode if enabled. This switch is
+**Pause when I use the mouse or keyboard** still pauses the task in Act mode if enabled. In Background mode you
+can go on working: only a step for the very window you are using is held back, and the agent looks at it and asks
+again. This switch is
 off by default and leaves your confirmation settings unchanged. In the isolated native Windows build it works with
 every task model. One that accepts no images gets the controls of the window
 [as text](privacy.md#text-of-a-window-for-models-without-pictures). If a window reports none, the task ends with a

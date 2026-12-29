@@ -243,7 +243,7 @@ mod system {
 }
 
 #[cfg(windows)]
-pub(super) use system::{front, windows};
+pub(super) use system::{front, windows, Desktop as Live};
 
 #[cfg(windows)]
 pub(super) fn bring_forward(window: &Window, check: impl FnMut() -> Result<()>) -> Result<()> {

@@ -103,7 +103,8 @@ restart each other.
   left the window's input queue, the clean-up counts as failed too, and only a
   new driver process gets more work.
 - A refusal before the first event is an error. The app still tells the
-  person that input may have been sent, as before.
+  person that input may have been sent, as before. In a task that started in
+  Background mode it reads the window again and asks again.
 
 **It looks different.**
 
@@ -134,6 +135,7 @@ that they were skipped and return.
 | Ways to read | Direct tasks, one approval for several pictures, a first question, a locator, Private mode |
 | Located button | One click for one approval. Three clicks of a watched button through one driver, each with a new picture |
 | Covered window | The same gestures for a window under another one. The window in front, the pointer and the buttons did not change |
+| A step that takes over | The covered window came forward and got a click as the window in front. The other window then had the focus again, after one request. The first window was read behind it once more, with the title it had by then. A window that had closed did not come forward |
 | Stop in a drag, in front | One press and one release, not at the end point, and no button left down |
 | Stop in a drag, covered | One press, no release, one request to drop it, and the window no longer holds the mouse |
 | Driver ended in a drag | The same, from the app |

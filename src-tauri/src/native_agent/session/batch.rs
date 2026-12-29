@@ -109,7 +109,7 @@ impl<F: Fn(String)> Engine<F> {
                     Route::Model(planner) => !planner.has_recap(),
                     _ => false,
                 }
-        } else if self.one_app.is_some() || self.background_planner() {
+        } else if self.one_app.is_some() || self.background_worker() {
             // A plan is checked on the front window, and no plan is offered for one picked app.
             false
         } else if self.cloud.is_some() && self.local_bar.is_none() {
@@ -121,7 +121,7 @@ impl<F: Fn(String)> Engine<F> {
         cfg!(windows)
             && authorized
             && self.shows(task)
-            && !self.background_planner()
+            && !self.background_worker()
             && !self.private_bar()
             && !self.classic
             && !self.private

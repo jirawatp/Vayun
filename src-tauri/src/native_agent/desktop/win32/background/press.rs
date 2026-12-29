@@ -19,7 +19,7 @@ use windows_sys::Win32::{
 };
 
 const ANSWER_MS: u32 = 500;
-const MOUSE_BUTTONS: [i32; 5] = [1, 2, 4, 5, 6];
+pub(super) const MOUSE_BUTTONS: [i32; 5] = [1, 2, 4, 5, 6];
 
 /// What the check asks Windows. A test has a made-up desktop.
 pub(in crate::native_agent::desktop) trait Windows {

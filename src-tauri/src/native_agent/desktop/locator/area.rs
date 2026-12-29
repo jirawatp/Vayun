@@ -299,7 +299,10 @@ impl Scene {
     fn begin(&mut self) -> std::result::Result<(), End> {
         self.tick.set(known_input().ok_or(End::new(Why::UserInput, ""))?);
         self.front()?;
-        self.rest()
+        self.rest()?;
+        // The hand came to rest meanwhile, and what it did until then is known.
+        self.tick.set(known_input().ok_or(End::new(Why::UserInput, ""))?);
+        Ok(())
     }
 }
 

@@ -550,6 +550,7 @@ impl Planner {
         if c.private_app.is_some() {
             rules.push_str(super::PRIVATE);
         }
+        rules.push_str(self.takeover.rules());
         let (mut points, mut fit) = (Points::Pixels, Fit::Same);
         if let Some((_, frame)) = &shown {
             let sent;

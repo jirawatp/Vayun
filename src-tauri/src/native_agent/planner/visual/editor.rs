@@ -1,5 +1,6 @@
 //! The edit limit is independent of the short conversation history. Spend a
 //! slot at proposal time. Revocation cannot make a previous attempt reusable.
+//! Only the desktop's word that an edit never began gives its slot back.
 use super::{editor_input, eligible_edit, Invocation, Value, EDITOR_RULES, GESTURE_RULES};
 use crate::native_agent::background_drive;
 use ring::digest::{digest, Context, SHA256};
@@ -114,7 +115,7 @@ impl Editor {
 
     // Only the exact pending input may transition to the verification read.
     // A pause that replaces an unexecuted edit with a read leaves it pending,
-    // permanently disabling further edits. No path can refund a slot.
+    // permanently disabling further edits. That path never refunds a slot.
     pub(in crate::native_agent::planner) fn verify(&mut self, action: &Value) -> bool {
         if !editor_input(action) {
             return false;
@@ -132,6 +133,22 @@ impl Editor {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The desktop refused this very edit before its first character. It still
+    /// needs a new look and a new question.
+    pub(in crate::native_agent::planner) fn never_began(&mut self, action: &Value) {
+        match self {
+            Self::Spent => *self = Self::Available,
+            Self::Multiple(b) if b.pending => {
+                let last = b.attempts[..b.used].last().copied();
+                if identity(action).is_some_and(|(app, attempt)| app == b.app && last == Some(attempt)) {
+                    b.used -= 1;
+                    b.pending = false;
+                }
+            }
+            _ => {}
         }
     }
 }

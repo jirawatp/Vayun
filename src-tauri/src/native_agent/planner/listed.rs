@@ -71,7 +71,7 @@ pub(in crate::native_agent) fn valid(action: &Value) -> bool {
 }
 
 /// The same edit as the editor's own rules know it, without its place.
-fn unplaced(action: &Value) -> Value {
+pub(super) fn unplaced(action: &Value) -> Value {
     let mut edit = action.clone();
     if let Some(fields) = edit.as_object_mut() {
         fields.remove("element");
@@ -166,6 +166,7 @@ impl Planner {
         if c.private_app.is_some() {
             rules.push_str(PRIVATE);
         }
+        rules.push_str(self.takeover.rules());
         let recap = c.previous.is_some();
         Ok(instructions(&rules, recap, c.notes.is_some(), c.answer_in()))
     }

@@ -55,6 +55,7 @@ impl Case {
             calls: Vec::new(),
             control: None,
             listed: "",
+            ..Default::default()
         });
         engine.desktop = Some(desktop);
         Self {
@@ -224,7 +225,6 @@ fn a_pause_stop_or_new_setting_between_the_questions_revokes_both() {
         json!({"dir":"command","type":"pause","task":"t"}),
         json!({"dir":"command","type":"stop","task":"t"}),
         json!({"dir":"command","type":"private_mode","on":true}),
-        json!({"dir":"command","type":"set_mode","mode":"dry"}),
         json!({"dir":"command","type":"input_settings","pause_on_input":false}),
     ] {
         let mut case = Case::drive("act", vec![], vec![Err(BEHIND)]);
@@ -235,6 +235,19 @@ fn a_pause_stop_or_new_setting_between_the_questions_revokes_both() {
         assert!(!late.iter().any(|event| event["outcome"] == "ran"), "{control}");
         assert_eq!(case.calls(), ["read"], "{control}");
     }
+}
+
+/// It is for the next task: `_take_mode` in bridge/openskydive_bridge/session.py.
+#[test]
+fn a_mode_between_the_questions_changes_neither() {
+    let mut case = Case::drive("act", vec![Ok(Reach::Front)], vec![Err(BEHIND), Ok("a page")]);
+    let (first, _) = asked(&case.step("a", READ_NOTES));
+    let mode = json!({"dir":"command","type":"set_mode","mode":"dry"});
+    assert!(case.send(mode.clone()).is_empty());
+    let (second, _) = asked(&case.answer(&first, true));
+    assert!(case.send(mode).is_empty());
+    let all = case.answer(&second, true);
+    assert_eq!(all.last().unwrap()["outcome"], "ran", "{all:?}");
 }
 
 #[test]

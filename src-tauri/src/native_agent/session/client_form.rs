@@ -9,12 +9,12 @@ const TYPED: &str = " Client forms can show proposed text before approval.";
 impl<F: Fn(String)> Engine<F> {
     /// The model gets pictures or the text of a window, so a step that it proposes can repeat them.
     pub(super) fn model_sees(&self, task: &Task) -> bool {
-        self.visual_handoff || self.hosted_pictures(task) || self.gives_lists() || self.background_planner()
+        self.visual_handoff || self.hosted_pictures(task) || self.gives_lists() || self.background_worker()
     }
 
     /// What the first question says of the client's form. Nothing where every question stays here.
     pub(super) fn forms_note(&self, task: &Task) -> &'static str {
-        if !self.for_client() || self.one_app.is_some() || self.background_planner() || !task.changes.original() {
+        if !self.for_client() || self.one_app.is_some() || self.background_worker() || !task.changes.original() {
             ""
         } else if self.model_sees(task) {
             SOME
@@ -29,7 +29,7 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn form_may_ask(&self, task: &Task, kind: &Approval) -> bool {
         self.for_client()
             // A window behind others: its questions say what is in there.
-            && !self.background_planner()
+            && !self.background_worker()
             // Each check of a plan names the text that was found.
             && !task.checking_plan()
             && match kind {

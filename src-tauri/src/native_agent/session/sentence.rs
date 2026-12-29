@@ -8,8 +8,11 @@ use super::*;
 /// The request as it came, until the rest of its sentence is here.
 pub(super) struct Sentence {
     message: Value,
+    /// The mode that it was said under. One chosen meanwhile is for the next task.
+    mode: String,
     /// What only the command right after the last turn may use.
     follow_mode: bool,
+    follow_apart: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     completed: Option<cloud_bar::Completion>,
     /// What the person typed meanwhile. It is no part of the sentence.
@@ -62,7 +65,9 @@ impl<F: Fn(String)> Engine<F> {
     /// taken back. Voice then sends it again as a whole.
     pub(super) fn begin_early(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
         let sentence = Sentence {
+            mode: self.mode.clone(),
             follow_mode: std::mem::take(&mut self.follow_mode),
+            follow_apart: std::mem::take(&mut self.follow_apart),
             #[cfg(all(windows, feature = "native-runtime"))]
             completed: self.completed.take(),
             changes: Vec::new(),
@@ -80,6 +85,7 @@ impl<F: Fn(String)> Engine<F> {
             false => msg["mode"].as_str().unwrap_or_default(),
         };
         let mut task = Task::new(id, mode, Route::PlannerConsent(String::new(), None), None);
+        task.apart = self.starts_apart(msg, sentence.follow_apart);
         let words = msg["text"].as_str().unwrap_or_default().trim();
         if !self.waits_for_sentences(msg) {
             return self.take_back(&task);
@@ -114,7 +120,7 @@ impl<F: Fn(String)> Engine<F> {
         match kind {
             "follow_up" if msg["steer"] == true => Some(self.said(task, msg)),
             // The task would run under other rules than it was said under.
-            "set_mode" | "private_mode" => Some(self.no_request(task)),
+            "private_mode" => Some(self.no_request(task)),
             "input_settings" if msg["background"] == true => Some(self.no_request(task)),
             _ => None,
         }
@@ -207,7 +213,9 @@ impl<F: Fn(String)> Engine<F> {
             task.deferred = Some(Box::new(hold::Deferred::Sentence(sentence)));
             return true;
         }
+        self.mode = sentence.mode;
         self.follow_mode = sentence.follow_mode;
+        self.follow_apart = sentence.follow_apart;
         #[cfg(all(windows, feature = "native-runtime"))]
         {
             self.completed = sentence.completed;

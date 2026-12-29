@@ -155,14 +155,30 @@ fn it_is_taken_back_whenever_the_sentence_was_no_request_or_nobody_is_left_to_sa
             assert_eq!(check.take()[0]["state"], "not_taken", "{why}: too late");
         }
     }
-    for other in [
-        json!({"type":"set_mode","mode":"guide"}),
-        json!({"type":"input_settings","background":true}),
-    ] {
-        let (mut check, _heard) = said();
-        check.send(other);
-        taken_back(&check.wake());
-    }
+    let (mut check, _heard) = said();
+    check.send(json!({"type":"input_settings","background":true}));
+    taken_back(&check.wake());
+}
+
+#[test]
+fn a_mode_chosen_during_the_sentence_is_for_the_next_task() {
+    let (mut check, _heard) = said();
+    check.send(json!({"type":"set_mode","mode":"guide"}));
+    assert!(check.wake().is_empty());
+    assert_eq!(kinds(&pass_on(&mut check)), ["steer", "confirm"]);
+    assert_eq!(check.engine.task.as_ref().unwrap().mode, "act");
+    // A request that goes on from another has its mode from the command before it.
+    let mut check = Check::new(&["--local-preview"]);
+    let _heard = check.listen(true, true);
+    check.send(json!({"type":"set_mode","mode":"guide"}));
+    check.send(
+        json!({"type":"follow_up","task":"one","text":FIRST,"early":true,"ui":["confirm_picture"],
+        "previous_request":"Earlier task","previous_summary":"One line"}),
+    );
+    check.take();
+    check.send(json!({"type":"set_mode","mode":"dry"}));
+    assert_eq!(kinds(&pass_on(&mut check)), ["steer", "confirm"]);
+    assert_eq!(check.engine.task.as_ref().unwrap().mode, "guide");
 }
 
 #[test]
@@ -459,5 +475,36 @@ fn only_the_driver_of_an_ordinary_task_is_made_ready() {
         assert_eq!(WARMED.get(), count, "{args:?}");
         pass_on(&mut check);
         assert_eq!(WARMED.get(), count);
+    }
+}
+
+/// Background mode is known from the first words on, also for one that goes on from the last request.
+#[test]
+fn a_background_task_that_starts_early_is_free_of_the_persons_hands_at_once() {
+    const BAR: &str = crate::native_agent::background_drive::BAR;
+    for (follow, background) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut check = Check::new(&[BAR]);
+        check.engine.takeover.allowed = true;
+        let _heard = check.listen(true, true);
+        let mut first = early("act");
+        if follow {
+            let mut mode = json!({"type":"set_mode","mode":"act"});
+            if background {
+                mode["background"] = json!(true);
+            }
+            check.send(mode);
+            first = json!({"type":"follow_up","task":"one","text":FIRST,"early":true,"ui":["confirm_picture"],
+                "previous_request":"Earlier task","previous_summary":"One line"});
+        } else if background {
+            first["background"] = json!(true);
+        }
+        check.send(first);
+        assert_eq!(kinds(&check.take()), ["thinking", "task_model"], "{follow} {background}");
+        assert_eq!(check.engine.hands_free(), background, "{follow}");
+        // The mode of the next task changes nothing about this one.
+        check.send(json!({"type":"set_mode","mode":"act"}));
+        assert_eq!(kinds(&pass_on(&mut check)), ["steer", "confirm"]);
+        assert_eq!(check.engine.hands_free(), background, "{follow}");
+        assert_eq!(check.engine.takeover_offered(), background, "{follow}");
     }
 }

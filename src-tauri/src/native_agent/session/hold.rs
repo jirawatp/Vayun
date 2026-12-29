@@ -237,6 +237,11 @@ impl<F: Fn(String)> Engine<F> {
             self.clear(task, "not_run", INTERRUPTED);
             task.deferred = sentence.or_else(|| question.map(|prompt| Box::new(Deferred::Ask(prompt))));
         }
+        // Hands that pause are in the window they want. A pause that is over
+        // already needs no other window either.
+        if matches!(by, Holder::Button | Holder::Voice) && self.controls.standing(&task.id).holder.is_some() {
+            self.return_at_pause(task);
+        }
         task.paused = true;
         task.hold();
         task.held = Some(by);
@@ -419,11 +424,20 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         task.end_leave();
-        task.refusals += 1;
+        // The person spoke first. The step is no mistake of the model, and certainly did not begin.
+        let spoken = reason == input_monitor::SPOKEN;
+        task.refusals += u8::from(!spoken);
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        let next = if task.refusals > REFUSALS || planner.editing() {
+        let editing = planner.editing();
+        let whole = task.apart || spoken;
+        if editing && whole {
+            // The person got in the way of it. It never began, so it is no
+            // part of the edits that the question named.
+            task.background_edits = task.background_edits.saturating_sub(1);
+        }
+        let next = if task.refusals > REFUSALS || (editing && !whole) {
             Err(reason)
         } else {
             planner.step_not_sent(reason).map_err(|_| reason)
@@ -484,6 +498,9 @@ impl<F: Fn(String)> Engine<F> {
                 self.task = Some(task);
             }
         }
+        if self.task.is_none() {
+            self.return_at_end();
+        }
         self.publish();
     }
 
@@ -534,6 +551,20 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(in crate::native_agent) fn runs(&self, id: &Value) -> bool {
         self.task.as_ref().is_some_and(|task| id == task.id.as_str())
+    }
+
+    /// A press starts a task, answers its question or lets it go on. What the
+    /// hand does right after it is part of the press.
+    pub(in crate::native_agent) fn let_go_by(&self, command: &Value) -> bool {
+        match (command["type"].as_str(), &self.task) {
+            (Some("start" | "drive"), None) => true,
+            (Some("follow_up"), None) => command["steer"] != true,
+            (Some("resume"), Some(_)) => self.holds(&command["task"]),
+            (Some("answer"), Some(task)) => {
+                command["task"] == task.id && task.waiting.as_ref().is_some_and(|prompt| command["id"] == prompt.id)
+            }
+            _ => false,
+        }
     }
 
     pub(in crate::native_agent) fn adrift(&self) -> bool {

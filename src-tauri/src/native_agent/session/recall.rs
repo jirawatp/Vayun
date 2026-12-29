@@ -32,7 +32,7 @@ impl<F: Fn(String)> Engine<F> {
             && !self.fake
             && !self.private
             && self.one_app.is_none()
-            && !self.background_planner()
+            && !self.background_worker()
             && !self.classic
             && !self.dry_handoff
             && !self.policy_image()

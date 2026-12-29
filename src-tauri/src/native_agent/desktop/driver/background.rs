@@ -199,6 +199,13 @@ impl Driver {
         Ok((frame, window, target.binding))
     }
 
+    /// Whether the app's window is this one, whatever its title or size is now.
+    pub(super) fn same_window(&mut self, app: &str, old: &BackgroundWindow, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let (target, process) = self.resolve_background(app, cancel)?;
+        let now = BackgroundWindow::get(&target.title, &process)?;
+        now.same(old).then_some(()).ok_or(UNVERIFIED)
+    }
+
     pub(super) fn capture_exact(
         &mut self,
         app_name: &str,
@@ -222,7 +229,9 @@ impl Driver {
         if self.resolve_background(app_name, cancel)? != before {
             return Err(UNVERIFIED);
         }
-        if self.access == Access::Directed {
+        if self.access == Access::Directed && crate::native_agent::input_monitor::lenient() {
+            window.check_beside(&frame.image)?;
+        } else if self.access == Access::Directed {
             window.check_directed(&frame.image)?;
         } else {
             window.check(&frame.image)?;

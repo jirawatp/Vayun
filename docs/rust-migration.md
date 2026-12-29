@@ -204,7 +204,8 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
   the [background worker](#directed-background-input-on-windows), so it never
   takes the real mouse or keyboard. Local, hosted and realtime task models can plan it, also
   [without pictures](#work-without-pictures).
-  Background mode uses this worker with or without the setting.
+  Background mode uses this worker with or without the setting. Without it, a step there may ask to
+  [take over the mouse and keyboard](#a-step-that-takes-over).
 - **Pause on input.** Switched off, the worker gets `--no-pause-on-input` and
   is otherwise the same. A task policy keeps the pause on.
 - **Demo.** It plays with any other settings, and still sends nothing.
@@ -228,8 +229,7 @@ The [session](../src-tauri/src/native_agent/session.rs) compares that name with 
 and once more before the driver gets it. The driver compares it with the window. `private_drive::allowed`, which also
 checks Private Drive, is the one rule for all of them. The planner refuses a plan that has a step for another app.
 Such a task has no saved conversation, no checked plans and no list of apps, and of the saved notes only those of the
-picked app. Changing the picked app
-or the mode ends it, as with every worker.
+picked app. Changing the picked app or Private mode ends it, as with every worker.
 
 ### Work without pictures
 
@@ -246,7 +246,7 @@ yet, which is usual for the first read of Chrome, Edge and apps made with them. 
 | A bounded list | Number, role, name, state, place and value, at most 12,000 characters. It says when something was left out. A menu, list or dialog that the app opened from that window is included only if the app reports it as a part of it. |
 | Password fields | Only that there is one. Neither its value nor its length is read. |
 | Numbers | They count for the read that gave them. Right before the input the driver finds the control again. If its name, role, state or place changed, or it is there twice, nothing goes out. |
-| Input in the background | Only by a number of the read just before. A click presses the control through UI Automation or goes to its place in that window. Text goes only into a numbered text box that already has the focus. The real mouse and keyboard are not used. |
+| Input in the background | Only by a number of the read just before. A click presses the control through UI Automation or goes to its place in that window. Text goes only into a numbered text box that already has the focus. The real mouse and keyboard are not used, except in Background mode after a [question of its own](#a-step-that-takes-over). |
 | Input in front | By number, or by keys for what has the focus. |
 | The warning | The name of the control decides about it besides the title of the step. The question shows the name and the place. |
 | The questions | The first one and that of each read say that names, values and places go to the model. See [what is sent](privacy.md#text-of-a-window-for-models-without-pictures). |
@@ -1015,12 +1015,77 @@ approval covers one look with the words it named.
 A native worker takes `--no-pause-on-input` right after `--native-agent`.
 Anywhere else, or twice, it is an unknown argument. The marker changes no
 other permission of a worker. With it, using the mouse or keyboard does not
-pause a task. Every step still compares the desktop's input counter just
-before its input is sent, and an input at that moment holds the step back.
+pause a task. A step for the window in front still compares the desktop's
+input counter just before its input is sent, and an input at that moment
+holds the step back. A step for a covered window looks at
+[that window](#a-task-beside-the-person) instead.
 Live frames of a window are only offered while a touch can stop them.
 Changing the switch, or another approval switch, during a bar or Handoff
 task drops its open question and waits for Resume. In Drive only the open
 step is dropped. Pause, Stop and Esc do not depend on the switch.
+
+### After the press that lets a task go on
+
+The press that starts a task, answers its question or resumes it is no touch,
+and neither is what the hand does right after it: the release of the button
+and the pointer moving off it. The times are those of the bridge. Within two
+seconds of the press, input counts as part of it if no more than half a second
+lies between one and the next. A press on its own after a gap pauses the task.
+After a spoken resume nothing is forgiven.
+
+No input of a step goes out while that hand still moves. The worker waits
+until the last input is 400 ms old and compares with that state from then on,
+as exactly as before. A hand that does not rest within the two seconds pauses
+the task. A look at a window may go on while the hand moves.
+
+With a [conversation](live-voice.md) that controls the task, the same holds for what you say. If you begin to
+speak after your yes and before the input, the step does not run. Once you have finished, the task looks at the
+window again and asks again.
+
+### A task beside the person
+
+A task that starts in Background mode, or a follow-up in it, is not paused by
+the person's mouse or keyboard. Act with **Send input directly to controls**
+uses the same worker and keeps the pause, and so does every task over MCP.
+
+The input counter of the desktop says nothing about a window while the person
+works in another one. Before the first event of a step the worker looks at the
+window instead: the same window and program, in its place, covered as before,
+with the picture of the approved read and the same focus inside it. If the
+person holds a mouse button over it, brought it forward, or changed its focus
+or picture, nothing is sent. The task reads the window again and asks for the
+step again. After four such refusals it ends and gives the reason. An edit
+that never began does not count towards the edits of the task.
+
+The driver works as before and reports the person's own activity in its
+receipt. In such a task that part is accepted when the driver saw input of the
+person. Input to the whole desktop, the window coming forward, or an unknown
+end of the step still end the task.
+
+Guide and Dry run send no input, so hands never pause them either, whoever
+started them. A look at a window still needs that window in its place.
+
+### A step that takes over
+
+Some steps do not work in a covered window: a shortcut, Enter or Tab, a longer
+text, a field without the focus. In Background mode the model may then ask to
+take over the mouse and keyboard, right after a read of that window. The
+question has the button **Take over**, as in Python, and says what a yes means.
+The model's reason stands at its end, marked as its own words.
+
+| Rule | How it is kept |
+| --- | --- |
+| Who may ask | A task that started in Background mode from the bar, or a follow-up in it. Core gives that worker `--may-take-over`. Never with **Send input directly to controls** or **Visible pixels only** on, in Act, for MCP or for a second app. In Private mode only for the picked app. |
+| What the yes covers | The task's own window comes forward. Nothing is clicked or typed. |
+| What follows | The window is read again, with a question. Each input has one too, also with the button **Take over**, and the checks of a window in front. |
+| The person's hands | They pause the task as in Act during such a step and 1.5 seconds after it. Someone who uses the mouse or keyboard when it would begin goes first. |
+| Another window in front | The yes for the window in front is void and nothing is sent. The task goes on in the background and reads the window again. |
+| Giving the front back | At the end of the task, and at a pause by the button or by voice. Vayun asks Windows once and never forces it. It does nothing if the person went to another window, or if theirs is closed, minimized or hangs. |
+| Left as it is | After a pause by the person's own hands, and after a stop in the middle of a step, whose input may still arrive. |
+
+Between such steps the window stays in front, so that keys go where the last
+click went. A follow-up after **Send input directly to controls** was switched
+on needs a new task: the worker that finished the last one could take over.
 
 ### Local overlay follow-ups
 
@@ -1122,7 +1187,7 @@ The [writer](../src-tauri/src/native_agent/run_log.rs) takes no text, only lengt
 |---|---|
 | `task_received` | Length of the request, the model's name |
 | `model_call_started`, `model_call_ended` | Number of the call, its time. Written when the call is over |
-| `tool_call` | Kind of the step (`read`, `click`, `type`, `locate`, …), its time in the driver |
+| `tool_call` | Kind of the step (`read`, `click`, `type`, `locate`, …), its time in the driver. `give_back`: your own window is brought to the front again after a step of a Background task that took it |
 | `plan` | For each step of a checked plan: kind, time of the step, time of its check, length of typed text |
 | `steered` | Length of a change that was taken |
 | `paused`, `resumed` | Who did it: `pause_button`, `user_input`, `voice`, `voice_soft` or `resume_button` |
@@ -1172,7 +1237,7 @@ Ollama or LM Studio task model. For a Private task a hosted model works as well.
   Act shares approved pictures with a model that accepts images and the
   [controls as text](#work-without-pictures) with any other. Guide shares such a list for each step and sends no input. A hosted
   model that accepts images gets a picture in Guide too.
-  Dry run looks at the picked app once at most. Changing the scope, the mode or an input
+  Dry run looks at the picked app once at most. Changing the scope or an input
   setting retires the task. A change of the request in mid-task keeps the
   same app and asks again. A follow-up in the same mode asks before it shares the previous
   request and summary. The saved notes of the picked app go along, counted in
@@ -1331,7 +1396,8 @@ fresh question inside Vayun. The local verification and profile limits
 described below apply. Only the approved model receives
 the task and approved images for planning. A new task cannot reuse the
 window binding or capture from another task. There is no stream, batch,
-voice, note or prior task on this route. Only you can
+voice, note or prior task on this route, and no step that
+[takes over](#a-step-that-takes-over) the mouse and keyboard. Only you can
 [change it](#changing-a-local-instruction) while it runs. Changing the
 background preference or disabling MCP cancels the active Handoff.
 Handoff also checks the original scope while the request is waiting
@@ -1359,7 +1425,8 @@ The read prompt explains the local focus and masking checks. The
 edit gets a separate local prompt showing the proposed action and
 field location. Dispatch must match the original profile, app, driver
 session, window and control. A pause that discards a proposed edit
-does not replenish this allowance.
+does not replenish this allowance. In Background mode an edit that was
+refused before its first event does not use it up.
 
 After dispatch the planner must obtain a new approved image. It gets
 a generic status in the recent step history. The input value, key and
@@ -1623,7 +1690,8 @@ The core checks the original task type, goal and mode before admitting the
 reply. It discards queued starts from a previous MCP session. A JSON flag
 from the overlay or model cannot select this worker. An idle `set_mode`
 before a follow-up no longer starts a process. An active task keeps its
-worker. No interrupted request or input is retried.
+worker and its mode. A `set_mode` that comes while it runs is for the next one:
+it takes back no question and cancels no step. No interrupted request or input is retried.
 
 On Windows builds with `native-drive`, leave `VAYUN_NATIVE_AGENT` and
 `VAYUN_TASK_POLICY` unset. MCP must be enabled. Private mode, background
@@ -1690,8 +1758,8 @@ The local model can propose a plan after an approved foreground image.
 Vayun asks locally for each check and input of the plan, including when the client
 supports forms. Outside a plan the form gets
 [the questions without words of a window](mcp.md#where-to-answer-a-permission-question). The client receives task status and the summary. The
-approval text, OCR rows and comparison pixels stay local. Changing mode or
-entering Private mode ends the task. A pause or a changed input setting
+approval text, OCR rows and comparison pixels stay local.
+Entering Private mode ends the task. A pause or a changed input setting
 discards the pending plan and waits for Resume. Neither an MCP field nor a planner reply
 can enable this worker or supply an existing approval.
 

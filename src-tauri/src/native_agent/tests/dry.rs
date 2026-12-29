@@ -343,7 +343,6 @@ fn settings_and_rejections_revoke_the_pending_prompt() {
         json!({"type":"private_mode","on":true}),
         json!({"type":"input_settings","background":true}),
         json!({"type":"input_settings","pause_on_input":false}),
-        json!({"type":"set_mode","mode":"act"}),
         json!({"type":"answer","allow":false,"task":"t"}),
     ] {
         let events = RefCell::default();
@@ -351,6 +350,9 @@ fn settings_and_rejections_revoke_the_pending_prompt() {
         engine.dry_response = Some(|_| panic!("revoked"));
         engine.accept(start("t"), &token());
         let prompt = drain(&events).pop().unwrap();
+        // That is for the next task.
+        engine.accept(json!({"dir":"command","type":"set_mode","mode":"act"}), &token());
+        assert!(drain(&events).is_empty());
         let mut change = change;
         change["dir"] = json!("command");
         if change["type"] == "answer" {

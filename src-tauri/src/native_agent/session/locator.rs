@@ -252,7 +252,6 @@ impl<F: Fn(String)> Engine<F> {
         if kind != "answer" {
             match kind {
                 "private_mode" => self.private = msg["on"] != false,
-                "set_mode" => self.mode = msg["mode"].as_str().unwrap_or_default().into(),
                 "set_live_voice" => (self.emit)(
                     json!({"dir":"event","type":"live_voice","on":false,"connected":false,
                         "spent_usd":0.0,"reason":RESTRICTED})
@@ -895,13 +894,15 @@ mod tests {
             "drive",
             "steal",
             "private_mode",
-            "set_mode",
             "set_live_voice",
             "voice_pcm",
             "step",
         ] {
             let mut check = Check::waiting(true);
             let stale = check.answer();
+            // This one is for the next task. The question stays.
+            check.send(json!({"dir":"command","type":"set_mode","mode":"dry"}));
+            assert_eq!(check.answer(), stale);
             check.send(json!({"dir":"command","type":kind,"task":"one","steer":true,"on":true}));
             check.closed();
             check.send(stale);

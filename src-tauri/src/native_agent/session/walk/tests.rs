@@ -454,10 +454,9 @@ fn a_control_in_the_mailbox_stops_the_looking_and_after_a_pause_the_next_look_as
 }
 
 #[test]
-fn private_mode_a_new_mode_and_a_change_end_the_looking() {
+fn private_mode_and_a_change_end_the_looking_and_a_mode_does_not() {
     for (command, last) in [
         (json!({"type":"private_mode","on":true}), "failed"),
-        (json!({"type":"set_mode","mode":"act"}), "failed"),
         (
             json!({"type":"input_settings","pause_on_input":true,"confirm_risky":true,"confirm_all":true}),
             "paused",
@@ -470,6 +469,8 @@ fn private_mode_a_new_mode_and_a_change_end_the_looking() {
         let events = Events::default();
         let mut e = guide(&events, &[], 1);
         circled(&mut e, &events);
+        say(&mut e, json!({"type":"set_mode","mode":"act"}));
+        assert!(e.walking() && events.take().is_empty());
         say(&mut e, command);
         let trace = events.take();
         assert_eq!(trace.last().unwrap()["type"], last);

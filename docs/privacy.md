@@ -282,6 +282,10 @@ of the app and of the provider. Nothing is captured before that second yes.
 - **Background windows.** In Background mode, or with **Send input directly to controls** on, the picture is of
   one background window. It can show what other windows cover on your screen. Both questions say so. When the
   worker can type, the picture also shows what it typed, and the window's title does not go along.
+  In Background mode the model may ask to [take over](rust-migration.md#a-step-that-takes-over) the mouse and
+  keyboard. After your yes the same window is read in front, with a question each time, and goes to the same model.
+  The steps there, with typed text, are then among the recent actions it gets. To give you your window back Vayun
+  keeps its handle, title and program name in memory until the task ends or pauses. They go nowhere.
 - **Private mode.** The provider gets the task, the exact name of the app you picked and pictures or captions of
   that app, nothing else. The first question names the provider, the model and the app. A read or step for
   another app is refused before anything is captured, and so is a whole plan that has one. A Dry run may

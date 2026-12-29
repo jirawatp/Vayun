@@ -309,7 +309,7 @@ pub(crate) fn bar(ask: &Ask<'_>) -> Route {
         return private(ask, mode, background);
     }
     if background || (mode == OverlayMode::Act && ask.saved.background_input) {
-        return in_background(ask);
+        return beside(ask);
     }
     if ask.saved.brain().is_some() {
         return realtime(ask, mode).map(|launch| searching(ask, launch));
@@ -403,7 +403,7 @@ fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
         ask.on("VAYUN_PRIVATE_VISUAL_AGENT", why::PRIVATE_OFF)?;
     }
     if background || (mode == OverlayMode::Act && ask.saved.background_input) {
-        return confined(in_background(ask)?, Some(app));
+        return confined(beside(ask)?, Some(app));
     }
     if !local(ask.saved) {
         return confined(hosted_bar(ask, mode)?, Some(app));
@@ -440,6 +440,18 @@ fn with_brain(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
         task_model,
         ..quiet(ask.saved, mode)
     }
+}
+
+/// The bar's task in a covered window. In Background mode a step may ask to
+/// take over the mouse and keyboard. While input goes directly to controls it
+/// may not: the refusal of `Gate.check` in the bridge.
+fn beside(ask: &Ask<'_>) -> Route {
+    let launch = in_background(ask)?;
+    Ok(if ask.saved.background_input {
+        launch
+    } else {
+        native_agent::with_takeover(launch)
+    })
 }
 
 /// Input goes to the window itself, never through the real mouse or keyboard.

@@ -26,6 +26,10 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) control: Option<&'static str>,
     /// The rows of the last list. Numbers count in it alone.
     pub(in crate::native_agent) listed: &'static str,
+    /// What becomes of each takeover. One without an answer here works.
+    pub(in crate::native_agent) forward: std::collections::VecDeque<Result<()>>,
+    /// The person has gone to another window since.
+    pub(in crate::native_agent) away: bool,
 }
 
 #[cfg(test)]
@@ -151,7 +155,10 @@ mod system {
         Ok(activate::front() == window.hwnd)
     }
 
-    fn forward(window: &activate::Window, cancelled: &AtomicBool) -> Result<Reach> {
+    pub(in crate::native_agent::desktop) fn forward(
+        window: &activate::Window,
+        cancelled: &AtomicBool,
+    ) -> Result<Reach> {
         for _ in 0..2 {
             activate::bring_forward(window, || still(cancelled))?;
             if settle(window, cancelled)? {
@@ -233,7 +240,7 @@ mod system {
 }
 
 #[cfg(windows)]
-pub(super) use system::not_password;
+pub(super) use system::{forward, not_password};
 
 #[cfg(not(windows))]
 impl Desktop {

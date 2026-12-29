@@ -65,11 +65,15 @@ impl Planner {
     }
 
     /// The step was refused before any input. Tell the model why and look
-    /// again. An edit in a background window is dropped instead: the record of
-    /// it is what keeps the promise about how many edits there are.
+    /// again. A step in a background window is dropped instead, and an edit is
+    /// then no part of the promise about how many edits there are.
     pub(in crate::native_agent) fn step_not_sent(&mut self, reason: &str) -> Result<Resumed, &'static str> {
-        self.held.begun = None;
-        if !self.background {
+        let begun = self.held.begun.take();
+        if self.background {
+            if let Some(edit) = begun.filter(visual::edit) {
+                self.background_editor.never_began(&listed::unplaced(&edit));
+            }
+        } else {
             if let Some(last) = self.conversation.history.back_mut() {
                 if last["action"]["kind"] != "read" && last.get("feedback").is_none() {
                     last["feedback"] = json!(format!("Not run. No input was sent. {reason}"));

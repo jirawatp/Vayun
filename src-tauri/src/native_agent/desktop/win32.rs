@@ -706,6 +706,10 @@ pub(super) struct Guard {
 
 impl Guard {
     pub(super) fn arm(window: Foreground, captured: Instant, cancel: &AtomicBool) -> Result<Self> {
+        // The hand may still be on its way off the button that allowed this.
+        use crate::native_agent::input_monitor::{quiet, settle, SPOKEN};
+        let spoken = |reason| if reason == SPOKEN { SPOKEN } else { BUSY };
+        settle(cancel).map_err(spoken)?;
         let tick = input_tick()?;
         window.check()?;
         check_integrity(window.pid)?;
@@ -719,6 +723,7 @@ impl Guard {
             }
             std::thread::sleep(Duration::from_millis(15));
         }
+        quiet()?;
         let guard = Self {
             window,
             captured,

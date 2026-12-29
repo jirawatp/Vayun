@@ -371,6 +371,7 @@ impl Desktop {
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
         if !background_drive::allows(data) {
+            input_monitor::settle(cancel)?;
             let previous = previous.ok_or(STALE)?;
             let pin = self.background_pin.as_deref();
             let request = previous.request(profile, pin, data)?;
@@ -537,7 +538,7 @@ impl Desktop {
         proof.check()?;
         input_monitor::before_dispatch()?;
         self.serial = serial;
-        if profile.pinned() && self.background_pin.is_none() {
+        if profile.pinned() && self.background_pin.as_deref().is_none_or(super::driver::Pin::changed) {
             self.background_pin = Some(Box::new(proof.pin()?));
         }
         proof.check_origin(profile, self.background_pin.as_deref())?;

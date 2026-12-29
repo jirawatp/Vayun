@@ -1,5 +1,6 @@
 //! Non-activating interlocks for a single native caption resolved by the driver.
 //! No activation, accessibility lookup or foreground fallback.
+mod beside;
 mod editor;
 mod press;
 mod receiver;
@@ -92,6 +93,15 @@ impl BackgroundWindow {
         })
     }
 
+    pub(in crate::native_agent::desktop) fn identity(&self) -> (usize, u32) {
+        (self.hwnd, self.pid)
+    }
+
+    /// The very same window, which may have another title or size by now.
+    pub(in crate::native_agent::desktop) fn same(&self, other: &Self) -> bool {
+        self.identity() == other.identity() && self.process == other.process
+    }
+
     pub(in crate::native_agent::desktop) fn check(&self, image: &Image) -> Result<()> {
         same_rectangle(image.rect, self.rect, self.extended)?;
         if &Self::get(&self.title, &self.process)? != self {
@@ -113,23 +123,24 @@ impl BackgroundWindow {
 
     pub(in crate::native_agent::desktop) fn check_directed(&self, image: &Image) -> Result<()> {
         self.check(image)?;
+        self.covered().then_some(()).ok_or(STALE)
+    }
+
+    /// Another program is in front, and this window takes input.
+    fn covered(&self) -> bool {
         // SAFETY: Re-query the current foreground without activating either
         // window. A disabled owner may have a modal child taking its input.
         let mut owner = 0;
         unsafe {
             let front = GetForegroundWindow();
-            if front.is_null()
-                || front as usize == self.hwnd
-                || GetWindowThreadProcessId(front, &mut owner) == 0
-                || owner == 0
-                || owner == self.pid
-                || IsWindowEnabled(self.hwnd as _) == 0
-                || GetForegroundWindow() != front
-            {
-                return Err(STALE);
-            }
+            !front.is_null()
+                && front as usize != self.hwnd
+                && GetWindowThreadProcessId(front, &mut owner) != 0
+                && owner != 0
+                && owner != self.pid
+                && IsWindowEnabled(self.hwnd as _) != 0
+                && GetForegroundWindow() == front
         }
-        Ok(())
     }
 }
 
