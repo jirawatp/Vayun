@@ -205,7 +205,7 @@ fn take(
     request.check()?;
     let native = area.size().ok_or(BROKEN)?;
     let geometry = Geometry::new([area.left, area.top], native, job.max)?;
-    let png = image::encode(rgb, native, geometry.size())?;
+    let png = image::encode(rgb, native, geometry.size(), request)?;
     request.check()?;
     Ok(Picture { geometry, png })
 }
