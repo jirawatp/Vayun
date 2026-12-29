@@ -41,6 +41,11 @@ impl Source for Lens {
         self.glass.note("grab");
         self.step.lock().unwrap_or_else(PoisonError::into_inner)(&self.glass, request)
     }
+
+    fn grab_display(&mut self, _: Rect, request: &Request) -> Result<Pixels> {
+        self.glass.note("grab display");
+        self.step.lock().unwrap_or_else(PoisonError::into_inner)(&self.glass, request)
+    }
 }
 
 impl Drop for Lens {
@@ -547,4 +552,86 @@ fn the_client_reads_both_replies() {
     let miss = scene.take(1280).unwrap();
     let refusal = "The driver could not confirm a complete compositor window capture.";
     assert_eq!(read_capture(miss, &target), Err(refusal));
+}
+
+/// Two displays, and the pixels of the second one.
+fn two_displays() -> (Scene, Rect) {
+    let scene = Scene::new();
+    let first = Rect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let second = Rect {
+        left: -300,
+        right: 0,
+        bottom: 200,
+        ..first
+    };
+    let canvas = Rect { left: -300, ..first };
+    let displays = vec![("A".into(), first), ("B".into(), second)];
+    scene.screen.0.borrow_mut().layout = Layout::new(canvas, displays).ok();
+    scene.on_grab(move |_, _| Ok(pixels(second)));
+    (scene, second)
+}
+
+fn show(scene: &mut Scene, name: &str) -> Result<Value> {
+    let request = scene.clock.request(Duration::from_secs(6)).0;
+    display::whole(&mut scene.cx, name, 1280, &request)
+}
+
+#[test]
+fn a_picture_of_a_display_names_the_display_and_no_window() {
+    let (mut scene, area) = two_displays();
+    let mut reply = show(&mut scene, "B").unwrap();
+    assert_eq!(unpacked(&reply).1, pixels(area).rgb.as_flattened());
+    assert_eq!(scene.log(), ["make", "grab display"], "no window is asked for");
+    let id = reply["image"]["id"].as_str().unwrap().to_owned();
+    reply["image"]["png"] = Value::Null;
+    assert_eq!(
+        reply,
+        json!({"kind": "displayCapture",
+            "image": {"id": id, "kind": "display", "scope": "B", "width": 300, "height": 200, "png": null},
+            "coordinates": {"space": "window-pixels", "origin": "top-left", "nativeSpace": "screen-pixels",
+                "toNative": [1.0, 0, 0, 1.0, -300, 0]}})
+    );
+    // A click may name only a point that this picture shows.
+    assert!(scene.cx.screens.layout_at(&id, [-300, 199]).is_ok());
+    for (id, point, code) in [
+        (id.as_str(), [0, 0], Code::InvalidRequest),
+        (id.as_str(), [-300, 200], Code::InvalidRequest),
+        ("display:0", [-300, 0], Code::SnapshotExpired),
+    ] {
+        assert_eq!(scene.cx.screens.layout_at(id, point).unwrap_err().code, code);
+    }
+    // It never counts as a picture of a window.
+    assert!(scene.cx.captures.find(&scene.binding.with_capture(&id)).is_err());
+    for _ in 0..8 {
+        show(&mut scene, "B").unwrap();
+    }
+    let old = scene.cx.screens.layout_at(&id, [-300, 0]);
+    assert_eq!(old.unwrap_err().code, Code::SnapshotExpired);
+}
+
+#[test]
+fn an_unknown_missed_or_changed_display_gives_no_pixels() {
+    let (mut scene, _) = two_displays();
+    let reply = show(&mut scene, "C").unwrap();
+    assert_eq!(reply["image"]["stopReasons"], json!(["There is no such screen."]));
+    assert!(scene.log().is_empty(), "the graphics driver was never asked");
+    scene.on_grab(|_, _| Err(unavailable("missed")));
+    let reply = show(&mut scene, "B").unwrap();
+    assert_eq!(
+        reply["image"],
+        json!({"kind": "display", "scope": "B", "stopReasons": ["missed"]})
+    );
+    scene.on_grab(|_, _| Ok(pixels(AREA)));
+    assert_eq!(
+        show(&mut scene, "B").unwrap_err().code,
+        Code::StaleTarget,
+        "another place"
+    );
+    scene.screen.0.borrow_mut().interactive = false;
+    assert_eq!(show(&mut scene, "B").unwrap_err().code, Code::DesktopUnavailable);
 }

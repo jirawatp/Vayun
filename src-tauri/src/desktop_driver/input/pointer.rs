@@ -5,7 +5,7 @@
 //! Click, wheel and drag with the desktop's own cursor.
 use super::{
     exactly,
-    eyes::{Eyes, Front, Place},
+    eyes::{Eyes, Front, Over, Place},
     send::{Event, Hands},
     system::{Answer, DoubleClick, Point},
     Act,
@@ -14,6 +14,7 @@ use crate::desktop_driver::{
     capture::registry::Image,
     directory::{binding::Target, system::Hwnd},
     request::Request,
+    screen::Rect,
     session::Context,
     wire::{fields, integer, number, text, Code, Failure, Result},
 };
@@ -126,21 +127,59 @@ fn coordinate(parameters: &Map<String, Value>, key: &str) -> Result<i32> {
 }
 
 pub(super) struct Click {
-    place: Place,
+    to: Goal,
     point: Point,
     right: bool,
     count: u64,
 }
 
+/// What proves that the window under the point is the one meant.
+enum Goal {
+    /// The window in front, from a picture of it alone.
+    Front(Place),
+    /// Any window, from a picture of the whole screen.
+    Over(Over),
+}
+
+impl Goal {
+    fn canvas(&self) -> Rect {
+        match self {
+            Self::Front(place) => place.layout.canvas,
+            Self::Over(over) => over.layout.canvas,
+        }
+    }
+
+    fn aim(&self, eyes: &Eyes, request: &Request, point: Point) -> Result<Hwnd> {
+        match self {
+            Self::Front(place) => eyes.aim(request, place, point),
+            Self::Over(over) => eyes.over(request, over, point),
+        }
+    }
+}
+
 impl Click {
     pub(super) fn begin(cx: &Context, eyes: &Eyes, parameters: &Map<String, Value>, request: &Request) -> Result<Self> {
-        exactly(parameters, &["button", "count", "windowPoint"])?;
+        let whole = parameters.contains_key("screenPoint");
+        exactly(
+            parameters,
+            &["button", "count", if whole { "screenPoint" } else { "windowPoint" }],
+        )?;
         let right = match text(parameters, "button")? {
             "left" => false,
             "right" => true,
             _ => return Err(Failure::invalid("the button must be left or right")),
         };
         let count = integer(parameters, "count", 1, if right { 1 } else { 2 })?;
+        if whole {
+            let (over, point) = Self::on_screen(cx, &parameters["screenPoint"])?;
+            return Self {
+                to: Goal::Over(over),
+                point,
+                right,
+                count,
+            }
+            .ready(cx, eyes, request);
+        }
         let picked = fields(&parameters["windowPoint"], &["target", "point"], &[])?;
         let pixel = fields(&picked["point"], &["x", "y"], &[])?;
         let edge = u64::from(u32::MAX);
@@ -155,23 +194,46 @@ impl Click {
             .geometry
             .point(pixel)
             .ok_or(Failure::invalid("the point is outside the picture"))?;
-        let click = Self {
-            place: Place {
-                front: Front::new(window, image.window),
-                layout: image.layout.clone(),
-            },
+        let place = Place {
+            front: Front::new(window, image.window),
+            layout: image.layout.clone(),
+        };
+        Self {
+            to: Goal::Front(place),
             point,
             right,
             count,
-        };
-        apart(cx, eyes, &mut click.next(eyes, request)?, request)?;
-        Ok(click)
+        }
+        .ready(cx, eyes, request)
+    }
+
+    fn ready(self, cx: &Context, eyes: &Eyes, request: &Request) -> Result<Self> {
+        apart(cx, eyes, &mut self.next(eyes, request)?, request)?;
+        Ok(self)
+    }
+
+    /// The point is a pixel of the desktop inside a picture of one display.
+    /// The window is the one the person was told about, by its number and the
+    /// number of its process.
+    fn on_screen(cx: &Context, value: &Value) -> Result<(Over, Point)> {
+        let map = fields(value, &["capture", "x", "y", "window", "process"], &[])?;
+        let point = [coordinate(map, "x")?, coordinate(map, "y")?];
+        let layout = cx.screens.layout_at(text(map, "capture")?, point)?;
+        // Window numbers have 32 bits. Windows keeps their sign.
+        let window = integer(map, "window", 1, u64::from(u32::MAX))? as u32;
+        let window = Hwnd(window.cast_signed() as isize);
+        let process = integer(map, "process", 1, u64::from(u32::MAX))? as u32;
+        let window = cx.windows.whole(cx.windows.identify(window)?)?;
+        if window.window().pid() != process {
+            return Err(Failure::stale("the window now belongs to another program"));
+        }
+        Ok((Over { window, layout }, point))
     }
 
     /// The press that would happen now, after every check.
     fn next(&self, eyes: &Eyes, request: &Request) -> Result<Press> {
         Ok(Press {
-            window: eyes.aim(request, &self.place, self.point)?,
+            window: self.to.aim(eyes, request, self.point)?,
             at: self.point,
             right: self.right,
             when: request.now(),
@@ -202,7 +264,7 @@ impl Act for Click {
             }
             let right = physical(eyes, self.right);
             let events = [
-                Event::to(self.place.layout.canvas, self.point)?,
+                Event::to(self.to.canvas(), self.point)?,
                 Event::Button { right, down: true },
                 Event::Button { right, down: false },
             ];

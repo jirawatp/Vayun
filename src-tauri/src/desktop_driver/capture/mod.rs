@@ -10,6 +10,7 @@
 //! right now gets a reply without pixels, which the client refuses while the
 //! session stays usable. Everything that casts doubt on the window itself, a
 //! stop and a graphics driver that hangs are errors, which end the session.
+pub(super) mod display;
 mod image;
 #[cfg(all(test, windows, feature = "native-runtime"))]
 mod painted;
@@ -31,7 +32,7 @@ use super::{
 use registry::Geometry;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use worker::{Job, Worker};
+use worker::{Job, Subject, Worker};
 
 /// Names the client looks for in `hello`.
 pub(super) const CAPABILITIES: &[&str] = &["nativeCapture", "nativeCaptureKinds"];
@@ -129,7 +130,14 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     let physical = physical.ok_or(Failure::stale("the window has no rectangle"))?;
     let dpi = surface.dpi(hwnd);
 
-    let taken = eyes.worker.take(Job { window, settle, max }, request)?;
+    let taken = eyes.worker.take(
+        Job {
+            of: Subject::Window(window),
+            settle,
+            max,
+        },
+        request,
+    )?;
 
     // The picture counts only if everything it depends on is still the same.
     let same = cx.windows.resolve(binding)?.hwnd() == hwnd;

@@ -31,6 +31,8 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) numbered: bool,
     /// Whose window the last picture was.
     pub(in crate::native_agent) pictured: String,
+    /// Whose window is under each point of the whole screen that is asked about.
+    pub(in crate::native_agent) under: std::collections::VecDeque<Result<&'static str>>,
 }
 
 #[cfg(test)]
@@ -71,6 +73,22 @@ impl Script {
         let rows = self.next(action)?;
         self.listed = rows;
         Ok(super::WindowList::fixture(action["app"].as_str().unwrap(), rows))
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn screen(&mut self) -> Result<String> {
+        self.calls.push("screen".into());
+        Ok("the whole main screen (1920 x 1080 pixels), where msedge is in front".into())
+    }
+
+    /// The picture is half as wide and high as the screen.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn under(&mut self, action: &serde_json::Value) -> Result<(String, Option<[i32; 2]>)> {
+        self.calls.push("under".into());
+        let name = self.under.pop_front().expect("an unexpected point")?.to_owned();
+        let scale = if action["app"] == super::WHOLE { 2 } else { 1 };
+        let side = |key: &str| Some(i32::try_from(action[key].as_i64()?).ok()? * scale);
+        Ok((name, side("x").zip(side("y")).map(|(x, y)| [x, y])))
     }
 
     pub(super) fn beside(&self) -> Option<super::WindowList> {

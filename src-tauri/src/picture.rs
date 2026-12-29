@@ -34,6 +34,24 @@ pub(crate) enum Refused {
     Codec,
 }
 
+/// Whether two pictures of one size show the same up to `reach` pixels around this point.
+pub(crate) fn same_around(first: &[u8], second: &[u8], [x, y]: [u32; 2], reach: u32) -> bool {
+    let read = |file| pixels::read(Source::Png(file), Alpha::Ignore).ok();
+    let (Some(first), Some(second)) = (read(first), read(second)) else {
+        return false;
+    };
+    let [width, height] = first.size.map(|side| side as usize);
+    let (x, y, reach) = (x as usize, y as usize, reach as usize);
+    if first.size != second.size || x >= width || y >= height {
+        return false;
+    }
+    let (left, right) = (x.saturating_sub(reach), (x + reach + 1).min(width));
+    (y.saturating_sub(reach)..(y + reach + 1).min(height)).all(|row| {
+        let line = (row * width + left) * 3..(row * width + right) * 3;
+        first.data[line.clone()] == second.data[line]
+    })
+}
+
 /// Which byte of a pixel is which. The fourth one is alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Order {

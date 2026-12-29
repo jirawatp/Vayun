@@ -254,7 +254,8 @@ names the provider and model, how the request travels, and what may be sent:
 | Guide | Up to three requests with the task, one short app caption and one picture of the window you approved with its controls, or its text. | One read, with its own approval. No input. |
 | Dry run | One request with the text of the task. | Nothing is read and nothing is sent. |
 
-No mode sends the whole screen. The instructions and the chosen reply
+No mode sends the whole screen by itself. In Act the build without Python can
+ask for [one whole screen](#one-whole-screen-on-windows). The instructions and the chosen reply
 language go with each request. `VAYUN_MAX_TOKENS` limits a reply, and on
 OpenRouter `VAYUN_REASONING` and `VAYUN_HOSTS` are sent as the effort and the
 hosts to try first. Vayun drops the model's thinking without showing or
@@ -342,6 +343,27 @@ local model that accepts images, and every hosted one. Both belong to one read, 
 
 `VAYUN_WINDOW_CONTROLS=0` in the shell that starts Vayun turns this off too. This adds no destination, permission,
 key or file.
+
+#### One whole screen on Windows
+
+In the Windows build without Python, a step that names no app can read one whole screen, as the Python worker could.
+The agent of an MCP client can ask for it, and a task model that sees pictures in Act.
+
+- **What goes.** One picture of one screen, at most 1280 pixels a side: every window there, the taskbar with
+  its icons and clock, the desktop and any message that appears at that moment, also private ones. The size of the
+  screen and the name of the program in front go with it. No controls and no text are read for it.
+- **What does not.** Other screens. Vayun's own windows, and what a program keeps out of captures: Windows leaves both
+  out of the picture.
+- **Where it goes.** To the MCP client that asked, or with the next request to the task model that the question names.
+  A voice conversation that may see the task never gets it. It goes into no file, log, event or history.
+- **What you are asked.** Each such read has its own question. It says that everything visible on that screen is
+  shared, and with whom. No other approval covers it, and the look at the result of a click asks again.
+- **What a click asks.** The question names the program whose window is at that point. Windows says which one it is.
+  If another window is there, or the picture around the point changed, there is no click.
+- **When it is refused.** In Private mode, for a task that is bound to one app, in Background mode, in Guide and Dry run
+  of the task model, and with a task policy.
+
+This adds no destination, permission, key or file.
 
 #### Reads under a task policy
 

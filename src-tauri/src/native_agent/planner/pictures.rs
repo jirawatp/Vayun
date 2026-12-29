@@ -3,9 +3,9 @@
 //! newest one along and drops it, and the history never gets it. A model that
 //! takes none goes on with short captions. The session asks before all of it.
 use super::{
-    batch, failure::TOO_LARGE, guide, instructions, interrupted, numbered, parse_json, proposal_with, restart, visual,
-    AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, WindowList, INVALID, LOCAL, READ_FIRST,
-    STOPPED,
+    batch, failure::TOO_LARGE, guide, instructions, interrupted, numbered, parse_json, proposal_with, restart, screen,
+    visual, AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, WindowList, INVALID, LOCAL,
+    READ_FIRST, STOPPED,
 };
 use crate::native_agent::hosted;
 use crate::picture::{encode, Fit, Map, Recipe, Refused, Source};
@@ -538,7 +538,7 @@ impl Planner {
             (Some(app), Some(image)) => {
                 let png = image.into_png(app)?;
                 let mut frame = visual::Frame::from_png(app, &png)?;
-                if guided.is_none() && !self.background {
+                if guided.is_none() && !self.background && !screen::alone(app) {
                     // Zero in Private mode.
                     frame.capacity = self.batch_capacity(remaining);
                     frame.tools = self.tools;
@@ -558,6 +558,8 @@ impl Planner {
         };
         if c.private_app.is_some() {
             rules.push_str(super::PRIVATE);
+        } else if guided.is_none() && !self.background {
+            rules.push_str(&screen::rule());
         }
         let (mut points, mut fit) = (Points::Pixels, Fit::Same);
         if let Some((_, frame)) = &shown {

@@ -32,6 +32,8 @@ mod private_plain_tests;
 mod reach;
 mod recall;
 mod review;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod screen;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod scrubbed;
 mod steering;
@@ -114,6 +116,7 @@ const SCRIPT: [&str; 4] = [
 // Leave one frame for that turn. Only the fixed, input-free UI demo uses it.
 const UI_DEMO_HOLD: Duration = Duration::from_millis(984);
 const READ: &str = "read";
+const WHOLE: &str = "Whole screen · ";
 const LIST: &str = "list_apps";
 const LIMIT: usize = 4096;
 const FRESH: Duration = Duration::from_secs(15);
@@ -1024,7 +1027,12 @@ impl<F: Fn(String)> Engine<F> {
         {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
-        } else if self.background_read || self.visual() || matches!(kind, Approval::Walk) || question.contains(CAUTION)
+        } else if self.background_read
+            || self.visual()
+            || matches!(kind, Approval::Walk)
+            || question.contains(CAUTION)
+            // More than one app is shared or can be hit, so it is read in full.
+            || matches!(&kind, Approval::Operation(op) if op.title.starts_with(WHOLE))
         {
             // For local approval, read the full action below the warning
             // before a shortcut or the panel can grant permission.
@@ -1779,7 +1787,11 @@ impl<F: Fn(String)> Engine<F> {
             let next = planner.dry_fixture(fixture, cancelled);
             return self.planned(task, next, cancelled);
         }
-        if let Some(image) = image.as_ref().filter(|_| self.controls.wants_shot()) {
+        // A conversation shares the window of a task, never a whole screen.
+        if let Some(image) = image
+            .as_ref()
+            .filter(|image| self.controls.wants_shot() && !image.whole())
+        {
             self.controls.show(image.for_voice());
         }
         #[cfg(all(test, windows, feature = "native-runtime"))]
@@ -2238,8 +2250,17 @@ impl<F: Fn(String)> Engine<F> {
             };
             return self.execute(task, op, cancelled);
         }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let screen = match self.screen_question(task, step, &data) {
+            Some(Err(reason)) => return self.not_sent(task, id.as_deref(), reason, cancelled),
+            question => question.and_then(Result::ok),
+        };
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let screen: Option<String> = None;
         let title = if self.background_read || self.background_planner() {
             format!("Background window · {kind}")
+        } else if screen.is_some() && (read || kind.ends_with("click")) {
+            format!("{WHOLE}{kind}")
         } else {
             format!("Foreground window · {kind}")
         };
@@ -2263,7 +2284,9 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, id.as_deref(), INTERRUPTED);
         }
         let edits = directed && !read && (Desktop::supports_editor(&data) || Desktop::supports_field(&data));
-        let question = if task.checking_plan() {
+        let question = if let Some(prompt) = screen {
+            prompt
+        } else if task.checking_plan() {
             if !self.bar_plans(task) || id.is_some() || stream.is_some() {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
             }

@@ -2,9 +2,14 @@
 //! owns capture, pointer gestures and foreground keyboard input. The
 //! opt-in background editor never activates a window or sends global keys.
 mod background;
+#[cfg(feature = "native-runtime")]
+mod screen;
 #[cfg(test)]
 pub(super) use background::press_for_test;
 pub(super) use background::{BackgroundWindow, Editor, Live, Press, Receiver, Windows};
+
+#[cfg(feature = "native-runtime")]
+pub(super) use screen::{front, Over, OverGuard};
 
 use super::{
     check_cancel,
@@ -447,6 +452,22 @@ pub(super) fn input_tick() -> Result<u32> {
     Ok(input.dwTime)
 }
 
+/// Waits until nobody has touched the mouse or keyboard for a moment. `tick`
+/// is the last input known.
+fn quiet(tick: u32, cancel: &AtomicBool) -> Result<()> {
+    let start = Instant::now();
+    // SAFETY: GetTickCount is a value-only query. LASTINPUTINFO uses
+    // the same wrapping counter; never assume a future sample is idle.
+    while unsafe { GetTickCount() }.wrapping_sub(tick) < 400 {
+        check_cancel(cancel)?;
+        if start.elapsed() > Duration::from_millis(600) || input_tick()? != tick {
+            return Err(BUSY);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    Ok(())
+}
+
 // OCR provides a position, not a keyboard recipient. Only a distinct native
 // child control already holding focus can establish that correspondence.
 fn supported_control(class: &str, style: i32, typing: bool) -> bool {
@@ -716,16 +737,7 @@ impl Guard {
         if let Some(app) = window.content {
             check_integrity(app.pid)?;
         }
-        let start = Instant::now();
-        // SAFETY: GetTickCount is a value-only query. LASTINPUTINFO uses
-        // the same wrapping counter; never assume a future sample is idle.
-        while unsafe { GetTickCount() }.wrapping_sub(tick) < 400 {
-            check_cancel(cancel)?;
-            if start.elapsed() > Duration::from_millis(600) || input_tick()? != tick {
-                return Err(BUSY);
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        quiet(tick, cancel)?;
         let guard = Self {
             window,
             captured,

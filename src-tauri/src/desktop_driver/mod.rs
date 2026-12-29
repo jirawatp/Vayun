@@ -63,6 +63,17 @@ pub(crate) use process::tests::TestWindow;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) use process::DRIVER;
 
+/// Every display by the name Windows gives it, with its left, top, right and
+/// bottom on the desktop. Empty if they could not all be read.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn displays() -> Vec<(String, [i32; 4])> {
+    use screen::Desktop as _;
+    let layout = screen::win32::Live::new(Default::default()).layout();
+    let displays = layout.map(|layout| layout.displays).unwrap_or_default();
+    let sides = |area: screen::Rect| [area.left, area.top, area.right, area.bottom];
+    displays.into_iter().map(|(name, area)| (name, sides(area))).collect()
+}
+
 /// The reply for a window point, for the tests of the client that checks it.
 #[cfg(test)]
 pub(crate) fn input_context_for_test(target: &serde_json::Value, primitive: &str, click: bool) -> serde_json::Value {

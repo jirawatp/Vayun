@@ -26,6 +26,7 @@ mod lists;
 mod numbers;
 mod policy;
 mod scoped;
+mod screen;
 mod tools;
 
 struct Case {
@@ -106,6 +107,15 @@ impl Case {
     fn start(&mut self, mode: &str) -> (Value, String) {
         let start = json!({"type":"start","text":"Save the note","mode":mode,"ui":["confirm_picture"]});
         asked(&self.send(start))
+    }
+
+    /// The first question, whatever its worker.
+    fn start_any(&mut self) -> (Value, String) {
+        let events = self.send(json!({"type":"start","text":"Open the menu","mode":"act","ui":["confirm_picture"]}));
+        let ask = events.last().unwrap().clone();
+        assert_eq!(ask["type"], "confirm", "{events:?}");
+        let question = ask["question"].as_str().unwrap().to_owned();
+        (ask, question)
     }
 
     /// A conversation that may see the task, as with "Show the task's window".

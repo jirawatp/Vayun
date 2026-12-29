@@ -32,6 +32,7 @@ use windows_sys::Win32::{
 
 mod controls;
 mod lists;
+mod screen;
 
 const LONG: Duration = Duration::from_secs(30);
 const PROFILE: DirectedProfile = DirectedProfile::Mcp;
@@ -159,9 +160,16 @@ impl Scene {
             None => json!({"version": 1, "kind": "read"}),
         };
         self.again(|scene| {
+            // The questions before a step without a name look at the screen.
+            if read.get("app").is_none() {
+                scene.desktop.ask_screen()?;
+            }
             let shown = scene.perform(&read)?;
             assert_eq!(shown[1]["type"], "image");
             scene.settled();
+            if read.get("app").is_none() {
+                scene.desktop.under(action)?;
+            }
             scene.perform(action)?;
             Ok(scene.settled())
         })
@@ -324,7 +332,7 @@ fn the_window_in_front_gets_every_kind_of_approved_input() {
     ];
     assert_eq!(scene.send(&chord), keys);
 
-    // Without a name the same window is asked for in pixels of the screen.
+    // Without a name the whole screen is shown, and points are its pixels.
     let bare = json!({"version": 1, "kind": "click", "x": AT[0] + 50, "y": AT[1] + 60});
     assert_eq!(scene.send(&bare), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"]);
     let point = json!({"version": 1, "kind": "point", "x": AT[0] + 33, "y": AT[1] + 44});

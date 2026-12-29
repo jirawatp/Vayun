@@ -132,6 +132,9 @@ The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_c
 or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without
 `app`, they are desktop coordinates.
 
+In the Windows build without Python, a `read` or `observe` without `app` is
+[one whole screen](#the-whole-screen-on-windows).
+
 On Windows `type` accepts up to 2000 UTF-16 units and `\n` for a line break. Vayun types longer
 text in parts of up to 200 units. A part also ends after each of the first 20 line breaks, because
 Return can move on to another field. Before each part Vayun checks the window, the field and that you
@@ -153,6 +156,23 @@ passing an operation to the desktop app. Aliases, computed arguments, imports, l
 multiple statements are rejected. For several steps, use `run_plan` or call `act` separately
 and check each result. The usual permissions and [retry rules](#moving-clicking-and-typing-with-drive)
 apply to both formats.
+
+### The whole screen on Windows
+
+This holds for the Windows build without Python. Use it for what belongs to no app window, such as the taskbar, its
+icons or the desktop. For everything else name the app: less is shared, and you get its controls.
+
+- A `read` without `app` asks with a question of its own. It says which screen that is, its size and the program in
+  front, and that everything visible there is shared. With several screens it is the one with the window in front.
+- The answer has the picture, the place of that screen on the desktop and how its pixels become desktop coordinates.
+  It has no text and no controls.
+- `click`, `double_click` and `right_click` without `app` go to whatever window is at that point, also the
+  taskbar or a window that is not in front. The question names its program. Right before the click the
+  same window must still be there and the picture around the point must be the same. Nothing is brought forward first.
+- `type_text`, `press_key`, `scroll` and `drag` without `app` go to the window in front, as before. The question
+  names it.
+- One read covers one input. Read again after it.
+- It is refused in Private mode and with Background input.
 
 ### Getting to an app on Windows
 

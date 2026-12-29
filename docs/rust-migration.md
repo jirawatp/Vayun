@@ -1410,6 +1410,16 @@ uses new text or a changed image digest. The short verification budget
 excludes time spent awaiting explicit read consent. Plan, provider and
 observation deadlines still apply. See [usage and limits](mcp.md#sending-several-checked-steps-with-run_plan).
 
+A step without an app reads one whole display and can click what is at a
+point of it ([`desktop/screen.rs`](../src-tauri/src/native_agent/desktop/screen.rs),
+[`session/screen.rs`](../src-tauri/src/native_agent/session/screen.rs)). The
+question chooses the display and says that everything visible there is shared.
+The question of a click names the program of the window under the point. The app
+and the driver prove that window again before the click. A planner with
+pictures names it `*whole screen*`, which no app can be called. Text, keys,
+scrolls and drags without an app still go to the window in front. The default
+Windows build still reads only the window in front.
+
 The earlier [foreground check](../qa/foreground/README.md) exercised real
 input on an earlier build. These new measurements use synthetic observations.
 

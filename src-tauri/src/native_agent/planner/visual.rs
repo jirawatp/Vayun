@@ -205,7 +205,16 @@ pub(super) fn prepare(
     reply: Option<&'static str>,
     extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
-    body["messages"][0]["content"] = super::instructions(RULES, recap, notes, reply);
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let rules = format!("{RULES}{}", super::screen::rule());
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let rules = RULES;
+    body["messages"][0]["content"] = super::instructions(&rules, recap, notes, reply);
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let extra = match previous.and_then(|step| step["app"].as_str()) {
+        Some(app) if super::screen::alone(app) => Extra::default(),
+        _ => extra,
+    };
     prepare_image(body, previous, image, extra)
 }
 

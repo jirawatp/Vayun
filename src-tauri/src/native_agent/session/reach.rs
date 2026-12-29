@@ -145,7 +145,7 @@ impl<F: Fn(String)> Engine<F> {
             && data["kind"] == READ
             && data["app"]
                 .as_str()
-                .is_some_and(|app| private_drive::valid_name(app) && !app.contains(['/', '\\', ':']))
+                .is_some_and(|app| private_drive::valid_name(app) && !app.contains(['/', '\\', ':', '*']))
             && self.within_scope(data)
     }
 

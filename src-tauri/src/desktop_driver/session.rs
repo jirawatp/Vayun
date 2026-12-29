@@ -6,7 +6,7 @@
 //! approved input. What a request may do is decided here. The areas below do
 //! the work and check the window, the point and the desktop themselves.
 use super::{
-    capture::{self, registry::Captures},
+    capture::{self, display::Screens, registry::Captures},
     directed,
     directory::{
         self,
@@ -29,6 +29,8 @@ pub(crate) struct Context {
     pub(crate) windows: directory::Windows,
     /// The pictures a click may refer to.
     pub(crate) captures: Captures,
+    /// The same for pictures of a whole display.
+    pub(crate) screens: Screens,
     /// Every accepted input is noted here, whatever its route.
     pub(crate) last_input: LastInput,
     pub(crate) desktop: Rc<dyn Desktop>,
@@ -48,6 +50,7 @@ impl Context {
         Self {
             windows,
             captures: Captures::default(),
+            screens: Screens::default(),
             last_input: LastInput::default(),
             desktop,
             capture: capture::State::default(),
@@ -338,22 +341,40 @@ impl Session {
     }
 
     fn capture(&mut self, params: &Value, request: &Request) -> Result<Value> {
-        let map = fields(params, &["operation", "target", "kind", "maxDimension"], &[])?;
+        let map = fields(params, &["operation", "target", "kind", "maxDimension"], &["display"])?;
         let max = integer(map, "maxDimension", 1, 4096)?;
         let request = self.enter(map, &map["target"], request)?;
         let Self { open, cx, .. } = self;
-        let Some(Operation {
-            target: Target::Window(binding),
-            write: None,
-            ..
-        }) = open
-        else {
-            return Err(Failure::invalid("a capture needs a read of one window"));
-        };
-        if text(map, "kind")? != "window" {
-            return Err(Failure::unsupported("only one window can be captured"));
+        let named = map.get("display").and_then(Value::as_str);
+        let kind = text(map, "kind")?;
+        if !matches!(kind, "window" | "display") {
+            return Err(Failure::unsupported("only one window or one display can be captured"));
         }
-        let reply = capture::window(cx, binding, max as u32, &request)?;
+        let reply = match (open, kind, named) {
+            (
+                Some(Operation {
+                    target: Target::Window(binding),
+                    write: None,
+                    ..
+                }),
+                "window",
+                None,
+            ) if !map.contains_key("display") => capture::window(cx, binding, max as u32, &request)?,
+            (
+                Some(Operation {
+                    target: Target::Directory,
+                    write: None,
+                    ..
+                }),
+                "display",
+                Some(name),
+            ) => capture::display::whole(cx, name, max as u32, &request)?,
+            _ => {
+                return Err(Failure::invalid(
+                    "a capture needs a read of one window, or of one display by its name",
+                ))
+            }
+        };
         request.check()?;
         Ok(reply)
     }

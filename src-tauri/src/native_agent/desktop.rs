@@ -1,6 +1,7 @@
-//! Approved, one-shot actions against an observed foreground window. No
-//! whole-desktop capture. Opening an app, bringing a window forward and
-//! waiting are separate steps in reach.rs and send no input.
+//! Approved, one-shot actions against an observed foreground window. A picture
+//! of a whole display is a kind of its own, in screen.rs. Opening an app,
+//! bringing a window forward and waiting are separate steps in reach.rs and
+//! send no input.
 use crate::accessibility::Door;
 use serde_json::Value;
 use std::path::Path;
@@ -29,6 +30,8 @@ pub(super) mod keys;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
 mod reach;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod screen;
 mod spot;
 #[cfg(any(windows, test))]
 mod text;
@@ -39,6 +42,8 @@ pub(super) use brief::{WindowList, UNREADABLE};
 pub(super) use reach::Reach;
 #[cfg(test)]
 pub(super) use reach::Script;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) use screen::{whole, WHOLE};
 
 #[cfg(windows)]
 use crate::accessibility::Call;
@@ -152,6 +157,14 @@ impl WindowImage {
         Ok(self.png)
     }
 
+    /// It shows a whole screen and not one window.
+    pub(super) fn whole(&self) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        return self.app == WHOLE;
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        false
+    }
+
     /// A copy for a conversation the person shares this window with.
     pub(super) fn for_voice(&self) -> super::holds::Shot {
         super::holds::Shot::new(self.app.clone(), self.png.clone())
@@ -214,6 +227,8 @@ pub(super) struct Desktop {
     last_start: Option<Instant>,
     #[cfg(windows)]
     seen: Option<Observation>,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    screen: screen::Screen,
     #[cfg(windows)]
     directed: Option<Box<background::Observed>>,
     #[cfg(windows)]
@@ -318,6 +333,8 @@ impl Desktop {
             last_start: None,
             #[cfg(windows)]
             seen: None,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            screen: Default::default(),
             #[cfg(windows)]
             directed: None,
             #[cfg(windows)]
@@ -492,6 +509,8 @@ impl Desktop {
         #[cfg(windows)]
         {
             self.seen = None;
+            #[cfg(feature = "native-runtime")]
+            self.screen.forget();
             self.directed = None;
             self.document = None;
         }
@@ -871,7 +890,21 @@ impl Desktop {
         // No retry on partial/unknown dispatch. Each input consumes a read,
         // even on validation failure or cancellation.
         let seen = self.seen.take();
+        #[cfg(feature = "native-runtime")]
+        let screen = std::mem::take(&mut self.screen);
         check_cancel(cancelled)?;
+        #[cfg(feature = "native-runtime")]
+        if whole(action) && self.shared.is_none() {
+            let result = match Action::parse(action)? {
+                _ if stream.is_some() => return Err(STALE),
+                Action::Read(_) => self
+                    .read_screen(screen, action, cancelled)
+                    .map(|read| read.blocks(false)),
+                Action::Write(_, input) => self.click_screen(screen, action, &input, cancelled),
+                _ => return Err(STALE),
+            };
+            return self.finish_request(result, cancelled);
+        }
         let resolved;
         let mut place = Place::Free;
         let action = if action.get("element").is_some() {
@@ -938,6 +971,8 @@ impl Desktop {
 
     fn capture_image(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
         self.seen = None;
+        #[cfg(feature = "native-runtime")]
+        let screen = std::mem::take(&mut self.screen);
         check_cancel(cancelled)?;
         let Action::Read(Some(app)) = Action::parse(action)? else {
             return Err(STALE);
@@ -946,6 +981,17 @@ impl Desktop {
             return Err(STALE);
         }
         super::input_monitor::before_dispatch()?;
+        #[cfg(feature = "native-runtime")]
+        if whole(action) {
+            let result = self.read_screen(screen, action, cancelled).and_then(|read| {
+                super::input_monitor::before_dispatch()?;
+                Ok((read.label, WindowImage::checked(app, read.png, &read.bytes)?))
+            });
+            if result.is_err() {
+                self.invalidate();
+            }
+            return self.finish_request(result, cancelled);
+        }
         let result = self
             .read(Foreground::get()?, Some(app), action, None, None, cancelled)
             .and_then(|Readout { label, png, bytes }| {

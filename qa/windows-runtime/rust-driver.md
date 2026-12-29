@@ -47,15 +47,16 @@ The build without `native-runtime` still uses the C# driver.
 |---|---|
 | `hello`, `begin`, `finish`, cancel | As in C# |
 | `inspect` | Running apps, windows with one exact title, the windows of one app, a point in a covered window |
-| `capture` | One window, as a PNG |
+| `capture` | One window, or one [whole display](#one-whole-display), as a PNG |
 | `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
+| `execute`, a point of a display | Click, double click and right click on the one window that the app names |
 | `execute`, covered window | Click, double click, right click, scroll and drag, by messages to that window only |
 | `elements` | The controls of a window, the proof that one of them is still the same, and actions on it. The app presses, switches, selects, opens and focuses. It never sets a value or scrolls this way |
 
 The app never sent the rest, so it is not ported: starting programs,
-bringing windows to the front, menus, WPF targets, captures of the whole
-screen, the drawn agent pointer, and the helper processes that watch and
-restart each other.
+bringing windows to the front, menus, WPF targets, one capture of all
+displays together, the drawn agent pointer, and the helper processes that
+watch and restart each other.
 
 ## Differences from the C# driver
 
@@ -229,6 +230,22 @@ themselves ([`store_app.rs`](../../src-tauri/src/store_app.rs),
 One case stays refused that C# allowed: a gesture in a covered store app while
 another store app is in front, because one process owns both frames.
 
+## One whole display
+
+For a read without an app the driver takes one display, by the name Windows
+has for it. C# took all displays as one picture. The reply names a display and
+no window, so it never counts as the picture of an app.
+
+A click from such a picture names the window and the process that the app
+found at the point and showed in its question. The driver sends it only if all
+of this is still true: the displays are as they were in the picture, the window
+at that point is that one, both it and the program in front may get input from
+the app, it does not hide itself from captures, and no other program holds the
+mouse. The window need not be in front and is not brought there. Before that
+the app compares the pixels around the point with those of a new picture. See
+[`capture/display.rs`](../../src-tauri/src/desktop_driver/capture/display.rs) and
+[`input/pointer.rs`](../../src-tauri/src/desktop_driver/input/pointer.rs).
+
 ## What needs real Windows
 
 No speed, memory or size was measured on Windows, and nothing was compared
@@ -258,7 +275,12 @@ with the C# driver side by side. The Phase 2 gate stays open.
    security software objects to one unsigned program that captures and clicks.
 7. **The capture border.** Shown for a moment, never in the picture, gone
    after a stop.
-8. **The area mode.** The [click benchmark](../live/click_bench/README.md#in-the-windows-app)
+8. **A whole display.** Read it without an app, with one and with two displays
+   and different scaling. Click Start, an icon near the clock, the hidden
+   icons and an icon on the desktop. The question must name `explorer` and the
+   part of Windows. Open a menu or let a message appear over the point before
+   the yes: no click. Vayun's own windows must be missing in the picture.
+9. **The area mode.** The [click benchmark](../live/click_bench/README.md#in-the-windows-app)
    from the bar: clicks a minute, the age of the pictures, the border of the
    stream around the display, and one end each by mouse, key, Esc and another
    app in front.

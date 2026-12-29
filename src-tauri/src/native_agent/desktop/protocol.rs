@@ -17,6 +17,10 @@ const COORDINATES: &str = "The window image has an invalid physical coordinate m
 const PNG: &str = "The window capture did not return a valid, bounded PNG.";
 pub(super) const UNSUPPORTED: &str =
     "Unsupported native action. Use a window image, a pointer move, a click, scroll, drag, a key or text.";
+#[cfg(all(windows, feature = "native-runtime"))]
+const WHOLE_DESKTOP: &str =
+    "Name an app to read its text. A read without an app returns only a picture of the whole screen.";
+#[cfg(not(all(windows, feature = "native-runtime")))]
 const WHOLE_DESKTOP: &str =
     "Name an app to read its text. A read without an app returns only the image of the window in front.";
 const NO_CONTROLS: &str = "Read the whole app window. One control cannot be read alone.";
@@ -501,9 +505,8 @@ impl Image {
             && self.rect == previous.rect
     }
 
-    pub(super) fn unpack(mut response: Value, target: &Value) -> Result<Frame> {
+    pub(super) fn unpack(response: Value, target: &Value) -> Result<Frame> {
         let image = &response["image"];
-        let coords = &response["coordinates"];
         if response["kind"] != "capture"
             || response["binding"] != *target
             || image["kind"] != "window"
@@ -514,6 +517,25 @@ impl Image {
         if image.get("stopReasons").is_some() {
             return Err("The driver could not confirm a complete compositor window capture.");
         }
+        Self::parts(response)
+    }
+
+    /// The same for a picture of the display with this name.
+    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    pub(super) fn unpack_display(response: Value, name: &str) -> Result<Frame> {
+        let image = &response["image"];
+        if response["kind"] != "displayCapture" || image["kind"] != "display" || image["scope"] != name {
+            return Err("The driver returned a picture of something else than the screen.");
+        }
+        if image.get("stopReasons").is_some() {
+            return Err("The screen could not be captured completely. Read it again.");
+        }
+        Self::parts(response)
+    }
+
+    fn parts(mut response: Value) -> Result<Frame> {
+        let image = &response["image"];
+        let coords = &response["coordinates"];
         if coords["space"] != "window-pixels"
             || coords["nativeSpace"] != "screen-pixels"
             || coords["origin"] != "top-left"
@@ -764,6 +786,35 @@ mod tests {
             "image":{"id":"image-1","kind":"window","scope":"s","width":4,"height":3,"png":png},
             "coordinates":{"space":"window-pixels","nativeSpace":"screen-pixels",
                 "origin":"top-left","toNative":[2,0,0,2,-8,20]}})
+    }
+
+    #[test]
+    fn a_picture_of_a_screen_is_only_that_of_the_one_asked_for() {
+        const NAME: &str = r"\\.\DISPLAY2";
+        let mut whole = captured();
+        whole["kind"] = json!("displayCapture");
+        whole.as_object_mut().unwrap().remove("binding");
+        whole["image"]["kind"] = json!("display");
+        whole["image"]["scope"] = json!(NAME);
+        let image = Image::unpack_display(whole.clone(), NAME).unwrap().image;
+        assert_eq!((image.rect, image.width, image.height), ([-8, 20, 8, 6], 4, 3));
+        let refused = |reply: &Value| Image::unpack_display(reply.clone(), NAME).err();
+        for (part, value) in [
+            ("/kind", json!("capture")),
+            ("/image/kind", json!("window")),
+            ("/image/scope", json!(r"\\.\DISPLAY1")),
+            ("/coordinates/nativeSpace", json!("window-pixels")),
+            ("/image/width", json!(5)),
+        ] {
+            let mut other = whole.clone();
+            *other.pointer_mut(part).unwrap() = value;
+            assert!(refused(&other).is_some(), "{part}");
+        }
+        // Neither can stand for the other.
+        assert!(Image::unpack(whole.clone(), &json!({"surface":NAME})).is_err());
+        assert!(refused(&captured()).is_some());
+        whole["image"] = json!({"kind":"display","scope":NAME,"stopReasons":["The picture did not come."]});
+        assert!(refused(&whole).unwrap().contains("Read it again."));
     }
 
     #[test]

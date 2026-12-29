@@ -52,6 +52,13 @@ pub(super) struct Place {
     pub(super) layout: Layout,
 }
 
+/// Where a click on a picture of the whole screen goes: the window that the
+/// person was told about, wherever it is in the order of windows.
+pub(super) struct Over {
+    pub(super) window: Whole,
+    pub(super) layout: Layout,
+}
+
 /// Where typed input goes.
 pub(super) struct Reader {
     front: Front,
@@ -142,6 +149,49 @@ impl Eyes {
             return Err(refuse("the cursor cannot move to the point"));
         }
         Ok(queue.capture.unwrap_or(hit))
+    }
+
+    /// Before a click on a picture of the whole screen. The window need not be
+    /// in front: the taskbar never is, and a click by hand brings others there.
+    /// Everything else is as strict as for the window in front.
+    pub(super) fn over(&self, request: &Request, to: &Over, point: Point) -> Result<Hwnd> {
+        require_awake(&*self.desktop)?;
+        self.free(BUTTONS.into_iter().chain(MODIFIERS))?;
+        require_interactive(&*self.desktop, request)?;
+        if self.desktop.layout()? != to.layout || !to.layout.shows(point) {
+            return Err(refuse("the displays changed"));
+        }
+        let hwnd = to.window.hwnd();
+        to.window.validate()?;
+        if !self.system.shown(hwnd) || !self.system.enabled(hwnd) {
+            return Err(refuse("the window is hidden, minimised or blocked by a dialog"));
+        }
+        let front = self.system.foreground().map(|front| self.system.pid(front));
+        if !to.window.programs().chain(front).all(|pid| self.system.drivable(pid)) {
+            return Err(refuse("the window belongs to a program with higher rights"));
+        }
+        // The picture did not show it, so nobody saw what would be clicked.
+        if self.system.protected(hwnd) {
+            return Err(refuse("the window does not allow pictures of its content"));
+        }
+        let queue = self.system.queue().ok_or(refuse("the input queue could not be read"))?;
+        // An open menu holds the mouse for the window it belongs to. A click
+        // elsewhere would go to that program instead of the one named.
+        let own = |window: Hwnd| to.window.programs().any(|pid| pid == self.system.pid(window));
+        if !queue.capture.is_none_or(own) {
+            return Err(refuse("another window has captured the mouse"));
+        }
+        let inside = |window: &Hwnd| {
+            self.system.root(*window) == Some(hwnd)
+                && to.window.owns(*window, self.system.pid(*window))
+                && self.system.enabled(*window)
+        };
+        let hit = self.system.hit(point).filter(inside);
+        let hit = hit.ok_or(refuse("the point is covered or blocked"))?;
+        if !self.system.clip().is_some_and(|area| area.contains(point)) {
+            return Err(refuse("the cursor cannot move to the point"));
+        }
+        Ok(hit)
     }
 
     pub(super) fn reader(&self, windows: &Windows) -> Result<Reader> {

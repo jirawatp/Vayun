@@ -29,6 +29,8 @@ pub(super) mod policy;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod realtime;
 mod restart;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod screen;
 #[cfg(all(test, windows, feature = "native-runtime"))]
 pub(super) mod scripted;
 #[cfg(all(windows, feature = "native-runtime"))]
