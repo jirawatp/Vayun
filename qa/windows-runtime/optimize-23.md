@@ -93,6 +93,7 @@ The same for both phases: voice ran in Rust in both. Real speech files, a releas
 | --- | --- | ---: | ---: | --- | --- |
 | Connections for two tasks of one conversation | 1, 2 | 2 | 1 | Server in a test, local and hosted | The same TCP port for a follow-up within 50 s |
 | Stop to "stopped" while a model thinks, ms | 1, 2 | 18.2 | 1.0 | Median of 31 stops under Wine, without and with the new signal | Stop on the bar |
+| Stop to the end of the wait for a realtime task model, ms | 1, 2 | 50.6 (Qwen), 43.2 (Gemini) | 0.1 | The same, with a made-up service that says nothing | Stop on the bar |
 | Looks at a waiting request in 4 s, where the hands pause nothing | 1, 2 | 192 | 32 | Counted by a test | None |
 | Buffers for the picture of a request | 1, 2 | 2, or 4 for "Read this window" | 1 | Counting allocator on Linux | Peak memory during a task with pictures |
 | Timers a second of the bar's page at rest | 1, 2 | 1.0 | 0 | Trace of headless Chromium | CPU of WebView2 at rest |
@@ -107,6 +108,8 @@ The same for both phases: voice ran in Rust in both. Real speech files, a releas
   ([table](../../docs/performance.md#size-of-the-windows-programs)).
 - **A kept connection and the reader of text.** The reader was let go only in a wait without an end. A connection that waits
   for a follow-up made that wait 55 s long. The reader now goes as soon as nothing runs.
+- **A kept connection and a server that hangs up first.** Some model servers close a quiet connection after 5 s. Nothing here
+  read that before the follow-up went out, so that request was lost and failed. The connection is now looked at first.
 - **A stop while text is read.** The reader can end its wait of up to two seconds early, but only the local search told it
   of a stop. A read in front and in the background, the search under a click, the marks of Guide and the clicking area do
   too now.

@@ -392,7 +392,7 @@ fn answer_from_image(
     ]});
     let wire = pictures::with_png(&body, &png).ok_or(INVALID)?;
     drop(png);
-    let turn = link.runtime()?.block_on(async {
+    let turn = link.run(async {
         let send = ask(
             &link,
             &destination,
@@ -402,7 +402,7 @@ fn answer_from_image(
         timeout(TURN_TIME, interruptible(cancelled, send))
             .await
             .map_err(|_| failure::TIMED_OUT)?
-    })?;
+    })??;
     match turn {
         Turn::Done(answer) if !interrupted(cancelled) => Ok(answer),
         _ => Err(INVALID),
@@ -980,19 +980,17 @@ impl Planner {
         let turn = match &self.destination {
             #[cfg(all(test, windows))]
             to @ Destination::Realtime(_) if self.scripted => {
-                self.link
-                    .runtime()?
-                    .block_on(send(&self.link.client()?, to, body, cancelled))
+                self.link.run(send(&self.link.client()?, to, body, cancelled))?
             }
             #[cfg(windows)]
             Destination::Realtime(brain) => realtime::ask(*brain, body, cancelled, budget, late),
-            _ => self.link.runtime()?.block_on(async {
+            _ => self.link.run(async {
                 let client = self.link.client()?;
                 let request = send(&client, &self.destination, body, cancelled);
                 timeout(budget, interruptible(cancelled, request))
                     .await
                     .map_err(|_| late)?
-            }),
+            })?,
         };
         self.held.call = Some((sent, sent.elapsed()));
         // A second request for the same turn counts too, whatever came of it.

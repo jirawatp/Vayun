@@ -12,7 +12,7 @@ fn soon() -> Instant {
 
 fn open(endpoint: &Endpoint) -> Option<TransportFault> {
     let key = Credential::new(SECRET.into()).unwrap();
-    connect(endpoint, &key, soon(), &|| false).err()
+    connect(endpoint, &key, soon(), &|| false, &Bell::default()).err()
 }
 
 fn through(address: &str) -> Pretend {

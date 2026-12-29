@@ -336,21 +336,12 @@ fn connect_voice(
     options: &Options,
 ) -> Result<WinHttpSocket, ConnFault> {
     let cancelled = || options.cancel.is_cancelled();
-    connect_by(endpoint, key, deadline, &cancelled, options.cancel.bell()).map_err(ConnFault::Transport)
+    connect(endpoint, key, deadline, &cancelled, options.cancel.bell()).map_err(ConnFault::Transport)
 }
 
 /// Opens the WebSocket to `endpoint` with the key the app authorized for it. Call only after the person's consent
-/// and the app's gate; nothing here reads settings or keys.
+/// and the app's gate; nothing here reads settings or keys. The waits for its messages also end when `bell` rings.
 pub(crate) fn connect(
-    endpoint: &Endpoint,
-    credential: &Credential,
-    deadline: Instant,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<WinHttpSocket, TransportFault> {
-    connect_by(endpoint, credential, deadline, cancelled, &Bell::default())
-}
-
-fn connect_by(
     endpoint: &Endpoint,
     credential: &Credential,
     deadline: Instant,
