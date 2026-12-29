@@ -37,14 +37,19 @@ const SLOW: Failure = unavailable("The window gave no complete picture in time."
 const BROKEN: Failure = unavailable("Taking the picture failed.");
 const STUCK: Failure = Failure::new(Code::ExecutionFailed, "the graphics driver does not answer");
 
-/// Raw pixels, and where on the screen they are.
+/// The pixels of a part of the screen, and where it is.
 pub(super) struct Pixels {
     pub(super) area: Rect,
+    /// As many as `area` has, or made smaller already for the wanted picture.
     pub(super) rgb: Vec<Pixel>,
 }
 
 /// Where pixels come from. It is made, used and dropped on the thread.
 pub(super) trait Source {
+    /// The longest side of the next picture. A source that makes it smaller
+    /// on the way never needs all pixels at once. Any other may ignore it.
+    fn limit(&mut self, _max: u32) {}
+
     /// One complete picture of exactly this window. Nothing that was started
     /// for it may outlive the call.
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels>;
@@ -192,6 +197,7 @@ fn take(
         Some(source) => source,
         None => source.insert(make()?),
     };
+    source.limit(job.max);
     let Pixels { area, rgb } = match &job.of {
         Subject::Window(window) => source.grab(window, request),
         Subject::Display(area) => source.grab_display(*area, request),

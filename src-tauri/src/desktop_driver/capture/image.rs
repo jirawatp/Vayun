@@ -1,47 +1,63 @@
 //! From raw pixels to the picture the client accepts.
 use super::unavailable;
 use crate::{
-    desktop_driver::wire::{Failure, Result},
-    resample::{Pixel, View},
+    desktop_driver::{
+        request::Request,
+        wire::{Failure, Result},
+    },
+    resample::Pixel,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use vayun_vision::scale::{Order, Scaler};
 
 const MEMORY: Failure = unavailable("There is not enough memory for a picture of this window.");
 /// The client refuses a longer one.
 const LONGEST: usize = 10 * 1024 * 1024;
+/// Rows between two looks at a stop.
+const BLOCK: usize = 64;
 
-/// Appends one row of premultiplied BGRA. Dropping the alpha of such a pixel
-/// is the same as showing it on black. The client needs opaque pixels, and
-/// the corners of a window are often transparent.
-pub(super) fn append(row: &[u8], rgb: &mut Vec<Pixel>) {
-    rgb.extend(row.as_chunks::<4>().0.iter().map(|[b, g, r, _]| [*r, *g, *b]));
+const PARTIAL: Failure = unavailable("The picture is not complete.");
+
+fn scaler(native: [u32; 2], size: [u32; 2], order: Order) -> Result<Scaler> {
+    let whole = |sides: [u32; 2]| sides.map(|side| side as usize);
+    Scaler::new(whole(native), whole(size), order).ok_or(MEMORY)
 }
 
-/// Room for the whole picture, or a refusal instead of an abort.
-pub(super) fn room([width, height]: [u32; 2]) -> Result<Vec<Pixel>> {
-    let mut rgb = Vec::new();
-    rgb.try_reserve_exact(width as usize * height as usize)
-        .map_err(|_| MEMORY)?;
-    Ok(rgb)
-}
-
-/// Never larger than `native`. Equal pixels always give equal text: before a
-/// click the client compares pictures by their hash.
-pub(super) fn encode(rgb: Vec<Pixel>, native: [u32; 2], size: [u32; 2]) -> Result<String> {
-    let [width, height] = native.map(|side| side as usize);
-    if rgb.len() != width * height || rgb.is_empty() {
-        return Err(unavailable("The picture is not complete."));
+/// Takes `native` rows of premultiplied BGRA and gives a picture of `size`.
+/// Dropping the alpha of such a pixel is the same as showing it on black. The
+/// client needs opaque pixels, and the corners of a window are often
+/// transparent. A refusal instead of an abort when there is no memory.
+pub(super) fn shrink<'a>(
+    rows: impl Iterator<Item = &'a [u8]>,
+    native: [u32; 2],
+    size: [u32; 2],
+    request: &Request,
+) -> Result<Vec<Pixel>> {
+    let mut scaler = scaler(native, size, Order::Bgra)?;
+    for (index, row) in rows.enumerate() {
+        if index % BLOCK == 0 {
+            request.check()?;
+        }
+        scaler.push(row);
     }
-    let small = if size == native {
+    scaler.finish().ok_or(PARTIAL)
+}
+
+/// `rgb` has the `size` of the picture already, or is `native`, which is never
+/// smaller. Equal pixels always give equal text: before a click the client
+/// compares pictures by their hash.
+pub(super) fn encode(rgb: Vec<Pixel>, native: [u32; 2], size: [u32; 2]) -> Result<String> {
+    let count = |[width, height]: [u32; 2]| width as usize * height as usize;
+    if rgb.is_empty() || ![count(native), count(size)].contains(&rgb.len()) {
+        return Err(PARTIAL);
+    }
+    let small = if rgb.len() == count(size) {
         rgb
     } else {
-        let view = View {
-            pixels: &rgb,
-            stride: width,
-            w: width,
-            h: height,
-        };
-        view.resize(size[0] as usize, size[1] as usize).ok_or(MEMORY)?
+        let mut scaler = scaler(native, size, Order::Rgb)?;
+        rgb.chunks(native[0] as usize)
+            .for_each(|row| scaler.push(row.as_flattened()));
+        scaler.finish().ok_or(PARTIAL)?
     };
     let mut bytes = Vec::new();
     let written = write(&mut bytes, &small, size);
@@ -66,6 +82,8 @@ fn write(bytes: &mut Vec<u8>, rgb: &[Pixel], [width, height]: [u32; 2]) -> std::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_driver::{request::fake::Manual, wire::Code};
+    use std::time::Duration;
 
     fn decode(text: &str) -> (Vec<u8>, png::Info<'static>) {
         let bytes = STANDARD.decode(text).unwrap();
@@ -77,9 +95,10 @@ mod tests {
 
     #[test]
     fn blue_green_red_becomes_an_opaque_red_green_blue_picture() {
-        let mut rgb = room([2, 1]).unwrap();
         // The second pixel is fully transparent, as in a rounded corner.
-        append(&[1, 2, 3, 255, 0, 0, 0, 0], &mut rgb);
+        let row = [1, 2, 3, 255, 0, 0, 0, 0];
+        let request = Manual::new().request(Duration::from_secs(1)).0;
+        let rgb = shrink([&row[..]].into_iter(), [2, 1], [2, 1], &request).unwrap();
         assert_eq!(rgb, [[3, 2, 1], [0, 0, 0]]);
         let (pixels, info) = decode(&encode(rgb, [2, 1], [2, 1]).unwrap());
         assert_eq!(pixels, [3, 2, 1, 0, 0, 0]);
@@ -102,6 +121,40 @@ mod tests {
             other[40 * 45 + 7] = [255, 255, 255];
             assert_ne!(first, encode(other, native, size).unwrap());
         }
+    }
+
+    fn bgra(rgb: &[Pixel]) -> Vec<u8> {
+        rgb.iter().flat_map(|[r, g, b]| [*b, *g, *r, 255]).collect()
+    }
+
+    #[test]
+    fn rows_made_smaller_on_the_way_give_the_same_text_as_the_whole_picture() {
+        let request = Manual::new().request(Duration::from_secs(1)).0;
+        for (native, size) in [([90, 40], [90, 40]), ([91, 141], [59, 91]), ([33, 150], [32, 40])] {
+            let rgb = pattern(native);
+            let bytes = bgra(&rgb);
+            let rows = bytes.chunks(native[0] as usize * 4);
+            let small = shrink(rows, native, size, &request).unwrap();
+            assert_eq!(small.len() as u32, size[0] * size[1]);
+            assert_eq!(encode(small, native, size).unwrap(), encode(rgb, native, size).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_the_work_between_two_blocks_of_rows() {
+        let (request, cancel) = Manual::new().request(Duration::from_secs(1));
+        let native = [8, 1000];
+        let bytes = bgra(&pattern(native));
+        let mut read = 0;
+        let rows = bytes.chunks(8 * 4).inspect(|_| {
+            read += 1;
+            if read == 100 {
+                cancel.set();
+            }
+        });
+        let failure = shrink(rows, native, [4, 500], &request).unwrap_err();
+        assert_eq!(failure.code, Code::Cancelled);
+        assert!((100..=100 + BLOCK).contains(&read), "{read}");
     }
 
     #[test]
@@ -134,5 +187,11 @@ mod tests {
         short.pop();
         assert!(encode(short, [10, 10], [10, 10]).is_err());
         assert!(encode(Vec::new(), [0, 0], [1, 1]).is_err());
+        // Nor one between the two sizes.
+        assert!(encode(pattern([9, 9]), [10, 10], [5, 5]).is_err());
+        let request = Manual::new().request(Duration::from_secs(1)).0;
+        let row = [0; 40];
+        let rows = std::iter::repeat_n(&row[..], 9);
+        assert_eq!(shrink(rows, [10, 10], [5, 5], &request), Err(PARTIAL));
     }
 }

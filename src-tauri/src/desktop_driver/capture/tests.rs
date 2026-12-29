@@ -635,3 +635,41 @@ fn an_unknown_missed_or_changed_display_gives_no_pixels() {
     scene.screen.0.borrow_mut().interactive = false;
     assert_eq!(show(&mut scene, "B").unwrap_err().code, Code::DesktopUnavailable);
 }
+
+/// Makes the picture smaller itself, as the compositor's source does.
+struct Narrow(u32);
+
+impl Source for Narrow {
+    fn limit(&mut self, max: u32) {
+        self.0 = max;
+    }
+
+    fn grab(&mut self, _: &Window, _: &Request) -> Result<Pixels> {
+        let size = Geometry::new([0, 0], AREA.size().unwrap(), self.0)?.size();
+        Ok(Pixels {
+            area: AREA,
+            rgb: vec![[9, 8, 7]; (size[0] * size[1]) as usize],
+        })
+    }
+}
+
+#[test]
+fn a_source_is_told_the_longest_side_and_may_send_the_small_picture() {
+    let mut scene = Scene::new();
+    let surface: Arc<dyn Surface> = Arc::new(scene.glass.clone());
+    scene.cx.capture = State(Some(Eyes {
+        worker: Worker::new(surface.clone(), Box::new(|| Ok(Box::new(Narrow(1))))),
+        surface,
+    }));
+    let native = AREA.size().unwrap();
+    for max in [1280, 100, 60] {
+        let reply = scene.take(max).unwrap();
+        let (info, pixels) = unpacked(&reply);
+        let size = Geometry::new([0, 0], native, max).unwrap().size();
+        assert_eq!([info.width, info.height], size);
+        assert!(pixels.as_chunks().0.iter().all(|pixel| *pixel == [9, 8, 7]));
+        // The area on the screen stays the native one.
+        let ratio = f64::from(native[0]) / f64::from(size[0]);
+        assert_eq!(reply["coordinates"]["toNative"][0], json!(ratio));
+    }
+}

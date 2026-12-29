@@ -6,7 +6,7 @@
 use super::{
     image, place, unavailable,
     worker::{Pixels, Source, Worker},
-    Eyes, Surface,
+    Eyes, Geometry, Surface,
 };
 use crate::desktop_driver::{
     directory::{identity::Window, system::Hwnd},
@@ -40,6 +40,7 @@ pub(super) fn eyes() -> Eyes {
         let apartment = Apartment::enter().map_err(|_| FAILED)?;
         let source: Box<dyn Source> = Box::new(Compositor {
             device: None,
+            max: u32::MAX,
             surface: place.clone(),
             _apartment: apartment,
         });
@@ -121,6 +122,8 @@ const CHANGED: Failure = unavailable("The window changed its size during the cap
 /// while the client is not waiting for a picture.
 struct Compositor {
     device: Option<Device>,
+    /// The longest side of the picture that is wanted.
+    max: u32,
     surface: Arc<dyn Surface>,
     _apartment: Apartment,
 }
@@ -135,6 +138,10 @@ fn wait(limited: &Request, time: Duration) -> Result<()> {
 }
 
 impl Source for Compositor {
+    fn limit(&mut self, max: u32) {
+        self.max = max;
+    }
+
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels> {
         let hwnd = window.hwnd();
         // The item first: a window that is gone then costs no device.
@@ -165,7 +172,7 @@ impl Compositor {
         place: impl FnOnce([u32; 2]) -> Result<Rect>,
     ) -> Result<Pixels> {
         let size = item_size(item).map_err(|_| FAILED)?.ok_or(FAILED)?;
-        super::Geometry::new([0, 0], size, 1)?;
+        let small = Geometry::new([0, 0], size, self.max)?.size();
         let device = match &mut self.device {
             Some(device) => &*device,
             none => &*none.insert(Device::new().map_err(|_| FAILED)?),
@@ -185,14 +192,12 @@ impl Compositor {
         let area = place(size)?;
         let mut readback = Readback::new(device, size).map_err(|_| FAILED)?;
         readback.copy(device, &frame, [0, 0]).map_err(|_| FAILED)?;
-        let mut rgb = image::room(size)?;
         loop {
             if let Some(mapped) = readback.map(device).map_err(|_| FAILED)? {
-                mapped.rows().for_each(|row| image::append(row, &mut rgb));
-                break;
+                let rgb = image::shrink(mapped.rows(), size, small, request)?;
+                return Ok(Pixels { area, rgb });
             }
             wait(&pixels, Duration::from_millis(2))?;
         }
-        Ok(Pixels { area, rgb })
     }
 }
