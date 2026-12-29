@@ -127,6 +127,9 @@ if the latest observation of Notes shows element 7 as the intended button, send 
 }
 ```
 
+The person sees `title` as your words, in quotes beside the app and the kind of step, and in the question if there is
+one. On Windows the question also shows the action itself. A title that names something sensitive adds a warning.
+
 The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_click`, `scroll`,
 `type`, `key`, `drag` and `point`. For a click, supply either an observed app and element
 or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without

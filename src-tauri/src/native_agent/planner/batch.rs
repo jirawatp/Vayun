@@ -94,6 +94,15 @@ impl Planner {
         self.batch.as_ref().map_or("", |b| b.plan.reason())
     }
 
+    /// The model's words for the input of a plan that is proposed now.
+    pub(super) fn plan_words(&self) -> Option<&str> {
+        self.batch
+            .as_ref()
+            .filter(|b| matches!(b.stage, Stage::Input(_)))?
+            .plan
+            .title()
+    }
+
     pub(in crate::native_agent) fn cancel_batch(&mut self) {
         self.batch = None;
     }

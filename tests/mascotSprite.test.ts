@@ -19,6 +19,11 @@ describe("personal mascot", () => {
     const step = { title: "Looking at the screen", dry: false, n: 1 };
     expect(motionFor({ ...working, step })).toBe("scan");
     expect(motionFor({ ...working, step: { ...step, title: "Looking at Notes" } })).toBe("scan");
+    // The native Windows build names every look like this, see session/words.rs.
+    for (const title of ["Looking at Notes in the background", "Looking at the window in front", "Looking at Notes · “Check the total”"]) {
+      expect(motionFor({ ...working, step: { ...step, title } })).toBe("scan");
+    }
+    expect(motionFor({ ...working, step: { ...step, title: "Notes · click · “Looking at Notes”" } })).toBe("right");
     expect(motionFor({ ...working, step, phase: "confirm" })).toBe("ask");
     expect(motionFor({ ...working, step, fromAgent: false })).toBe("right");
     expect(motionFor({ ...working, step: { ...step, title: "Preview", dry: true } })).toBe("think");

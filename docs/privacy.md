@@ -1508,7 +1508,8 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 - **Other agents through MCP** are off by default. **Settings → MCP connections** lets Codex,
   Claude Code, Cursor and other compatible stdio clients connect through Vayun's MCP server.
   The server talks to the app through a socket on 127.0.0.1. Whatever clients get also goes to their
-  own model provider. For any task an agent starts, every connected agent gets the step titles,
+  own model provider. For any task an agent starts, every connected agent gets the step titles
+  (in the native Windows build the kind of step and what the task model or the driving agent calls it),
   any pending question, the reason for a pause and the summary or failure. Step titles and reasons
   are written from what is on your screen, so they can name what is
   there. An agent that drives also gets the screenshots and text its own steps return. Vayun's MCP server

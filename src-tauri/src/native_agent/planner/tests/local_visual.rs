@@ -665,7 +665,7 @@ mod checked_batch {
     }
 
     #[test]
-    fn an_untrusted_title_cannot_drop_a_caution_or_become_a_prompt() {
+    fn an_untrusted_title_cannot_drop_a_caution_or_enter_the_history() {
         let c = std::sync::Arc::new(AtomicBool::new(false));
         let mut p = prepare(true);
         let mut proposal = plan();
@@ -674,6 +674,8 @@ mod checked_batch {
         check_read(wire(&mut p, Some(LABEL), Some(image("Notes")), proposal).unwrap(), true);
         p.local_check(&frame(10), INITIAL, &c).unwrap();
         assert_eq!(p.pending_risk(), Some(true));
+        // The question shows it as the model's words, see `session/words.rs`.
+        assert_eq!(p.words(&json!({})), Some("Enter password"));
         assert!(!serde_json::to_string(&p.conversation.history)
             .unwrap()
             .contains("password"));
@@ -692,9 +694,9 @@ mod checked_batch {
             assert_eq!(input, json!({"kind":"click","element":i+1,"version":1,"app":"Notes"}));
             assert!(Desktop::supports(&input) && action::render(&input).is_some());
             assert_eq!(p.pending_risk(), Some(i == 1));
-            assert!(!p.needs_origin());
+            assert!(!p.needs_origin() && p.words(&input).is_some());
             check_read(p.verification("Dispatch-only private receipt", &cancel).unwrap(), true);
-            assert_eq!(p.pending_risk(), None);
+            assert_eq!((p.pending_risk(), p.words(&input)), (None, None));
         }
         check_read(p.local_check(&frame(12), None, &cancel).unwrap(), false);
         assert!(!p.checking_plan());

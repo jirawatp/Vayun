@@ -38,6 +38,7 @@ mod text_handoff;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
 mod walk;
+mod words;
 
 #[test]
 fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
@@ -1819,7 +1820,7 @@ impl<F: Fn(String)> Engine<F> {
             Ok(Turn::LocateForPlan(query)) => self.propose_lookup(task, query, true),
             #[cfg(all(windows, feature = "native-runtime"))]
             Ok(Turn::Tool(tool)) => self.begin_tool(task, tool, cancelled),
-            Ok(Turn::Batch(_)) => self.refuse(task, None, INVALID),
+            Ok(Turn::Batch(_) | Turn::Titled(..)) => self.refuse(task, None, INVALID),
             Ok(Turn::Waiting) => {
                 if !self.bar_plans(task)
                     || !input_monitor::armed()
@@ -2109,6 +2110,8 @@ impl<F: Fn(String)> Engine<F> {
         let Some(code) = action::describe(&data) else {
             return self.refuse(task, id.as_deref(), INVALID);
         };
+        let own = words::of(task, &data);
+        let step = step.or(own.as_ref());
         let kind = data["kind"].as_str().unwrap_or("");
         if !Desktop::supports(&data) {
             return self.refuse(task, id.as_deref(), Self::unsupported(&data));
@@ -2153,6 +2156,8 @@ impl<F: Fn(String)> Engine<F> {
         if interrupted(cancelled) {
             return self.cut_short(task, id.as_deref(), cancelled, INTERRUPTED);
         }
+        let words = self.called(step, read);
+        let sensitive_label = sensitive_label || words.as_deref().is_some_and(super::commitment::risky_words);
         let target = data["app"].as_str().unwrap_or("foreground window");
         if !read && self.preview_only() {
             // Never send fabricated success feedback or ask to approve a write.
@@ -2172,7 +2177,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == reach::WAIT {
             // It captures, sends and changes nothing. A stop ends it at once.
-            let title = format!("Foreground window · {code}");
+            let title = words::beside(format!("Foreground window · {code}"), words.as_deref());
             let op = Operation {
                 stream: None,
                 id,
@@ -2182,11 +2187,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             return self.execute(task, op, cancelled);
         }
-        let title = if self.background_read || self.background_planner() {
-            format!("Background window · {kind}")
-        } else {
-            format!("Foreground window · {kind}")
-        };
+        let title = self.step_title(task, &data, words.as_deref());
         let stream = if kind == READ
             && !self.background_read
             && !self.scoped_drive
@@ -2315,6 +2316,7 @@ impl<F: Fn(String)> Engine<F> {
             let long = matches!(kind, "type" | "paste");
             return self.refuse(task, id.as_deref(), if long { LONG } else { INVALID });
         }
+        let question = self.with_words(task, question, words.as_deref());
         let op = Operation {
             stream,
             id,

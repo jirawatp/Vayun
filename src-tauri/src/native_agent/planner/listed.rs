@@ -162,6 +162,7 @@ impl Planner {
             }
         };
         rules.push_str(LIST);
+        rules.push_str(TITLES);
         if c.private_app.is_some() {
             rules.push_str(PRIVATE);
         }

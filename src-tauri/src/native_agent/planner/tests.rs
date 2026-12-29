@@ -2,6 +2,8 @@ use super::*;
 #[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
 mod local_visual;
 #[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
+mod titles;
+#[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
 mod verification;
 #[cfg(all(windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 #[test]

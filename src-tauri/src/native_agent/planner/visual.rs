@@ -189,7 +189,8 @@ pub(super) fn prepare(
     reply: Option<&'static str>,
     extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
-    body["messages"][0]["content"] = super::instructions(RULES, recap, notes, reply);
+    let rules = format!("{RULES}{}", super::TITLES);
+    body["messages"][0]["content"] = super::instructions(&rules, recap, notes, reply);
     prepare_image(body, previous, image, extra)
 }
 
@@ -215,7 +216,7 @@ pub(super) fn prepare_private(
     if previous.is_some_and(|p| !named(p) || p["kind"] != "read" || p["app"] != app) {
         return Err(READ_FIRST);
     }
-    let rules = format!("{RULES}{}", super::PRIVATE);
+    let rules = format!("{RULES}{}{}", super::TITLES, super::PRIVATE);
     body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
     prepare_image(body, previous, image, Extra::default())
 }
@@ -234,6 +235,7 @@ pub(super) fn prepare_background(
     if previous.is_some_and(|action| !named_read(action) || only.is_some_and(|app| action["app"] != app)) {
         return Err(READ_FIRST);
     }
+    rules.to_mut().push_str(super::TITLES);
     if only.is_some() {
         rules.to_mut().push_str(super::PRIVATE);
     }

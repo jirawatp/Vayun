@@ -282,7 +282,7 @@ pub(super) fn protected_turn(content: &str, protected: Option<&str>, expect: &Ex
         }
     }
     match expect.read(content).ok_or(INVALID)? {
-        turn @ (Turn::Done(_) | Turn::Action(_) | Turn::DryPlan(_) | Turn::GuideStep(_)) => Ok(turn),
+        turn @ (Turn::Done(_) | Turn::Action(_) | Turn::Titled(..) | Turn::DryPlan(_) | Turn::GuideStep(_)) => Ok(turn),
         #[cfg(all(windows, feature = "native-runtime"))]
         turn @ Turn::Batch(_) if matches!(expect, Expect::Picture(seen) if seen.plans()) => Ok(turn),
         // A local search, a queue of inputs and a wait belong to the local planner.

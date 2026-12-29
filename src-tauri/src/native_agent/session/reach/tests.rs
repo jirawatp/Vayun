@@ -5,6 +5,8 @@ use crate::native_agent::{Message, TEXT_HANDOFF};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod titles;
+
 const READ_NOTES: &str = r#"computer.app("Notes").read()"#;
 const BEHIND: &str = "The named app is not the window in front.";
 

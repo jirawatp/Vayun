@@ -544,6 +544,9 @@ impl Planner {
         } else {
             rules(guided.as_ref().map(Option::is_some), self.sight.grid)
         };
+        if guided.is_none() && planned.is_none() {
+            rules.push_str(super::TITLES);
+        }
         if c.private_app.is_some() {
             rules.push_str(super::PRIVATE);
         }

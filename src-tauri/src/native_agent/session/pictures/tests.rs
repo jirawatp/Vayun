@@ -25,6 +25,7 @@ type Script = Vec<Result<&'static str, &'static str>>;
 mod dry;
 mod lists;
 mod scoped;
+mod titles;
 mod tools;
 
 struct Case {
