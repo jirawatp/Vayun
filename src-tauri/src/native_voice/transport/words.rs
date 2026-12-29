@@ -16,7 +16,7 @@ use reqwest::{redirect, retry, Client, Method, Request, Url};
 use tauri::async_runtime::JoinHandle;
 
 use super::super::realtime::{
-    connection::{Cancel, Credential, Scribe, TransportFault},
+    connection::{Bell, Cancel, Credential, RingAtEnd, Scribe, TransportFault},
     voice::{words, TurnId},
 };
 
@@ -59,6 +59,10 @@ impl Scribe for Writer {
     fn cancel(&mut self) {
         self.runner.cancel();
     }
+
+    fn rings(&self, bell: &Bell) -> bool {
+        self.runner.cancel.bell().is(bell)
+    }
 }
 
 /// One request in flight and where its answer comes. Dropping it ends the request.
@@ -99,8 +103,11 @@ impl<I: Copy> Runner<I> {
         }
         let (tx, answer) = mpsc::sync_channel(1);
         let cancel = self.cancel.clone();
+        // The bell is the last field: it rings when the answer is there, or when it is known that none will come.
+        let out = (tx, RingAtEnd(cancel.bell().clone()));
         let task = tauri::async_runtime::spawn(async move {
-            let _ = tx.try_send(within(timeout, &cancel, request).await);
+            let out = out;
+            let _ = out.0.try_send(within(timeout, &cancel, request).await);
         });
         self.running = Some(Running { id, answer, task });
         Ok(())
@@ -277,6 +284,32 @@ mod tests {
         cancel.cancel();
         assert_eq!(answered(&mut runner), (3, Err(TransportFault::Closed)));
         assert_eq!(runner.start(4, LONG, pending()), Err(TransportFault::Closed));
+    }
+
+    #[test]
+    fn the_connections_thread_is_woken_for_an_answer_a_deadline_and_a_crash() {
+        let cancel = Cancel::default();
+        let mut runner = Runner::new(cancel.clone());
+        let later = |time| async move {
+            tokio::time::sleep(Duration::from_millis(time)).await;
+            Ok(vec![1])
+        };
+        runner.start(1, LONG, later(60)).unwrap();
+        let began = Instant::now();
+        let woken = |runner: &mut Runner<u8>| {
+            cancel.bell().wait(LONG);
+            assert!(began.elapsed() < LONG / 2, "nobody rang");
+            runner.poll().expect("it rang before the answer was there")
+        };
+        assert_eq!(woken(&mut runner), (1, Ok(vec![1])));
+        runner.start(2, Duration::from_millis(40), pending()).unwrap();
+        assert_eq!(woken(&mut runner), (2, Err(TransportFault::Timeout)));
+        let crash = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            panic!("synthetic")
+        };
+        runner.start(3, LONG, crash).unwrap();
+        assert_eq!(woken(&mut runner), (3, Err(TransportFault::Failed)));
     }
 
     #[test]

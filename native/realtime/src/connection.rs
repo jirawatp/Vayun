@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -32,6 +32,9 @@ use crate::wire::{Budget, Wire};
 pub const MAX_FRAME: usize = 512 * 1024;
 /// Words-wait timers at most; past it the connection fails closed.
 const MAX_TIMERS: usize = 16;
+/// The longest wait for a bell. A timed wait may not count the time that the computer slept, so timers are looked at
+/// this often.
+const REST: Duration = Duration::from_secs(1);
 /// Events before the setup ends, and in one reply of the task model, at most.
 const MAX_SETUP_EVENTS: usize = 256;
 const MAX_REPLY_EVENTS: usize = 65_536;
@@ -213,6 +216,12 @@ pub trait Transport {
     fn send(&mut self, text: &str, deadline: Instant) -> Result<(), TransportFault>;
     /// One whole text frame, or None if none came before the deadline.
     fn recv(&mut self, deadline: Instant) -> Result<Option<String>, TransportFault>;
+    /// Whether [`Self::recv`] also ends, with None, as soon as `bell` rings. The waits of one that does not are cut
+    /// into slices of [`Limits::poll`].
+    fn hears(&self, bell: &Bell) -> bool {
+        let _ = bell;
+        false
+    }
     /// Closes the connection; later calls fail with [`TransportFault::Closed`].
     fn close(&mut self);
 }
@@ -233,19 +242,71 @@ pub trait Scribe: Send {
     fn poll(&mut self) -> Option<(TurnId, Result<Vec<u8>, TransportFault>)>;
     /// Stops the request. Nothing of it comes later.
     fn cancel(&mut self);
+    /// Whether it rings `bell` once [`Self::poll`] has an answer. One that does not is asked every [`Limits::poll`].
+    fn rings(&self, bell: &Bell) -> bool {
+        let _ = bell;
+        false
+    }
 }
 
-/// A flag the caller sets to stop a connection at its next step.
+/// Wakes the one thread that sleeps by it. A ring that nobody waits for yet is kept for the next wait.
 #[derive(Clone, Debug, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Bell(Arc<(Mutex<bool>, Condvar)>);
+
+impl Bell {
+    fn rung(&self) -> MutexGuard<'_, bool> {
+        self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What it tells of has to be there before.
+    pub fn ring(&self) {
+        let before = std::mem::replace(&mut *self.rung(), true);
+        if !before {
+            self.0 .1.notify_one();
+        }
+    }
+
+    /// Until it rings, for `longest` at most. The ring is used up, so look at all that may have rung.
+    pub fn wait(&self, longest: Duration) {
+        let (mut rung, _) = self
+            .0
+             .1
+            .wait_timeout_while(self.rung(), longest, |rung| !*rung)
+            .unwrap_or_else(PoisonError::into_inner);
+        *rung = false;
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Rings when it is dropped, so also when the thread or request that holds it fails.
+pub struct RingAtEnd(pub Bell);
+
+impl Drop for RingAtEnd {
+    fn drop(&mut self) {
+        self.0.ring();
+    }
+}
+
+/// A flag the caller sets to stop a connection at its next step, with the bell that wakes the connection's thread.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>, Bell);
 
 impl Cancel {
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
+        self.1.ring();
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
+    }
+
+    /// For whoever has something for the connection's thread.
+    pub fn bell(&self) -> &Bell {
+        &self.1
     }
 }
 
@@ -259,7 +320,7 @@ pub struct Limits {
     pub setup_timeout: Duration,
     pub send_timeout: Duration,
     /// How long one [`VoiceConnection::pump`] waits for a first frame, and the slice a blocking wait checks
-    /// cancellation in.
+    /// cancellation in, unless the bell ends it ([`Transport::hears`]).
     pub poll: Duration,
     /// Frames one pump takes at most.
     pub max_pump_frames: usize,
@@ -375,12 +436,19 @@ struct Link<T: Transport> {
     cancel: Cancel,
     clock: Clock,
     open: bool,
+    /// The longest wait at once.
+    slice: Duration,
     parse: fn(&str, usize) -> Result<Value, ConnFault>,
 }
 
 impl<T: Transport> Link<T> {
     fn new(transport: T, options: Options) -> Self {
         Self {
+            slice: if transport.hears(options.cancel.bell()) {
+                REST
+            } else {
+                options.limits.poll
+            },
             transport,
             limits: options.limits,
             cancel: options.cancel,
@@ -468,7 +536,7 @@ impl<T: Transport> Link<T> {
                 return Err(self.fail(ConnFault::SetupTimedOut));
             }
             let received = self
-                .recv_event((now + self.limits.poll).min(deadline))
+                .recv_event((now + self.slice).min(deadline))
                 .map_err(|fault| match fault {
                     // Nothing but the setup was sent so far, so the value is one of its.
                     ConnFault::Transport(TransportFault::BadValue) => {
@@ -628,13 +696,16 @@ type Settled = (TurnId, Option<String>, f64);
 /// Each belongs to a sentence whose reply is pending, so there are never more than the session keeps.
 struct Desk {
     scribe: Box<dyn Scribe>,
+    /// Its answers ring the connection's bell.
+    rings: bool,
     asked: Option<Asked>,
     waiting: VecDeque<(TurnId, words::Sentence)>,
 }
 
 impl Desk {
-    fn new(scribe: Box<dyn Scribe>) -> Self {
+    fn new(scribe: Box<dyn Scribe>, bell: &Bell) -> Self {
         Self {
+            rings: scribe.rings(bell),
             scribe,
             asked: None,
             waiting: VecDeque::new(),
@@ -795,7 +866,7 @@ impl<T: Transport> VoiceConnection<T> {
             let (session, first) = Session::open_openrouter(consent, setup)?;
             Ok((Voice::Realtime(Box::new(session)), first))
         })?;
-        connection.desk = Some(Desk::new(scribe));
+        connection.desk = Some(Desk::new(scribe, connection.link.cancel.bell()));
         Ok(connection)
     }
 
@@ -834,7 +905,13 @@ impl<T: Transport> VoiceConnection<T> {
     /// Whether the session should be closed between sentences and opened again ([`Session::renew_after`]), or Gemini
     /// said that it will close it.
     pub fn renew_due(&self) -> bool {
-        self.link.now().saturating_duration_since(self.opened) >= self.session.renew_after()
+        self.renew_in().is_zero()
+    }
+
+    /// How long until [`Self::renew_due`].
+    pub fn renew_in(&self) -> Duration {
+        let age = self.link.now().saturating_duration_since(self.opened);
+        self.session.renew_after().saturating_sub(age)
     }
 
     /// How long the connection may carry nothing before [`Self::keep_alive`]: the services differ.
@@ -847,6 +924,16 @@ impl<T: Transport> VoiceConnection<T> {
         let asked = self.desk.as_ref().and_then(|desk| desk.asked.as_ref());
         let timers = self.timers.iter().map(|(_, at)| *at);
         timers.chain(asked.map(|asked| asked.until)).min()
+    }
+
+    /// The longest wait at once: a short one while something works for it that rings no bell.
+    fn slice(&self) -> Duration {
+        let unheard = |desk: &Desk| desk.asked.is_some() && !desk.rings;
+        if self.desk.as_ref().is_some_and(unheard) {
+            self.link.slice.min(self.link.limits.poll)
+        } else {
+            self.link.slice
+        }
     }
 
     /// Ends the session and stops what is still being written down. What either still owes is charged, here alone, and
@@ -1071,8 +1158,14 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// Ends words-waits that are due, then takes the frames that came, waiting at most [`Limits::poll`] for the first.
+    /// [`Self::pump_for`] at most [`Limits::poll`].
     pub fn pump(&mut self) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.pump_for(self.link.limits.poll)
+    }
+
+    /// Ends words-waits that are due, then takes the frames that came. While there is nothing to return it waits for the
+    /// first: until the next words-wait ends or the bell of [`Options::cancel`] rings, and not longer than `longest`.
+    pub fn pump_for(&mut self, longest: Duration) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         let mut events = Vec::new();
         let now = self.link.now();
@@ -1083,7 +1176,13 @@ impl<T: Transport> VoiceConnection<T> {
             events.extend(self.words_over(turn)?);
         }
         events.extend(self.write_down(now)?);
-        let mut deadline = now + self.link.limits.poll;
+        let mut deadline = now;
+        if events.is_empty() {
+            deadline += longest.min(self.slice());
+            deadline = self
+                .next_deadline()
+                .map_or(deadline, |due| due.clamp(now, deadline));
+        }
         for _ in 0..self.link.limits.max_pump_frames {
             let event = match self.link.recv_event(deadline) {
                 Ok(Some(event)) => event,
@@ -1217,10 +1316,7 @@ impl<T: Transport> BrainConnection<T> {
                 let fault = self.wire.timed_out();
                 return Err(self.link.fail(ConnFault::Brain(fault)));
             }
-            let event = match self
-                .link
-                .recv_event((now + self.link.limits.poll).min(deadline))
-            {
+            let event = match self.link.recv_event((now + self.link.slice).min(deadline)) {
                 Ok(Some(event)) => event,
                 Ok(None) => continue,
                 Err(fault) => {

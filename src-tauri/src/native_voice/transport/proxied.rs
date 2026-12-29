@@ -56,7 +56,7 @@ fn past(host: &str) -> Option<TransportFault> {
         proxy: Some(proxy),
     };
     let key = Credential::new(SECRET.into()).unwrap();
-    connect_to(&place, &Endpoint::openai(), &key, soon(), &|| false).err()
+    connect_to(&place, &Endpoint::openai(), &key, soon(), &|| false, &Bell::default()).err()
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn a_proxy_that_a_socket_cannot_use_is_not_gone_around() {
         proxy: Some(Proxy::here(listener.local_addr().unwrap().port())),
     };
     let key = Credential::new(SECRET.into()).unwrap();
-    let opened = connect_to(&place, &Endpoint::openai(), &key, soon(), &|| false);
+    let opened = connect_to(&place, &Endpoint::openai(), &key, soon(), &|| false, &Bell::default());
     assert_eq!(opened.err(), Some(TransportFault::Failed));
     assert!(listener.accept().is_err());
 }

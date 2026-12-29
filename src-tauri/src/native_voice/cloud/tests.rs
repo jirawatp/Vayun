@@ -1,7 +1,7 @@
 //! The whole worker against an in-memory service and synthetic PCM: no network, device, model, key or real ledger.
 use super::*;
 use crate::native_voice::ear::{Found, Heard};
-use crate::native_voice::realtime::connection::{Endpoint, Limits, Scribe, Transport};
+use crate::native_voice::realtime::connection::{Bell, Endpoint, Limits, Scribe, Transport};
 use crate::native_voice::realtime::voice::{words, TurnId};
 use crate::native_voice::FRAME;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -12,6 +12,7 @@ use std::time::Instant;
 use vayun_voice_session::EarFault;
 
 mod tasks;
+mod waits;
 mod whole;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -42,11 +43,27 @@ struct Server {
     jammed: bool,
     /// It waits now.
     stuck: bool,
+    /// Of every connection so far.
+    bells: Vec<Bell>,
+    /// Times that a connection's thread went to sleep, and connections that were closed.
+    waits: usize,
+    closed: usize,
 }
 
 struct Socket {
     endpoint: Endpoint,
-    server: Arc<Mutex<Server>>,
+    stage: Stage,
+    bell: Bell,
+}
+
+impl Socket {
+    fn next(&self, server: &mut Server) -> Result<Option<String>, TransportFault> {
+        match server.incoming.pop_front() {
+            Some(event) => Ok(Some(event.to_string())),
+            None if server.gone => Err(TransportFault::Closed),
+            None => Ok(None),
+        }
+    }
 }
 
 impl Transport for Socket {
@@ -55,12 +72,12 @@ impl Transport for Socket {
     }
 
     fn send(&mut self, text: &str, _: Instant) -> Result<(), TransportFault> {
-        let mut server = self.server.lock().unwrap();
+        let mut server = self.stage.server.lock().unwrap();
         while server.jammed {
             server.stuck = true;
             drop(server);
             thread::sleep(Duration::from_millis(1));
-            server = self.server.lock().unwrap();
+            server = self.stage.server.lock().unwrap();
         }
         if server.gone {
             return Err(TransportFault::Closed);
@@ -76,21 +93,28 @@ impl Transport for Socket {
         Ok(())
     }
 
-    fn recv(&mut self, _: Instant) -> Result<Option<String>, TransportFault> {
+    // Sleeps as the real one does, and nothing but a ring ends it early.
+    fn recv(&mut self, deadline: Instant) -> Result<Option<String>, TransportFault> {
+        let left = deadline.saturating_duration_since(self.stage.now());
         {
-            let mut server = self.server.lock().unwrap();
-            if let Some(event) = server.incoming.pop_front() {
-                return Ok(Some(event.to_string()));
+            let mut server = self.stage.server.lock().unwrap();
+            let came = self.next(&mut server);
+            if came != Ok(None) {
+                return came;
             }
-            if server.gone {
-                return Err(TransportFault::Closed);
-            }
+            server.waits += usize::from(!left.is_zero());
         }
-        thread::sleep(Duration::from_millis(1));
-        Ok(None)
+        self.bell.wait(left);
+        self.next(&mut self.stage.server.lock().unwrap())
     }
 
-    fn close(&mut self) {}
+    fn hears(&self, bell: &Bell) -> bool {
+        self.bell.is(bell)
+    }
+
+    fn close(&mut self) {
+        self.stage.server.lock().unwrap().closed += 1;
+    }
 }
 
 /// What the transcription was asked, and the answers it still gives.
@@ -139,6 +163,11 @@ impl Scribe for Scripted {
             script.running -= 1;
             script.cancelled += 1;
         }
+    }
+
+    /// [`Stage::answer`] does.
+    fn rings(&self, _: &Bell) -> bool {
+        true
     }
 }
 
@@ -271,6 +300,25 @@ struct Stage {
 impl Stage {
     fn serve(&self, events: impl IntoIterator<Item = Value>) {
         self.server.lock().unwrap().incoming.extend(events);
+        self.wake();
+    }
+
+    /// The service ends every connection, or takes new ones again.
+    fn gone(&self, gone: bool) {
+        self.server.lock().unwrap().gone = gone;
+        self.wake();
+    }
+
+    /// The next sentence is written down, or not.
+    fn answer(&self, answer: Result<Vec<u8>, TransportFault>) {
+        self.script.lock().unwrap().answers.push_back(answer);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        for bell in &self.server.lock().unwrap().bells {
+            bell.ring();
+        }
     }
 
     /// Waits until the service was sent this many events of a kind.
@@ -371,10 +419,7 @@ impl Studio for Stage {
         }
         let clock = self.clone();
         let options = Options {
-            limits: Limits {
-                poll: Duration::from_millis(2),
-                ..Limits::default()
-            },
+            limits: Limits::default(),
             cancel: cancel.clone(),
             clock: Box::new(move || clock.now()),
         };
@@ -389,9 +434,11 @@ impl Studio for Stage {
             Provider::Gemini => Endpoint::gemini(),
             Provider::OpenRouter => Endpoint::openrouter(),
         };
+        self.server.lock().unwrap().bells.push(cancel.bell().clone());
         let socket = Socket {
             endpoint: endpoint.clone(),
-            server: self.server.clone(),
+            stage: self.clone(),
+            bell: cancel.bell().clone(),
         };
         let opened = match self.provider() {
             Provider::OpenAi => VoiceConnection::open(socket, consent, setup, budget, options),
@@ -941,13 +988,14 @@ fn openrouter_answers_a_question_only_after_the_words_of_its_own_sentence() {
     asked_openrouter(&mut rig, "question");
     assert_eq!(replies_asked(&rig), 1, "the in-band transcript releases nothing");
     {
-        let mut script = rig.stage.script.lock().unwrap();
+        let script = rig.stage.script.lock().unwrap();
         assert_eq!(script.bodies.len(), 1);
         let body: Value = serde_json::from_slice(&script.bodies[0]).unwrap();
         assert_eq!(body["model"], words::MODEL);
         assert_eq!(body["input_audio"]["format"], "wav");
         let answer = json!({"text": "private words", "usage": {"cost": 0.000_002}});
-        script.answers.push_back(Ok(answer.to_string().into_bytes()));
+        drop(script);
+        rig.stage.answer(Ok(answer.to_string().into_bytes()));
     }
     rig.sent("response.create", 2);
     rig.serve(spoken("a1", 9_600));
@@ -971,8 +1019,7 @@ fn openrouter_answers_a_question_only_after_the_words_of_its_own_sentence() {
 fn openrouter_asks_to_say_it_again_when_the_transcription_failed() {
     let mut rig = openrouter_talking();
     asked_openrouter(&mut rig, "request");
-    let failed = Err(TransportFault::Failed);
-    rig.stage.script.lock().unwrap().answers.push_back(failed);
+    rig.stage.answer(Err(TransportFault::Failed));
     let alert = rig.until(|e| e["type"] == "voice_alert");
     assert_eq!(alert["text"], strings::SAY_AGAIN);
     thread::sleep(Duration::from_millis(50));
@@ -1174,9 +1221,9 @@ fn one_speech_library_serves_a_whole_conversation_and_goes_with_it() {
     assert_eq!(used(&rig), [2], "the detector and the recognizer");
     rig.say();
     rig.sent("response.create", 1);
-    rig.stage.server.lock().unwrap().gone = true;
+    rig.stage.gone(true);
     rig.until(|e| e["type"] == "live_voice" && e["connected"] == false);
-    rig.stage.server.lock().unwrap().gone = false;
+    rig.stage.gone(false);
     rig.connected();
     assert_eq!(used(&rig), [2], "a new connection loads nothing");
     rig.send(json!({"dir": "command", "type": "set_live_voice", "on": false}));
@@ -1317,8 +1364,7 @@ fn written(rig: &Rig, provider: Provider, n: usize, words: Option<&str>) {
         (Provider::OpenRouter, words) => {
             let answer = words.map(|text| json!({"text": text, "usage": {"cost": 0.000_002}}));
             let answer = answer.map(|answer| answer.to_string().into_bytes());
-            let mut script = rig.stage.script.lock().unwrap();
-            script.answers.push_back(answer.ok_or(TransportFault::Failed));
+            rig.stage.answer(answer.ok_or(TransportFault::Failed));
         }
         (_, Some(text)) => rig.serve([
             json!({"type": "conversation.item.input_audio_transcription.completed", "item_id": item,

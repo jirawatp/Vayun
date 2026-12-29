@@ -15,8 +15,9 @@
 //!   in binary messages, as it does.
 //! * Faults are kinds only: no system error, response text or key is kept or logged. Nothing is retried.
 //!
-//! One reader thread owns the receives so [`Transport::recv`] can honour its deadline; WinHTTP allows one send and
-//! one receive outstanding at once on a WebSocket handle.
+//! One reader thread owns the receives so [`Transport::recv`] can honour its deadline and end when the connection's
+//! [`Bell`] rings, for a send or a stop; WinHTTP allows one send and one receive outstanding at once on a WebSocket
+//! handle.
 
 #[cfg(test)]
 mod proxied;
@@ -57,7 +58,8 @@ use crate::proxy::{self, Login, Proxy, Way};
 
 use super::realtime::{
     connection::{
-        ConnFault, Credential, Endpoint, Options, Service, Transport, TransportFault, VoiceConnection, MAX_FRAME,
+        Bell, ConnFault, Credential, Endpoint, Options, RingAtEnd, Service, Transport, TransportFault, VoiceConnection,
+        MAX_FRAME,
     },
     voice::{gemini, Consent, Fault, Setup},
     wire::Budget,
@@ -179,6 +181,8 @@ pub struct WinHttpSocket {
     endpoint: Endpoint,
     socket: Arc<Socket>,
     messages: Option<mpsc::Receiver<Message>>,
+    /// Rings for each message and for the reader's end.
+    bell: Bell,
     stopping: Arc<AtomicBool>,
     max_message: usize,
     closed: bool,
@@ -202,8 +206,7 @@ pub fn open_voice(
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
     let deadline = voice_deadline(consent, &budget, &options)?;
     let key = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
-    let socket = connect(&Endpoint::openai(), &key, deadline, &|| options.cancel.is_cancelled())
-        .map_err(ConnFault::Transport)?;
+    let socket = connect_voice(&Endpoint::openai(), &key, deadline, &options)?;
     drop(key);
     VoiceConnection::open(socket, consent, setup, budget, options)
 }
@@ -245,7 +248,7 @@ pub(super) fn open_qwen_voice(
     if !matches!(endpoint.service(), super::realtime::connection::Service::Qwen(_)) {
         return Err(ConnFault::WrongEndpoint);
     }
-    let socket = connect(&endpoint, &key, deadline, &|| options.cancel.is_cancelled()).map_err(ConnFault::Transport)?;
+    let socket = connect_voice(&endpoint, &key, deadline, &options)?;
     drop(key);
     VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options)
 }
@@ -266,8 +269,7 @@ pub(super) fn open_gemini_voice(
     }
     let deadline = voice_deadline(consent, &budget, &options)?;
     let key = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
-    let socket = connect(&Endpoint::gemini(), &key, deadline, &|| options.cancel.is_cancelled())
-        .map_err(ConnFault::Transport)?;
+    let socket = connect_voice(&Endpoint::gemini(), &key, deadline, &options)?;
     drop(key);
     VoiceConnection::open_gemini(socket, consent, setup, budget, options)
 }
@@ -283,10 +285,7 @@ pub(super) fn open_openrouter_voice(
     needs_task(consent, &setup)?;
     let deadline = voice_deadline(consent, &budget, &options)?;
     let key = Arc::new(resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?);
-    let socket = connect(&Endpoint::openrouter(), &key, deadline, &|| {
-        options.cancel.is_cancelled()
-    })
-    .map_err(ConnFault::Transport)?;
+    let socket = connect_voice(&Endpoint::openrouter(), &key, deadline, &options)?;
     let scribe = Box::new(words::Writer::new(key, options.cancel.clone()));
     VoiceConnection::open_openrouter(socket, scribe, consent, setup, budget, options)
 }
@@ -329,6 +328,17 @@ pub(crate) fn proxy_trouble(host: &str) -> Option<&'static str> {
     })
 }
 
+/// As [`connect`]. The waits for this socket end when the voice has something to send or stops.
+fn connect_voice(
+    endpoint: &Endpoint,
+    key: &Credential,
+    deadline: Instant,
+    options: &Options,
+) -> Result<WinHttpSocket, ConnFault> {
+    let cancelled = || options.cancel.is_cancelled();
+    connect_by(endpoint, key, deadline, &cancelled, options.cancel.bell()).map_err(ConnFault::Transport)
+}
+
 /// Opens the WebSocket to `endpoint` with the key the app authorized for it. Call only after the person's consent
 /// and the app's gate; nothing here reads settings or keys.
 pub(crate) fn connect(
@@ -336,6 +346,16 @@ pub(crate) fn connect(
     credential: &Credential,
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
+) -> Result<WinHttpSocket, TransportFault> {
+    connect_by(endpoint, credential, deadline, cancelled, &Bell::default())
+}
+
+fn connect_by(
+    endpoint: &Endpoint,
+    credential: &Credential,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+    bell: &Bell,
 ) -> Result<WinHttpSocket, TransportFault> {
     let proxy = match proxy::way(endpoint.host(), HTTPS_PORT) {
         Way::Direct => None,
@@ -349,7 +369,7 @@ pub(crate) fn connect(
         answer: Duration::from_secs(8),
         proxy,
     };
-    connect_to(&place, endpoint, credential, deadline, cancelled)
+    connect_to(&place, endpoint, credential, deadline, cancelled, bell)
 }
 
 fn connect_to(
@@ -358,6 +378,7 @@ fn connect_to(
     credential: &Credential,
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
+    bell: &Bell,
 ) -> Result<WinHttpSocket, TransportFault> {
     let check = || {
         if cancelled() {
@@ -482,15 +503,21 @@ fn connect_to(
     let (tx, rx) = mpsc::sync_channel(QUEUE);
     let stopping = Arc::new(AtomicBool::new(false));
     let reader = (socket.clone(), stopping.clone());
+    let out = Outbox {
+        messages: tx,
+        bell: bell.clone(),
+        _end: RingAtEnd(bell.clone()),
+    };
     let binary = endpoint.service() == Service::Gemini;
     std::thread::Builder::new()
         .name("vayun-realtime-recv".into())
-        .spawn(move || read(&reader.0, &reader.1, &tx, MAX_FRAME, binary))
+        .spawn(move || read(&reader.0, &reader.1, &out, MAX_FRAME, binary))
         .map_err(|_| TransportFault::Failed)?;
     Ok(WinHttpSocket {
         endpoint: endpoint.clone(),
         socket,
         messages: Some(rx),
+        bell: bell.clone(),
         stopping,
         max_message: MAX_FRAME,
         closed: false,
@@ -625,8 +652,25 @@ fn closed_as_refused(socket: &Socket) -> Option<TransportFault> {
     refusal(status).filter(|_| error == 0)
 }
 
+/// Where the reader leaves what came. The owner is woken for each, and once more when the reader ends.
+struct Outbox {
+    messages: mpsc::SyncSender<Message>,
+    bell: Bell,
+    // The last field: it rings when the channel is already closed.
+    _end: RingAtEnd,
+}
+
+impl Outbox {
+    /// Waits while it is full. False: the owner is gone.
+    fn put(&self, message: Message) -> bool {
+        let taken = self.messages.send(message).is_ok();
+        self.bell.ring();
+        taken
+    }
+}
+
 /// The reader thread: whole, bounded, strict UTF-8 messages to the owner until the first fault or close.
-fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, max: usize, takes_binary: bool) {
+fn read(socket: &Socket, stopping: &AtomicBool, out: &Outbox, max: usize, takes_binary: bool) {
     let mut chunk = vec![0u8; CHUNK];
     let mut message = Assembly::new(max, takes_binary);
     while !stopping.load(Ordering::Acquire) {
@@ -654,7 +698,7 @@ fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, 
             match message.take(kind, &chunk[..got]) {
                 Ok(None) => None,
                 Ok(Some(text)) => {
-                    if tx.send(Ok(text)).is_err() {
+                    if !out.put(Ok(text)) {
                         return; // the owner is gone
                     }
                     None
@@ -667,7 +711,7 @@ fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, 
         };
         if let Some(fault) = fault {
             message.bytes.fill(0);
-            let _ = tx.send(Err(fault));
+            out.put(Err(fault));
             return;
         }
     }
@@ -711,19 +755,28 @@ impl Transport for WinHttpSocket {
         if self.closed {
             return Err(TransportFault::Closed);
         }
-        let wait = deadline.saturating_duration_since(Instant::now());
-        match self.messages.as_ref().ok_or(TransportFault::Closed)?.recv_timeout(wait) {
+        let messages = self.messages.as_ref().ok_or(TransportFault::Closed)?;
+        let mut came = messages.try_recv();
+        if let Err(mpsc::TryRecvError::Empty) = came {
+            self.bell.wait(deadline.saturating_duration_since(Instant::now()));
+            came = messages.try_recv();
+        }
+        match came {
             Ok(Ok(text)) => Ok(Some(text)),
             Ok(Err(fault)) => {
                 self.close();
                 Err(fault)
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(mpsc::TryRecvError::Disconnected) => {
                 self.close();
                 Err(TransportFault::Closed)
             }
         }
+    }
+
+    fn hears(&self, bell: &Bell) -> bool {
+        self.bell.is(bell)
     }
 
     /// Sends the close frame. The reader ends on the server's own, or when WinHTTP cancels its receive after

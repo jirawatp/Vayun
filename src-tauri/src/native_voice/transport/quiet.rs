@@ -54,6 +54,10 @@ fn pair() -> (WinHttpSocket, TcpStream) {
 }
 
 fn pair_as(endpoint: &Endpoint) -> (WinHttpSocket, TcpStream) {
+    pair_by(endpoint, &Bell::default())
+}
+
+fn pair_by(endpoint: &Endpoint, bell: &Bell) -> (WinHttpSocket, TcpStream) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let place = Place {
         host: "127.0.0.1",
@@ -65,7 +69,7 @@ fn pair_as(endpoint: &Endpoint) -> (WinHttpSocket, TcpStream) {
     let service = thread::spawn(move || upgraded(&listener));
     let key = Credential::new("x".repeat(16)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let socket = connect_to(&place, endpoint, &key, deadline, &|| false).unwrap();
+    let socket = connect_to(&place, endpoint, &key, deadline, &|| false, bell).unwrap();
     (socket, service.join().unwrap())
 }
 
@@ -147,4 +151,57 @@ fn gemini_closing_over_a_value_is_told_from_a_refused_key_and_from_any_other_end
     assert_eq!(ends(&gemini, 1011), TransportFault::Closed);
     // The others say it in a message of their own.
     assert_eq!(ends(&Endpoint::openai(), 1007), TransportFault::Closed);
+}
+
+/// Shorter than the waits here, so one that nobody ended shows.
+const AT_ONCE: Duration = Duration::from_millis(1500);
+const LONG: Duration = Duration::from_secs(5);
+
+#[test]
+fn a_wait_ends_at_once_for_a_message_a_ring_and_the_services_end() {
+    let _alone = alone();
+    let bell = Bell::default();
+    let (mut socket, mut service) = pair_by(&Endpoint::openai(), &bell);
+    assert!(socket.hears(&bell) && !socket.hears(&Bell::default()));
+    let mut waited = |act: &mut (dyn FnMut() + Send)| {
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                act();
+            });
+            let began = Instant::now();
+            let came = socket.recv(began + LONG);
+            assert!(began.elapsed() < AT_ONCE, "it came after {:?}", began.elapsed());
+            came
+        })
+    };
+    let hello = Ok(Some("{\"n\":1}".into()));
+    assert_eq!(waited(&mut || service.write_all(&text("{\"n\":1}")).unwrap()), hello);
+    assert_eq!(waited(&mut || bell.ring()), Ok(None));
+    let end = waited(&mut || service.write_all(&[0x88, 2, 0x03, 0xE8]).unwrap());
+    assert_eq!(end, Err(TransportFault::Closed));
+}
+
+#[test]
+fn a_burst_larger_than_the_queue_comes_whole_and_in_order_to_one_that_was_asleep() {
+    let _alone = alone();
+    let bell = Bell::default();
+    let (mut socket, mut service) = pair_by(&Endpoint::openai(), &bell);
+    let burst: Vec<u8> = (0..QUEUE * 5).flat_map(|n| text(&format!("{{\"n\":{n}}}"))).collect();
+    let sender = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        service.write_all(&burst).unwrap();
+        service
+    });
+    let began = Instant::now();
+    let mut next = 0;
+    while next < QUEUE * 5 {
+        // A ring for a message that was taken already may end one wait for nothing.
+        if let Some(message) = socket.recv(Instant::now() + LONG).unwrap() {
+            assert_eq!(message, format!("{{\"n\":{next}}}"));
+            next += 1;
+        }
+        assert!(began.elapsed() < LONG, "only {next} came");
+    }
+    drop(sender.join().unwrap());
 }

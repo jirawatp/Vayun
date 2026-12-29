@@ -64,8 +64,6 @@ const MAX_COMMAND: usize = 256 * 1024;
 const CONVERSATIONS: usize = 2;
 /// The longest id of a task or a question that a line may carry.
 const MAX_ID: usize = 256;
-/// How long one look at the network may keep what is to be sent waiting.
-const POLL: Duration = Duration::from_millis(10);
 
 const CAPPED: &str = "Cloud voice turned off: it reached $5.00 in the last hour";
 const NO_KEY: &str = "GPT Realtime needs an OpenAI API key. Add one in Settings, then turn voice on again.";
@@ -328,8 +326,7 @@ impl Studio for Local {
         budget: Budget,
         cancel: &Cancel,
     ) -> Result<VoiceConnection<Self::Socket>, (Unreached, &'static str)> {
-        let mut options = Options::new(cancel.clone());
-        options.limits.poll = POLL;
+        let options = Options::new(cancel.clone());
         // The person's own switches gave this consent.
         let consent = Consent {
             cloud_voice: true,

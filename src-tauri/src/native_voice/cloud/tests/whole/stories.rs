@@ -253,9 +253,9 @@ fn a_connection_lost_in_a_sentence_leaves_the_task_to_the_person() {
     house.hears(&[START, LONG, SPEECH]);
     house.event("paused");
     house.stage.sent("input_audio_buffer.append", 1);
-    house.stage.server.lock().unwrap().gone = true;
+    house.stage.gone(true);
     house.until(|e| e["type"] == "live_voice" && e["connected"] == false);
-    house.stage.server.lock().unwrap().gone = false;
+    house.stage.gone(false);
     house.hears(&[SPEECH, END]);
     house.until(|e| e["type"] == "paused" && e["reason"] == "Paused by voice");
     none_of(

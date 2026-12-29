@@ -79,7 +79,8 @@ fn ask(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Option<bool> {
         proxy: Some(Proxy::here(port)),
     };
     // It always fails: this end hangs up once it has the CONNECT.
-    let _ = Credential::new(MADE_UP.into()).map(|key| connect_to(&place, &Endpoint::openai(), &key, until, cancelled));
+    let _ = Credential::new(MADE_UP.into())
+        .map(|key| connect_to(&place, &Endpoint::openai(), &key, until, cancelled, &Bell::default()));
     over.store(true, Ordering::Release);
     let head = heard.join().ok()??;
     let holds = |text: &[u8]| head.windows(text.len()).any(|part| part == text);
