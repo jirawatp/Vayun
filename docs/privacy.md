@@ -323,8 +323,8 @@ applies to the bar and to an approved MCP task, in front, in one background wind
 
 - **What goes.** The app's name, the size of the window, and for each control in view its kind, name, state, place and
   the text in fields and lists. That can be a document, a message or a file name. If the app reports no controls, or none
-  of its page yet, the text that Windows recognizes in the window goes instead, and the list says so. At most 12,000 characters go with
-  one request. No picture goes along.
+  of its page yet, the text that Windows recognizes in the window goes instead, and the list says so. At most 12,000
+  characters go with one request. No picture goes along.
 - **What does not.** The value of a password field and its length are never read. Your saved keys and known key formats
   are taken out first. Nothing is read from Vayun's own windows or from a window you did not approve. A dialog or menu
   that the app opened from the approved window can be a part of what it reports.
@@ -561,7 +561,8 @@ build without Python the text is a list of the controls that the app reports to 
   Private mode only the picked app is read.
 - **Decision model.** From a window in front the existing rules below apply. Of a covered window it gets nothing.
 
-An app that reports no controls, or none of its page yet, is read with the installed Windows OCR engine, and the answer says so. The compatibility
+An app that reports no controls, or none of its page yet, is read with the
+installed Windows OCR engine, and the answer says so. The compatibility
 build always reads this way. A plan's full text read then
 returns the lines and a digest to the requesting MCP process. An image read
 for Vision returns only the caption and PNG. OCR does not
@@ -804,8 +805,8 @@ After a local approval the calling MCP client can receive the selected
 window's image, its [controls](#optional-rust-agent-on-windows) or text from Windows OCR, or image and text. Check that the intended
 document is in front. The caller can pass its result to its own model.
 Each input requires a new approval and must match the previous read.
-With **Send input directly to controls (Windows)** on, the build without Python reads and controls a background window of that app
-instead, with the questions and limits of
+With **Send input directly to controls (Windows)** on, the build without
+Python reads and controls a background window of that app instead, with the questions and limits of
 [directed background input](rust-migration.md#directed-background-input-on-windows). The client can then get
 what other windows cover.
 The native worker cannot request model credentials or use the Decision
@@ -1534,8 +1535,8 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   started yourself, an agent learns only that the task is working, waiting for you, paused or over. No agent gets
   the picture or window text shown with a question, where a guide mark sits on your screen, what voice heard, or
   the keys you use.
-  The bridge, which the Windows build without Python does not have, keeps conversation IDs for the 20 most recent Drive tasks in memory. If you continue one
-  in Vayun, it becomes a local conversation. When an older ID has expired, a follow-up can include the
+  The bridge, which the Windows build without Python does not have, keeps conversation IDs for the 20 most recent
+  Drive tasks in memory. If you continue one in Vayun, it becomes a local conversation. When an older ID has expired, a follow-up can include the
   previous request and summary supplied by the overlay, just as it can after a bridge restart.
   Closing a client releases its socket even when the app has no new events to send.
   The MCP server runs in the Rust executable and starts no Python proxy. On macOS, Linux and in the

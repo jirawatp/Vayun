@@ -11,7 +11,7 @@ pub(super) const PRESS: &str = "element 1 0";
 pub(super) const SWITCH: &str = "element 3 1";
 const FOCUS: &str = "element 4 6";
 
-fn text(content: &[Value]) -> String {
+pub(super) fn text(content: &[Value]) -> String {
     assert_eq!(content[0]["type"], "text");
     content[0]["text"].as_str().unwrap().to_owned()
 }

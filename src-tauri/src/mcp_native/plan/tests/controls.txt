@@ -1,5 +1,5 @@
 Window 3, App: "Notes"
-Source: the controls that the app reports to Windows (UI Automation). A menu or list in a window of its own is not included.
+Source: the controls that the app reports to Windows (UI Automation). A menu or list that opens as a window of its own can be missing.
 Tree: full
 0 window Notes
 	1 button Open file

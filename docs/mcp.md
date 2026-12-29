@@ -224,8 +224,8 @@ Guide. Demo always uses scripted steps. A dry run lists all four steps and
 counts the two simulated reads as completed. No model or real input is used.
 
 In the build without Python, `run_task` works in Act, Guide and Dry run with every task model that you can save in
-Settings, with Private mode, with **Send input directly to controls (Windows)** and with voice on. It needs no launcher variable. Each question
-names the model and what it gets:
+Settings, with Private mode, with **Send input directly to controls (Windows)** and with voice on. It needs no
+launcher variable. Each question names the model and what it gets:
 
 - **A model that accepts images** gets a picture of each window you approve in Act. The provider can be on this PC or
   [elsewhere](privacy.md#window-pictures-for-hosted-models). A hosted one gets it in Guide too. In Private mode a local
@@ -410,7 +410,8 @@ IDs describe the current image and can change. A new label must match at
 the same ID before another step can target it. Changes to the image after
 a visual choice cause the worker to stop. Ordinary image-only reads remain
 available without OCR. For the previous backend, launch the desktop app
-with `VAYUN_NATIVE_DRIVE=0`. The build without Python has no other backend, so there this turns Drive off. See [which sessions qualify](rust-migration.md#windows-foreground-drive).
+with `VAYUN_NATIVE_DRIVE=0`. The build without Python has no other backend, so there
+this turns Drive off. See [which sessions qualify](rust-migration.md#windows-foreground-drive).
 
 In Private mode a plan runs in the selected app only. With directed background
 input it runs in the named background window. The worker checks the one window

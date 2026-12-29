@@ -63,7 +63,8 @@ pub(super) fn open() -> Result<Box<dyn Inside>> {
 
 /// Fills a tree. Another seed is the same window after something changed: 2
 /// moves the first button, 3 renames it, 4 repeats it, 5 disables it, 6
-/// empties the window, and 7 is an app that never answers an action.
+/// empties the window, 7 is an app that never answers an action, and 8 a
+/// browser that has not prepared its page yet.
 fn plant(fake: &Fake, seed: usize) {
     fake.hook(move |_, call, _| (seed == 7 && call == "act").then_some(Fault::Slow));
     if seed == 6 {
@@ -114,6 +115,7 @@ fn plant(fake: &Fake, seed: usize) {
         3 => fake.change(1, |item| item.facts.name = "Delete file".into()),
         4 => drop(fake.button("Open file")),
         5 => fake.change(1, |item| item.facts.enabled = Some(false)),
+        8 => drop(fake.add(Some(0), "document", "", |_| {})),
         _ => {}
     }
 }

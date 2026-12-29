@@ -37,7 +37,7 @@ fn a_list_names_what_can_be_used_with_its_place_and_state() {
         head.starts_with("Window of \"Notes\", 320x280 pixels. The app reports these controls."),
         "{head}"
     );
-    assert!(head.contains("window of its own is not included") && !head.contains(PARTIAL));
+    assert!(head.contains("window of its own can be missing") && !head.contains(PARTIAL));
     let rest: Vec<&str> = lines.collect();
     assert_eq!(rest[0], "2 button \"Save\" [20,20,80,30]");
     assert_eq!(rest[1], "3 button without a name [120,20,30,30]");

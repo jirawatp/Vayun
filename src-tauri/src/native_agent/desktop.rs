@@ -981,7 +981,7 @@ impl Desktop {
         }
         super::input_monitor::before_dispatch()?;
         // With this view a window without any text is no error.
-        let read = json!({"version":1,"kind":"read","app":app,"view":"both"});
+        let read = json!({"version":1,"kind":"read","app":app,"view":"both","words":true});
         let result = Foreground::get()
             .and_then(|window| self.read(window, Some(app), &read, None, None, cancelled))
             .and_then(|_| {
@@ -1057,9 +1057,12 @@ impl Desktop {
         let only_text = data["view"] == "tree";
         let listed = app.is_some() && data["view"] != "image" && !self.lines_only;
         let list = if listed { self.list(&binding, cancel)? } else { None };
-        // A plan has to see all of the window, so half a list is no answer to
-        // it as long as the text can be recognized.
-        let half = only_text && data["full"] == true && list.as_ref().is_some_and(|list| !list.complete());
+        // Without the picture a list that lacks the page says too little, and
+        // the text in the picture says more. A plan has to see all of it.
+        let words = only_text || data["words"] == true;
+        let half = list
+            .as_ref()
+            .is_some_and(|list| words && list.falls_short(data["full"] == true));
         let (mut controls, spare) = if half { (None, list) } else { (list, None) };
         let recognized = listed && self.driver.as_ref().is_some_and(Driver::lists);
         let label = if let Some(name) = app {
@@ -1112,7 +1115,7 @@ impl Desktop {
                             )
                         }
                     }
-                    Err(e) if only_text => {
+                    Err(e) if only_text || spare.is_some() => {
                         let list = spare.ok_or(e)?;
                         let text = list.render(name, self.serial, &image, false);
                         controls = Some(list);

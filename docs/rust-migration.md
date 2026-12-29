@@ -237,12 +237,13 @@ Python gives every model the [accessibility tree](../bridge/openskydive_bridge/p
 name an element by its number. In the `native-runtime` build a model that takes no pictures gets the same kind of
 [list](../src-tauri/src/native_agent/desktop/brief.rs), from the bar and for an MCP `run_task`, in front and in one
 background window. The driver reads it with UI Automation. If the app reports no controls, the model gets the text
-that Windows recognizes in the picture, and the list says so.
+that Windows recognizes in the picture, and the list says so. The same goes for a page that a browser has not prepared
+yet, which is usual for the first read of Chrome, Edge and apps made with them. The next read has its controls.
 
 | Rule | How it is kept |
 | --- | --- |
 | One approved window | The read is tied to the driver session, process, window, title, size and Private app, as a picture is. A background task keeps the window of its first read. The focus does not change. |
-| A bounded list | Number, role, name, state, place and value, at most 12,000 characters. It says when something was left out. A menu or list that opens as a window of its own is not included. |
+| A bounded list | Number, role, name, state, place and value, at most 12,000 characters. It says when something was left out. A menu, list or dialog that the app opened from that window is included only if the app reports it as a part of it. |
 | Password fields | Only that there is one. Neither its value nor its length is read. |
 | Numbers | They count for the read that gave them. Right before the input the driver finds the control again. If its name, role, state or place changed, or it is there twice, nothing goes out. |
 | Input in the background | Only by a number of the read just before. A click presses the control through UI Automation or goes to its place in that window. Text goes only into a numbered text box that already has the focus. The real mouse and keyboard are not used. |
