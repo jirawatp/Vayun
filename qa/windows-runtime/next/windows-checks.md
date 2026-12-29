@@ -313,9 +313,9 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 - **ทำ** สั่ง `gh workflow run tests.yml --ref <ชื่อ branch>` วิธีนี้ไม่ต้องเปิด PR และรันทุกงานใน `tests.yml`
   PR ที่ยังเป็น draft จะข้ามงานเหล่านี้
-- **ต้องได้** `core`, `core-windows` และ `package-windows` เขียว สามงานนี้เปลี่ยนไปในรอบ 22 และยังไม่เคยรันบน GitHub
+- **ต้องได้** `core`, `core-windows`, `core-macos` และ `package-windows` เขียว สี่งานนี้ยังไม่เคยรันบน GitHub
 - **ถ้าไม่ได้** `core` ตก: PR จะรวมเข้า `main` ไม่ได้ `core-windows` ตก: เทียบชื่อเทสกับ B2
-  `package-windows` ตก: เทียบกับ B4 งานนี้รันสคริปต์ใน Windows PowerShell 5.1 ด้วย
+  `package-windows` ตก: เทียบกับ B4 งานนี้รันสคริปต์ใน Windows PowerShell 5.1 ด้วย `core-macos` ตก: ดู O1
 
 ## ส่วนที่ 2 ความปลอดภัย
 
@@ -1266,8 +1266,9 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: ไม่ต้อง
 
 - **ทำ** บน Mac จริง รัน `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib`
-- **ต้องได้** คอมไพล์ได้และผ่านหมด ในรอบ 22 ส่วนนี้ตรวจแค่ว่าคอมไพล์ผ่านสำหรับ Mac รุ่น Apple silicon ไม่เคยรัน
-- **ถ้าไม่ได้** ไม่มีงานไหนบน GitHub คอมไพล์เทส Rust ของ Mac จึงไม่มีที่อื่นบอก ให้จดชื่อเทสหรือ error
+- **ต้องได้** คอมไพล์ได้และผ่านหมด ที่ผ่านมาตรวจแค่ว่าคอมไพล์ผ่านสำหรับ Mac รุ่น Apple silicon ไม่เคยรัน
+  งาน `core-macos` บน GitHub (B14) รันเทสชุดเดียวกัน ถ้างานนั้นเขียวแล้ว ข้ามข้อนี้ได้
+- **ถ้าไม่ได้** จดชื่อเทสหรือ error
 
 ## ที่มาของรายการ
 

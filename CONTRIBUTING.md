@@ -101,6 +101,9 @@ that is never on screen (no model, no input). Run it yourself on a Mac when you 
 `driver-patches` also checks that the patches in `scripts/computer-use-patches` apply to the pinned computer-use
 commit, on Ubuntu (see that folder's README.md).
 
+`core-windows` and `core-macos` run the core's tests on those systems. `core-macos` runs the library tests alone, with
+stand-ins for the front app, the microphone and the permission tools.
+
 `package-windows` runs the PowerShell tests of the Windows packaging scripts and the
 [package audits](native/phase-check/README.md#offline-windows-package-checks) on Windows. No app or installer is built
 there. In PowerShell 7, run one test with `pwsh -NoProfile -File scripts/tests/test_windows_artifact.ps1`. Most of them
