@@ -213,14 +213,11 @@ fn label(text: &[u16], remaining: &mut usize) -> Result<String> {
 
 /// Text and [left, top, width, height] in source image pixels. Do not
 /// silently truncate a frame. An incomplete set could hide a duplicate.
-pub(super) fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
-    lines_until(png, size, &|| false)
-}
-
-/// The same, given up at a stop that the caller knows of. Not every caller may
-/// ask the input monitor here: the counter can move once more after a click of
-/// our own, and only the caller can tell that from a touch.
-pub(super) fn lines_until(png: &[u8], size: [u32; 2], stop: &dyn Fn() -> bool) -> Result<Vec<Line>> {
+///
+/// Given up at a stop that the caller knows of. Not every caller may ask the
+/// input monitor here: the counter can move once more after a click of our
+/// own, and only the caller can tell that from a touch.
+pub(super) fn lines(png: &[u8], size: [u32; 2], stop: &dyn Fn() -> bool) -> Result<Vec<Line>> {
     let until = Instant::now() + LIMIT;
     flat(&pixels(png, size)?, size, until, stop)
 }
@@ -239,9 +236,9 @@ fn flat(rgb: &[u8], size: [u32; 2], until: Instant, stop: &dyn Fn() -> bool) -> 
 }
 
 /// The same reading with a place for each word. A menu bar is one line.
-pub(super) fn words(png: &[u8], size: [u32; 2]) -> Result<Vec<Vec<Line>>> {
+pub(super) fn words(png: &[u8], size: [u32; 2], stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Line>>> {
     let until = Instant::now() + LIMIT;
-    scan(&pixels(png, size)?, size, true, until, &|| false)
+    scan(&pixels(png, size)?, size, true, until, stop)
 }
 
 fn scan(rgb: &[u8], size: [u32; 2], split: bool, until: Instant, stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Line>>> {
@@ -380,6 +377,10 @@ pub(crate) mod tests {
         "QE9EAnoiEtATkYCeiAT0RCSgJyIBPREJ/AfyK0CPNcLWAAAAAABJRU5ErkJggg==",
     );
 
+    fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
+        super::lines(png, size, &|| false)
+    }
+
     #[test]
     fn rejects_wrong_image_size_before_starting_windows_ocr() {
         let png = STANDARD.decode(SAMPLE).unwrap();
@@ -490,7 +491,7 @@ pub(crate) mod tests {
     #[ignore = "requires an installed Windows English OCR language pack, synthetic pixels only"]
     fn a_synthetic_word_has_a_place_of_its_own() {
         let png = STANDARD.decode(SAMPLE).unwrap();
-        let found = words(&png, [182, 68]).unwrap();
+        let found = words(&png, [182, 68], &|| false).unwrap();
         let open = |(text, [x, y, w, h]): &Line| text.eq_ignore_ascii_case("OPEN") && x + w <= 182 && y + h <= 68;
         assert!(found.iter().flatten().any(open));
     }

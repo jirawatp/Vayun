@@ -178,9 +178,11 @@ impl Desktop {
         let seen = self.seen.take();
         let bytes = self.finish_request(result, cancelled)?.bytes;
         let seen = seen.ok_or(STALE)?;
-        let words = super::super::ocr::words(&bytes, [seen.image.width, seen.image.height])?;
+        let stop = || super::check_cancel(cancelled).is_err();
+        let words = super::super::ocr::words(&bytes, [seen.image.width, seen.image.height], &stop);
         drop(bytes);
         super::check_cancel(cancelled)?;
+        let words = words?;
         seen.window.check()?;
         let Some([x, y, w, h]) = place(&words, name) else {
             return Ok(None);

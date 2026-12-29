@@ -831,7 +831,7 @@ fn image_caption(app: &str, window: u64, [width, height]: [u32; 2]) -> String {
 #[cfg(all(windows, test))]
 pub(crate) fn synthetic_observation(png: &[u8], size: [u32; 2]) -> (String, String) {
     use ring::digest::{digest, SHA256};
-    let index = visual::Index::new(super::ocr::lines(png, size).unwrap(), size).unwrap();
+    let index = visual::Index::new(super::ocr::lines(png, size, &|| false).unwrap(), size).unwrap();
     let [x, y] = index.point(1).unwrap();
     assert!(x > 0 && y > 0 && (x as u32) < size[0] && (y as u32) < size[1]);
     let hash = digest(&SHA256, png);
@@ -1236,7 +1236,8 @@ impl Desktop {
                 let scan = cached.map_or_else(
                     || {
                         let size = [width, height];
-                        visual::Index::new(super::ocr::lines(&bytes, size)?, size)
+                        let lines = super::ocr::lines(&bytes, size, &|| check_cancel(cancel).is_err())?;
+                        visual::Index::new(lines, size)
                     },
                     Ok,
                 );

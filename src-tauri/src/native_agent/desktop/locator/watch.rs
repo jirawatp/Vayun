@@ -74,8 +74,9 @@ impl Sample {
         let size = [image.width, image.height];
         let [_, _, width, height] = image.rect;
         let scale = (f64::from(width) / f64::from(size[0])).min(f64::from(height) / f64::from(size[1]));
-        let lines = ocr::lines(&bytes, size)?;
+        let lines = ocr::lines(&bytes, size, &|| active(cancel, deadline).is_err());
         active(cancel, deadline)?;
+        let lines = lines?;
         let position = infer(pixels)?;
         active(cancel, deadline)?;
         if !in_scope(size, scale, position) {

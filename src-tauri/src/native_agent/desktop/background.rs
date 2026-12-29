@@ -593,7 +593,9 @@ impl Desktop {
             }
         }
         let size = [image.width, image.height];
-        match ocr::lines(bytes, size).and_then(|lines| visual::Index::new(lines, size)) {
+        let lines = ocr::lines(bytes, size, &|| check_cancel(cancel).is_err());
+        check_cancel(cancel)?;
+        match lines.and_then(|lines| visual::Index::new(lines, size)) {
             Ok(index) => {
                 let mut text = index.render_background(app, serial, image.fingerprint());
                 if self.driver.as_ref().is_some_and(Driver::lists) {
