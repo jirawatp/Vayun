@@ -32,17 +32,14 @@ Vayun 在一个小面板中展示桌面智能体准备执行的操作。你可�
 
 ## 快速开始
 
-使用 Windows x64，准备好 Git、Node.js 和 npm、uv、带 MSVC 工具链的 Rust、Visual Studio C++ 生成工具、
+使用 Windows x64，准备好 Git、Node.js 和 npm、带 MSVC 工具链的 Rust、Visual Studio C++ 生成工具、
 Windows SDK 和 WebView2。打开一个新的 PowerShell 窗口。已有源码时，请跳过前两行，
-在 `vayun/preview` 分支的仓库根目录操作。如果 `bridge/.venv` 中已有 Python 3.12 环境，
-请跳过 `uv venv` 这一行。安装开发依赖需要联网。
+在 `vayun/preview` 分支的仓库根目录操作。安装开发依赖需要联网。
 
 ```powershell
 git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git
 Set-Location Vayun
 npm ci
-uv venv --python 3.12 bridge/.venv
-uv pip install --python bridge/.venv -e 'bridge[dev,live]'
 $env:VAYUN_FAKE='1'
 $env:VAYUN_HOME="$PWD/build/demo-home"
 npm run tauri -- dev
@@ -67,7 +64,7 @@ npm run tauri -- dev
 
 在 [Codex、Claude Code 等 MCP 客户端](docs/mcp.md)中，将命令设为编译后的 Vayun 可执行文件的完整路径，
 并加上参数 `--mcp`。MCP 服务直接用 Rust 运行，包括[带检查的计划和视觉选择](docs/mcp.md#sending-several-checked-steps-with-run_plan)。
-Windows 安装包不含 Python。在 macOS、Linux 以及上面这种开发运行方式下，其他桌面模式仍使用 Python。
+Windows 应用（包括从源码运行时）不需要 Python。在 macOS 和 Linux 上，其他桌面模式仍使用 Python。
 如果客户端原来指向 Python 启动器，请更新命令后重新连接。
 
 遇到问题时请参阅[安装检查](docs/setup-check.md)。[性能测量](docs/performance.md)使用模拟数据，

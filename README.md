@@ -32,17 +32,14 @@ On Linux and macOS, look for `OK` next to your installer. Stop if the entry is m
 
 ## Quick start
 
-Use Windows x64 with Git, Node.js and npm, uv, Rust with the MSVC toolchain, Visual Studio C++ Build Tools,
+Use Windows x64 with Git, Node.js and npm, Rust with the MSVC toolchain, Visual Studio C++ Build Tools,
 the Windows SDK and WebView2. Start in a fresh PowerShell window. For an existing checkout, skip the first
-two lines and work from its root on `vayun/preview`. Reuse an existing Python 3.12 environment at
-`bridge/.venv` by skipping the `uv venv` line. Setup downloads development dependencies.
+two lines and work from its root on `vayun/preview`. Setup downloads development dependencies.
 
 ```powershell
 git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git
 Set-Location Vayun
 npm ci
-uv venv --python 3.12 bridge/.venv
-uv pip install --python bridge/.venv -e 'bridge[dev,live]'
 $env:VAYUN_FAKE='1'
 $env:VAYUN_HOME="$PWD/build/demo-home"
 npm run tauri -- dev
@@ -68,9 +65,9 @@ to write its steps and answers in Thai. Voice support depends on the provider. D
 For [Codex, Claude Code and other MCP clients](docs/mcp.md), use the full path to the built
 Vayun executable with `--mcp`. MCP runs in Rust,
 including [checked plans and visual choices](docs/mcp.md#sending-several-checked-steps-with-run_plan).
-The Windows installer has no Python. On macOS, on Linux and in a development run such as
-the one above, other desktop modes still use Python. If your client points to
-the old Python launcher, update its command and reconnect.
+The Windows app runs without Python, in a checkout too. On macOS and Linux other desktop
+modes still use it. If your client points to the old Python launcher, update its command
+and reconnect.
 
 See [Setup checks](docs/setup-check.md) for troubleshooting and [performance measurements](docs/performance.md)
 for synthetic tests. These timings exclude model calls and real desktop input.
