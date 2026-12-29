@@ -1,7 +1,7 @@
 //! Cloud voice beside the task worker, each with its own slot. A conversation
 //! that ends never fails a task, and a task that ends never cuts a conversation.
 //! No key is read and nothing connects before a person's own switch gets here.
-use super::{Admission, Agent, Invocation, Ordering, Worker, VOICE_LOST};
+use super::{Admission, Agent, Invocation, Ordering, Sink, Worker, VOICE_LOST};
 use crate::backend::AgentBackend;
 use crate::native_agent::holds::{TaskControl, TaskNote, VoiceFeed};
 use crate::native_voice::bar::{self, Provider};
@@ -160,12 +160,15 @@ impl Slot {
         running.take().is_some_and(|c| c.on.load(Ordering::SeqCst))
     }
 
-    /// Tells the conversation how a task ended, from the line that says so.
+    /// Gives a line to the page, then tells the conversation how a task ended, from the line that says so. In this
+    /// order: what was said to wait for that end starts at once, and the page starts nothing while a task runs there.
     /// `own`: Agent wrote the line, so no worker told voice of the change.
-    pub(super) fn tee(&self, own: bool) -> impl Fn(&str) + Send + Sync + 'static {
+    pub(super) fn tee(&self, own: bool, page: Sink) -> impl Fn(String) + Send + Sync + 'static {
         let seat = self.seat.clone();
         move |line| {
-            if let Some(note) = ending(line, own) {
+            let note = ending(&line, own);
+            page(line);
+            if let Some(note) = note {
                 // Under the lock, so that nothing arrives after `retire`.
                 seat.lock().unwrap().tell(note);
             }

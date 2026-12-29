@@ -316,6 +316,39 @@ fn a_voice_that_controls_tasks_stays_on_and_hears_the_task() {
     assert!(bench.heard.try_recv().is_err());
 }
 
+/// What was said to wait for the end starts as soon as voice hears of it, and the page takes no start for a task that it
+/// still shows as running.
+#[test]
+fn the_page_learns_of_an_end_before_voice_does() {
+    let mut bench = bench(true);
+    let _talk = bench.talk();
+    let (tx, order) = mpsc::channel();
+    let page = tx.clone();
+    bench.agent.sink = Arc::new(move |line: String| {
+        let event: Value = serde_json::from_str(&line).unwrap();
+        if matches!(event["type"].as_str(), Some("stopped" | "failed")) {
+            let _ = page.send(format!("page {}", event["task"].as_str().unwrap()));
+        }
+    });
+    if let Some(feed) = &mut bench.agent.voice.seat.lock().unwrap().feed {
+        feed.send = Arc::new(move |note| {
+            if let TaskNote::Ended { task, .. } = note {
+                let _ = tx.send(format!("voice {task}"));
+            }
+            true
+        });
+    }
+    let next = || order.recv_timeout(Duration::from_secs(3)).unwrap();
+    // Said by the worker.
+    let drive = json!({"dir":"command","type":"drive","task":"one","mode":"act","text":"Test"});
+    bench.agent.send_remote(&drive.to_string());
+    bench.agent.send(r#"{"dir":"command","type":"stop","task":"one"}"#);
+    assert_eq!([next(), next()], ["page one", "voice one"]);
+    // Said by the Agent, because no worker took it.
+    bench.agent.send(&start("two", "refused"));
+    assert_eq!([next(), next()], ["page two", "voice two"]);
+}
+
 #[test]
 fn the_end_of_the_app_ends_the_task_and_the_conversation_and_asks_nobody() {
     let bench = bench(true);

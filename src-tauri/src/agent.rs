@@ -1111,8 +1111,9 @@ impl Agent {
         #[cfg(all(windows, feature = "native-runtime"))]
         {
             crate::native_agent::conversation::lost(&event);
-            self.voice.tee(true)(&event);
+            self.voice.tee(true, self.sink.clone())(event);
         }
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         (self.sink)(event);
     }
 
@@ -1206,7 +1207,7 @@ impl Agent {
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let tee = self.voice.tee(false);
+        let sink = self.voice.tee(false, sink);
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
                 #[cfg(not(all(windows, feature = "native-runtime")))]
@@ -1224,8 +1225,6 @@ impl Agent {
                     }
                     tracker.received(&line);
                 }
-                #[cfg(all(windows, feature = "native-runtime"))]
-                tee(&line);
                 sink(line);
             }
         };
@@ -1235,7 +1234,7 @@ impl Agent {
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let tee = self.voice.tee(false);
+        let sink = self.voice.tee(false, sink);
         let on_exit = move || {
             flag.store(false, Ordering::SeqCst);
             if current.load(Ordering::SeqCst) != mine {
@@ -1254,10 +1253,7 @@ impl Agent {
             };
             if let Some(event) = failure {
                 #[cfg(all(windows, feature = "native-runtime"))]
-                {
-                    crate::native_agent::conversation::lost(&event);
-                    tee(&event);
-                }
+                crate::native_agent::conversation::lost(&event);
                 sink(event);
             }
             let hook = hook.lock().unwrap().clone();
