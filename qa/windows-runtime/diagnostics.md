@@ -8,7 +8,7 @@ retains its original doctor interface.
 
 ## Measurement scope
 
-[bench_runtime_probe.py](../bench_runtime_probe.py) runs one isolated
+`qa/bench_runtime_probe.py` runs one isolated
 interpreter per variant, once for a cold result and five times with the same
 interpreter and imports for the warm median. Cold starts include harness
 startup through receipt of the first validated result. Warm times measure

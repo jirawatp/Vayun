@@ -45,6 +45,7 @@ READS = {
              "qa/bench_window.py", "qa/bench-window/", "qa/bench_remote_demo.py", "qa/windows-runtime/phase-bench.md",
              ".github/pull_request_template.md", ".github/workflows/build.yml", ".github/workflows/windows-desktop.yml"),
     "core-windows": CORE,
+    "core-macos": CORE,
     "package-windows": PACKAGE_WINDOWS,
     "bridge": (*SCREEN_STREAM, "scripts/computer-use-patches/", "src-tauri/src/app.rs", "qa/live/", "qa/replay/"),
     "bridge-jiuwen": (*BRIDGE, *DRIVER, ".github/workflows/bridge-jiuwen.yml"),

@@ -5,8 +5,8 @@ and gives a verdict for every metric. This page has the steps. The rule and how 
 [docs/performance.md](../../docs/performance.md#compare-two-builds-on-a-pc). No results are recorded here yet: the kit
 was written and tested without a Windows PC.
 
-It takes a few evenings. The PC has to be left alone while it measures: about 3.8 hours for the seven workloads
-of Phase 1 and 4.2 hours for the eight of Phase 2.
+It takes a few evenings. The PC has to be left alone while it measures: about 3.9 hours for the seven workloads
+of Phase 1 and 4.4 hours for the eight of Phase 2.
 
 ## What is measured
 
@@ -15,7 +15,7 @@ network rows are about this PC only: the MCP process and the app talk over it, a
 
 | Point | Metrics | Workload that gives it | What it leaves out |
 | --- | --- | --- | --- |
-| Start | `start_cold_ms` | every one but `question` | The file cache of Windows is not emptied, so this is not the first start after a restart. |
+| Start | `start_cold_ms` | every one but `question` | The first start after a restart. The kit starts each build once before it times anything, so Windows has the files in memory. |
 | Warm start | `start_warm_ms` | `mcp-handoff`, `mcp-drive`, `mcp-decision`, `desktop-demo`, `worker`, `driver-pipe` | |
 | First answer | `client_start_ms` | `desktop-demo`, `window` | The first answer of a model needs a key, so by hand. |
 | Observation | `first_observe_ms`, `observe_new_ms`, `observe_ms`, `labels_missed` | `window`, `mcp-drive`, `desktop-demo`, `worker` | Only `window` looks at a real window. The others use invented ones and show the cost around it. |
@@ -172,7 +172,7 @@ files, but take the folder and not the setup file.
 ## 3. Try one block
 
 Close Vayun from its tray menu, and everything else that works in the background. On a laptop, plug in the charger. Keep
-the PC from sleeping. One block takes 3 to 12 minutes per workload and shows whether both builds run. It is too little for a verdict.
+the PC from sleeping. One block takes 4 to 14 minutes per workload and shows whether both builds run. It is too little for a verdict.
 
 ```powershell
 function Get-VayunFiles {
@@ -189,7 +189,9 @@ $Before = @(Get-VayunFiles)
 With `window`, wait for the small window before you leave. Windows may keep it behind the others. The kit then asks for
 one click into it, and Windows lets it come to the front by itself from then on.
 
-Every line should end in `ok`. A line with `FAILED` names the step and the kind of error. Solve that before a full run.
+Every line should end in `ok`. The first two lines of a workload say "before the first block" and "times not used": each
+build is started once, the end build first, because the first start loads what both share. A line with `FAILED` names the
+step and the kind of error, and counts in every line. Solve that before a full run.
 
 Then check that the trial left the files of an installed Vayun alone. The last command must print nothing.
 

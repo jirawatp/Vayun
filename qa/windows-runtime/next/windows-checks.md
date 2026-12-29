@@ -287,9 +287,10 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 ### B12 งานตรวจไดรเวอร์บนเครื่องของ GitHub
 
-ขออนุญาต: ต้อง เพราะเริ่มได้เมื่อมี PR หรือไฟล์นี้อยู่ใน `main` ทางที่กระทบน้อยสุดคือ draft PR เข้า `vayun/preview`
+ขออนุญาต: เน็ต (branch ต้องอยู่บน GitHub แล้ว) ไม่ต้องเปิด PR
 
-- **ทำ** ให้ workflow `windows-desktop` รันหนึ่งครั้ง ที่นั่นใช้เมาส์และจอจริงได้โดยไม่แตะเครื่องคุณ
+- **ทำ** ดูงาน `windows-desktop` ในรอบที่ B14 สั่ง ที่นั่นใช้เมาส์และจอจริงได้โดยไม่แตะเครื่องคุณ
+  สั่งไฟล์ `windows-desktop.yml` ตรง ๆ ได้เมื่อไฟล์นี้อยู่ใน `main` แล้วเท่านั้น
 - **ต้องได้** เขียวภายใน 60 นาที เทสที่ขึ้น `skipped` ได้มีสองข้อในรายการ `MaySkip` เท่านั้น ให้ดูกลุ่มนี้ก่อน
   - `a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected`
   - `joined::takeover`, `joined::beside`, `joined::screen`
@@ -312,10 +313,11 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: เน็ต (branch ต้องอยู่บน GitHub แล้ว)
 
 - **ทำ** สั่ง `gh workflow run tests.yml --ref <ชื่อ branch>` วิธีนี้ไม่ต้องเปิด PR และรันทุกงานใน `tests.yml`
+  รวมงานตรวจไดรเวอร์ `windows-desktop` (B12) ด้วย
   PR ที่ยังเป็น draft จะข้ามงานเหล่านี้
-- **ต้องได้** `core`, `core-windows` และ `package-windows` เขียว สามงานนี้เปลี่ยนไปในรอบ 22 และยังไม่เคยรันบน GitHub
+- **ต้องได้** `core`, `core-windows`, `core-macos` และ `package-windows` เขียว สี่งานนี้ยังไม่เคยรันบน GitHub
 - **ถ้าไม่ได้** `core` ตก: PR จะรวมเข้า `main` ไม่ได้ `core-windows` ตก: เทียบชื่อเทสกับ B2
-  `package-windows` ตก: เทียบกับ B4 งานนี้รันสคริปต์ใน Windows PowerShell 5.1 ด้วย
+  `package-windows` ตก: เทียบกับ B4 งานนี้รันสคริปต์ใน Windows PowerShell 5.1 ด้วย `core-macos` ตก: ดู O1
 
 ## ส่วนที่ 2 ความปลอดภัย
 
@@ -1208,7 +1210,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 ขออนุญาต: เน็ต (สร้างรุ่นเก่า)
 
-- **ทำ** สร้างรุ่นต้น Phase 1 (`70aabdfafb1513f54b5112568661c4c000f26b0c`) กับแพ็กเกจใหม่ใน B9 แล้วทำข้อ 3 ของ phase-bench.md สองคำสั่ง (7 ถึง 14 นาทีต่อบล็อก)
+- **ทำ** สร้างรุ่นต้น Phase 1 (`70aabdfafb1513f54b5112568661c4c000f26b0c`) กับแพ็กเกจใหม่ใน B9 แล้วทำข้อ 3 ของ phase-bench.md สองคำสั่ง (4 ถึง 14 นาทีต่องาน)
 - **ต้องได้** ทุกบรรทัดจบด้วย `ok` `Compare-Object` ไม่พิมพ์อะไร ค่า `io_read`, `handles_*` และ `cpu_*` ใน JSON ไม่ว่างและไม่เป็นศูนย์
   ทุกแถว `gpu_*` มีค่าในงาน `desktop-demo` ไม่มีโฟลเดอร์ `build\vayun-phase-*` เหลือ
 - **ถ้าไม่ได้** ชุดวัดใช้ไม่ได้บนเครื่องนี้ บรรทัด `FAILED` บอกขั้นที่พัง แก้ก่อนวัดเต็ม
@@ -1223,7 +1225,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 ### X3 วัดเต็ม Phase 1
 
-ขออนุญาต: ไม่ต้อง (ราว 3.7 ชั่วโมง)
+ขออนุญาต: ไม่ต้อง (ราว 3.9 ชั่วโมง)
 
 - **ทำ** ทำข้อ 4 และ 5 ของ phase-bench.md โดยใช้ `$Phase = 1`
 - **ต้องได้** การเทียบจบด้วย 0 คือทุกค่าดีกว่ารุ่นต้น
@@ -1232,7 +1234,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 ### X4 วัดเต็ม Phase 2
 
-ขออนุญาต: เน็ต (สร้างรุ่นเก่า) การวัดใช้ราว 4.3 ชั่วโมง
+ขออนุญาต: เน็ต (สร้างรุ่นเก่า) การวัดใช้ราว 4.4 ชั่วโมง
 
 - **ทำ** สร้างรุ่นต้น `1914c1e5168b2acd054f0b2a4dd48a9870348100` ตามหัวข้อ [Phase 2](../phase-bench.md#phase-2) ด้วย `build\native-deps-01` ชุดเดิมที่ยังมีไดรเวอร์ C#
   แล้วทำเหมือน X3 โดยใช้ `$Phase = 2`
@@ -1266,8 +1268,9 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: ไม่ต้อง
 
 - **ทำ** บน Mac จริง รัน `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib`
-- **ต้องได้** คอมไพล์ได้และผ่านหมด ในรอบ 22 ส่วนนี้ตรวจแค่ว่าคอมไพล์ผ่านสำหรับ Mac รุ่น Apple silicon ไม่เคยรัน
-- **ถ้าไม่ได้** ไม่มีงานไหนบน GitHub คอมไพล์เทส Rust ของ Mac จึงไม่มีที่อื่นบอก ให้จดชื่อเทสหรือ error
+- **ต้องได้** คอมไพล์ได้และผ่านหมด ที่ผ่านมาตรวจแค่ว่าคอมไพล์ผ่านสำหรับ Mac รุ่น Apple silicon ไม่เคยรัน
+  งาน `core-macos` บน GitHub (B14) รันเทสชุดเดียวกัน ถ้างานนั้นเขียวแล้ว ข้ามข้อนี้ได้
+- **ถ้าไม่ได้** จดชื่อเทสหรือ error
 
 ## ที่มาของรายการ
 

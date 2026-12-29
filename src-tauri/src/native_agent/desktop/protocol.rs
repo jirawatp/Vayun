@@ -1259,6 +1259,19 @@ mod tests {
                 Dispatch::Driver(expected, None)
             );
         }
+        // The approved text goes to the clipboard as it is. The driver only gets the keys.
+        let request = json!({"version":1,"kind":"paste","app":"edit","text":"one\ntwo"});
+        let Action::Write(Some("edit"), input) = Action::parse(&request).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(input, Input::Paste("one\ntwo")));
+        assert_eq!(
+            image.intent(json!({}), input, true).unwrap(),
+            Dispatch::Driver(
+                json!({"kind":"key","globalInput":true,"parameters":{"key":"ctrl+v"}}),
+                None
+            )
+        );
         for request in [
             json!({"kind":"read","view":"tree"}),
             json!({"version":1,"kind":"launch","app":"edit"}),

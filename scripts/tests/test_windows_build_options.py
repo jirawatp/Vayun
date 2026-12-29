@@ -69,21 +69,41 @@ class WindowsBuildOptions(unittest.TestCase):
         self.assertEqual(rules["windows"], others["windows"])
         self.assertEqual(rules["permissions"], ["core:event:default"])
         # tests/tauriCommands.test.ts looks at what the pages call.
-        # Tauri's own tool passes the setting on. Plain Cargo needs the variable.
-        native = (ROOT / "scripts/build-windows-native-runtime.ps1").read_text(encoding="utf-8")
-        self.assertLess(native.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"), native.index("cargo build"))
-        self.assertIn("$env:REMOVE_UNUSED_COMMANDS = $UnusedBefore", native.split("} finally {", 1)[1])
+        # Tauri's own tool passes the setting on. Plain Cargo needs the variable. vayun-mcp has no page and none of
+        # these commands with or without it.
+        for name in ("native-runtime", "demo"):
+            with self.subTest(name):
+                script = (ROOT / f"scripts/build-windows-{name}.ps1").read_text(encoding="utf-8")
+                self.assertLess(script.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"),
+                                script.index("cargo build"))
+                self.assertIn("$env:REMOVE_UNUSED_COMMANDS = $UnusedBefore", script.split("} finally {", 1)[1])
 
     def test_what_the_driver_needs_to_stop_is_loaded_at_its_start(self) -> None:
-        build = (TAURI / "build.rs").read_text(encoding="utf-8")
-        later = set(re.findall(r'"([a-z0-9_]+)"', build.split("const LATER", 1)[1].split("];", 1)[0]))
+        def source(name: str) -> str:
+            return (TAURI / name).read_text(encoding="utf-8")
+
+        build = source("build.rs")
+        later, screen = (set(re.findall(r'"([a-z0-9_-]+)"', build.split(f"const {name}:", 1)[1].split("];", 1)[0]))
+                         for name in ("LATER", "SCREEN"))
         self.assertIn("shell32", later)
-        # Input and windows, processes and pipes, COM for the button list, the lock screen, the display's
-        # power and the network's error codes. Common controls stay too: their version comes from the manifest.
-        self.assertFalse(later & {"user32", "gdi32", "dwmapi", "kernel32", "ntdll", "advapi32", "combase", "ole32", "oleaut32",
-                                  "bcrypt", "bcryptprimitives", "wtsapi32", "powrprof", "ws2_32", "comctl32", "webview2loader"})
+        # With the program: processes and pipes, and the network's error codes.
+        self.assertFalse((later | screen) & {"kernel32", "ntdll", "advapi32", "bcryptprimitives", "ws2_32", "webview2loader"})
+        # Input and windows, COM for the button list, the lock screen and the display's power. `--mcp` leaves them out.
+        needed = {"user32", "gdi32", "dwmapi", "combase", "ole32", "oleaut32", "bcrypt", "wtsapi32", "powrprof"}
+        self.assertFalse(later & needed)
+        self.assertLessEqual(needed, screen)
+        # So the driver and the app load them before anything else, and do not start without them.
+        self.assertIn('println!("cargo:rustc-env=VAYUN_SCREEN_LIBRARIES={}", SCREEN.join(" "));', build)
+        self.assertIn('const NAMES: &str = env!("VAYUN_SCREEN_LIBRARIES");', source("src/libraries.rs"))
+        driver = source("src/desktop_driver/process.rs").split("pub fn run()", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(driver.index("if !crate::libraries::load() {\n        return Some(REFUSED);"), driver.index("stream::run("))
+        self.assertLess(driver.index("crate::libraries::load()"), driver.index("drive()"))
+        app = source("src/app.rs").split("\npub fn run() {", 1)[1]
+        self.assertLess(app.index("mcp_mode::launch"), app.index("if !crate::libraries::load() {"))
+        self.assertLess(app.index("crate::libraries::load()"), app.index("start_async_threads();"))
         # delayimp.lib comes with the MSVC linker only.
-        self.assertIn('if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {\n        delay("vayun", &LATER);', build)
+        self.assertIn('if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {\n'
+                      '        delay("vayun", &[&LATER[..], &SCREEN].concat());', build)
 
     def test_the_check_on_a_real_desktop_starts_for_every_crate_the_driver_uses(self) -> None:
         paths = (ROOT / ".github/workflows/windows-desktop.yml").read_text(encoding="utf-8").split("workflow_dispatch", 1)[0]

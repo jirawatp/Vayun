@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,13 +12,14 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ci_jobs.py"
-EVERY_JOB = {"actionlint", "overlay", "overlay-macos", "overlay-windows", "core", "core-windows", "bridge",
-             "bridge-jiuwen", "bridge-macos", "bridge-linux-stream", "package-windows", "linux-remote-start",
+WORKFLOW = SCRIPT.parents[1] / ".github/workflows/tests.yml"
+EVERY_JOB = {"actionlint", "overlay", "overlay-macos", "overlay-windows", "core", "core-windows", "core-macos",
+             "bridge", "bridge-jiuwen", "bridge-macos", "bridge-linux-stream", "package-windows", "linux-remote-start",
              "qa-demo", "ui-linux-smoke", "driver-patches", "demo-replay"}
 OVERLAY = {"overlay", "overlay-macos", "overlay-windows"}
 APP = {"linux-remote-start", "ui-linux-smoke"}
 BRIDGE = {"bridge", "bridge-jiuwen", "bridge-macos", "bridge-linux-stream"}
-CORE = {"core", "core-windows"}
+CORE = {"core", "core-windows", "core-macos"}
 PACKAGE = {"package-windows"}
 
 
@@ -106,6 +108,29 @@ class CiJobsTest(unittest.TestCase):
         for path, jobs in cases.items():
             with self.subTest(path):
                 self.assertEqual(self.jobs_for(path), jobs)
+
+    def test_the_workflow_has_the_same_jobs_and_each_can_be_skipped_by_its_name(self) -> None:
+        jobs = WORKFLOW.read_text(encoding="utf-8").partition("\njobs:\n")[2]
+        parts = re.split(r"(?m)^  ([\w-]+):$", jobs)
+        found = dict(zip(parts[1::2], parts[2::2], strict=True))
+        found.pop("changes")
+        # No pull request starts this one here: its own workflow has a path filter and also runs on drafts.
+        self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' }}\n", found.pop("windows-desktop"))
+        self.assertEqual(set(found), EVERY_JOB)
+        for name, body in found.items():
+            with self.subTest(name):
+                self.assertIn("    needs: changes\n", body)
+                self.assertIn(f"""if: ${{{{ !cancelled() && !contains(needs.changes.outputs.skip, '"{name}"') }}}}\n""", body)
+
+    def test_a_workflow_this_one_calls_has_a_concurrency_group_of_its_own(self) -> None:
+        caller = WORKFLOW.read_text(encoding="utf-8")
+        called = re.findall(r"uses: \./\.github/workflows/([\w-]+)\.yml", caller)
+        self.assertEqual(sorted(called), ["bridge-jiuwen", "windows-desktop"])
+        for name in called:
+            text = WORKFLOW.with_name(f"{name}.yml").read_text(encoding="utf-8")
+            self.assertIn("  workflow_call:\n", text)
+            # github.workflow is the caller's name in both, so the group would cancel the run that waits for it.
+            self.assertNotIn("${{ github.workflow }}", text, name)
 
     def test_several_files_run_the_jobs_of_each(self) -> None:
         self.assertEqual(self.jobs_for("docs/using.md", "tests/view.test.ts", "scripts/run-times.py"),

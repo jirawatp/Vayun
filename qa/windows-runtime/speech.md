@@ -10,7 +10,7 @@ exercise the original Python implementation.
 
 ## Scope of the comparison
 
-The [runner](../bench_speech.py) starts one isolated host per column
+The runner (`qa/bench_speech.py`) starts one isolated host per column
 under the Windows job limit. The Python reference uses the unmodified
 detectors from `3238487f`. The other four hosts use the same staged
 interpreter with the Windows detector adapter and Rust release DLL.

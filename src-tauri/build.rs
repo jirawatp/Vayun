@@ -55,19 +55,40 @@ fn prepare_mcp() {
 
 /// Windows loads these for `vayun.exe` when a function of theirs is first
 /// called. The desktop driver is the same program and calls none of them before
-/// its first list or picture, most of them never. What it needs to stop, to let
-/// go of a key or button or to see the lock screen loads at the start.
+/// its first list or picture, most of them never.
 /// ws2_32 stays out: finding `WSAGetLastError` late could change the error.
-const LATER: [&str; 9] = [
+const LATER: [&str; 13] = [
+    "comctl32",
     "coremessaging",
     "crypt32",
     "d3d11",
+    "imm32",
+    "ktmw32",
     "msimg32",
+    "propsys",
     "shell32",
     "shlwapi",
     "userenv",
     "version",
     "winhttp",
+];
+
+/// What the desktop driver needs to stop, to let go of a key or button or to
+/// see the lock screen, and the app for its windows. `src/libraries.rs` loads
+/// these at the start of both. `--mcp` runs without them, which only works if
+/// none of the libraries that do load at its start asks for one.
+const SCREEN: [&str; 11] = [
+    "api-ms-win-core-winrt-error-l1-1-0",
+    "api-ms-win-core-winrt-l1-1-0",
+    "bcrypt",
+    "combase",
+    "dwmapi",
+    "gdi32",
+    "ole32",
+    "oleaut32",
+    "powrprof",
+    "user32",
+    "wtsapi32",
 ];
 
 fn delay(program: &str, libraries: &[&str]) {
@@ -79,11 +100,12 @@ fn delay(program: &str, libraries: &[&str]) {
 
 fn main() {
     prepare_mcp();
+    println!("cargo:rustc-env=VAYUN_SCREEN_LIBRARIES={}", SCREEN.join(" "));
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        delay("vayun", &LATER);
+        delay("vayun", &[&LATER[..], &SCREEN].concat());
         // A client with explicit profile paths can run without the shell.
         #[cfg(feature = "mcp-launcher")]
-        delay("vayun-mcp", &["shell32", "combase", "userenv"]);
+        delay("vayun-mcp", &["shell32", "combase", "ole32", "userenv"]);
     }
     // include_image! embeds these at compile time without telling cargo to watch them.
     println!("cargo:rerun-if-changed=icons");

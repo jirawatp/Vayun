@@ -8,7 +8,7 @@ socket, microphone, capture, desktop application or input in these tests.
 ## Boundary and scope
 
 The remaining agent decodes the image and passes packed RGB bytes to
-a synchronous [adapter](../../bridge/windows/pixels.py). Rust receives
+a synchronous adapter (`bridge/windows/pixels.py`). Rust receives
 the positions of text lines. When a block overlaps one, Rust returns
 the line index so the existing worker can present the reason. The
 library has no access to operational controls for a click. The checks
@@ -26,7 +26,7 @@ packages, installer compression and the desktop executable.
 
 ## Fixed comparison
 
-The [runner](../bench_windows_vision.py) reads the original three
+The runner (`qa/bench_windows_vision.py`) reads the original three
 implementations from revision `7f2329500681aa61104c88d803ecac4f47bcb840`.
 A test directory has only the selected Windows modules and the new
 library. The suite checks that imported bridge modules came from this

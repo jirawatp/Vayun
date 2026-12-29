@@ -2835,6 +2835,11 @@ pub fn run() {
         std::process::exit(code);
     }
     #[cfg(windows)]
+    if !crate::libraries::load() {
+        diagnostic!("Vayun: a library of Windows is missing");
+        std::process::exit(1);
+    }
+    #[cfg(windows)]
     start_async_threads();
     let context = tauri::generate_context!();
     check_setup_if_asked(&context);
@@ -3097,7 +3102,8 @@ mod tests {
 
     #[test]
     fn no_command_waits_on_an_async_thread() {
-        let source = include_str!("app.rs");
+        // Git on Windows can check the file out with other line ends.
+        let source = include_str!("app.rs").replace("\r\n", "\n");
         let commands: Vec<_> = source.split("#[tauri::command]\nasync fn ").skip(1).collect();
         assert!(commands.len() >= 16, "{} async commands found", commands.len());
         for command in commands {

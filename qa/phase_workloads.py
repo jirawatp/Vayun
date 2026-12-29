@@ -681,8 +681,11 @@ def reading(values, before, after):
         values[f"{name}_{before}"] = after[name]
 
 
-async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_S, stage=lambda name: None):
-    """One run of one build. Returns its metrics, or raises: a run is whole or it has failed."""
+async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_S, stage=lambda name: None, untimed=False):
+    """One run of one build. Returns its metrics, or raises: a run is whole or it has failed.
+
+    An untimed run ends after its first requests and returns only what must stay at zero.
+    """
     values, seen = {}, []
     job = host.job()
 
@@ -707,11 +710,19 @@ async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_
                 stage("questions")
                 await work.finish(look)
                 await work.quit()
-                return dict(work.times, leftover=await gone(job), net_remote=most(seen, "net_remote"))
+                return dict({} if untimed else work.times, leftover=await gone(job), net_remote=most(seen, "net_remote"))
             values["cpu_start_ms"] = look()["cpu_ms"]
             if kind.attach is not Work.attach:
                 stage("client start")
                 await launch(work.attach(job))
+            if untimed:
+                stage("requests")
+                await work.warm()  # The first look at a window loads as much again as the start.
+                look()
+                stage("close")
+                await work.close()
+                await work.quit()
+                return dict(leftover=await gone(job), net_remote=most(seen, "net_remote"))
             stage("idle")
             await asyncio.sleep(settle)
             before = look()
