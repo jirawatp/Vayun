@@ -1,5 +1,7 @@
 //! One driver for one task. It is on its way while the person still reads the
 //! first question, does every list, look and input of the task, and ends with it.
+//! Only a connected agent often begins the next task at once, with no question
+//! to read first. Its driver waits a moment for that.
 use super::*;
 
 impl<F: Fn(String)> Engine<F> {
@@ -20,6 +22,7 @@ impl<F: Fn(String)> Engine<F> {
 
     /// For a task that was just taken on. The driver gets no question but what it can do, so this needs no yes.
     pub(super) fn make_ready(&mut self, task: &Task) {
+        self.drove = task.drive();
         let uses_one = match &task.route {
             Route::Drive => true,
             // One picture of the window in front has a driver of its own.
@@ -45,9 +48,25 @@ impl<F: Fn(String)> Engine<F> {
 
     /// The task is over, however it ended.
     pub(super) fn end_driver(&mut self) {
+        let waits = self.driver_waits();
         for desktop in self.desktop.iter_mut().chain(self.takeover.other()) {
-            desktop.rest();
+            if waits {
+                desktop.linger();
+            } else {
+                desktop.rest();
+            }
         }
+    }
+
+    /// Whether a driver that worked may stay for the next task. Never in Private mode or after a failure.
+    pub(in crate::native_agent) fn driver_waits(&self) -> bool {
+        self.task.is_none() && self.drove && !self.private
+    }
+
+    /// No other task came in time.
+    pub(in crate::native_agent) fn end_waiting_driver(&mut self) {
+        self.drove = false;
+        self.end_driver();
     }
 
     /// The person reads for long. The first step can start a driver itself.
@@ -66,7 +85,7 @@ impl<F: Fn(String)> Engine<F> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::native_agent::{input_monitor::Monitor, tally};
+    use crate::native_agent::{input_monitor::Monitor, tally, Message};
 
     fn engine(arg: &str) -> Engine<Box<dyn Fn(String)>> {
         let config = Invocation {
@@ -131,6 +150,74 @@ mod tests {
             drop(engine);
             tally::join(None);
             assert!(tally::take(&counted).all_ended(), "{end}");
+        }
+    }
+
+    fn drives(engine: &mut Engine<Box<dyn Fn(String)>>, task: &str) {
+        let begin = json!({"dir":"command","type":"drive","task":task,"text":"Check Notes","mode":"act"});
+        engine.accept(begin, &Arc::default());
+        input_monitor::arm_for_test();
+        let desktop = engine.desktop.as_mut().unwrap();
+        assert!(desktop.names_at_start(Side::Front, &Arc::default()).is_ok());
+    }
+
+    #[test]
+    fn the_driver_of_a_connected_agent_waits_a_moment_for_its_next_task() {
+        let counted = tally::begin();
+        let mut engine = engine("--confirm-all");
+        let mut monitor = Monitor::new(&engine.invocation);
+        for (task, end) in [
+            (
+                "t1",
+                json!({"dir":"command","type":"finish","task":"t1","summary":"Done"}),
+            ),
+            ("t2", json!({"dir":"command","type":"stop","task":"t2"})),
+        ] {
+            drives(&mut engine, task);
+            monitor.accept(
+                &mut engine,
+                Message {
+                    command: end,
+                    cancelled: Arc::default(),
+                },
+            );
+            assert!(engine.task.is_none() && engine.has_driver(), "{task}");
+            // One wake, when it has waited long enough.
+            let wake = monitor.timeout(&engine).unwrap();
+            assert!(
+                wake <= Duration::from_secs(10) && wake > Duration::from_secs(5),
+                "{wake:?}"
+            );
+        }
+        assert_eq!(counted.lock().unwrap().starts(), 1);
+        engine.end_waiting_driver();
+        assert!(!engine.has_driver() && monitor.timeout(&engine).is_none());
+        // It worked, so the next one may start at once.
+        drives(&mut engine, "t3");
+        drop(engine);
+        tally::join(None);
+        let counted = tally::take(&counted);
+        assert!(counted.starts() == 2 && counted.all_ended());
+    }
+
+    #[test]
+    fn no_driver_waits_in_private_mode_or_after_a_failure() {
+        let private = json!({"dir":"command","type":"private_mode","on":true});
+        for ends in [
+            // Private mode during a task, and right after one.
+            vec![private.clone()],
+            vec![json!({"dir":"command","type":"stop","task":"t"}), private],
+            vec![json!({"dir":"command","type":"input_settings","background":true})],
+        ] {
+            let counted = tally::begin();
+            let mut engine = engine("--confirm-all");
+            drives(&mut engine, "t");
+            for end in &ends {
+                engine.accept(end.clone(), &Arc::default());
+            }
+            assert!(engine.task.is_none() && !engine.has_driver(), "{ends:?}");
+            tally::join(None);
+            assert!(tally::take(&counted).all_ended(), "{ends:?}");
         }
     }
 }

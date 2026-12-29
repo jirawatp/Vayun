@@ -400,6 +400,19 @@ impl Desktop {
         }
     }
 
+    /// The task is over, and the next one may begin at once. A driver that works stays for it. What it was asked about
+    /// windows does not.
+    pub(super) fn linger(&mut self) {
+        #[cfg(windows)]
+        match self.driver.as_mut().filter(|driver| driver.works()) {
+            Some(driver) => {
+                driver.forget();
+                self.invalidate();
+            }
+            None => self.rest(),
+        }
+    }
+
     /// Only for tests: the setting is off.
     #[cfg(test)]
     pub(super) fn new() -> Self {

@@ -549,6 +549,11 @@ impl Driver {
         !self.retired
     }
 
+    /// The windows of a task that is over.
+    pub(super) fn forget(&mut self) {
+        self.known.clear();
+    }
+
     /// Its last request got an answer, if only to its cancellation.
     pub(super) fn answers(&self) -> bool {
         !self.unanswered

@@ -34,7 +34,9 @@ nine) had 32 modules in a driver that had answered, and 43 without it. Start, th
 | --- | --- | ---: | ---: | --- | --- |
 | Drivers started for one Act, Guide, Drive or Background task without a local search or clicking run | 2 | 2 | 1 | `whole_path::counts` with the real driver process | Task Manager during a task |
 | Yes to a ready driver and the names of the apps, ms | 2 | 844.9 | 14.6 | Median of 25 under Wine | Time from Allow to the first step |
-| Driver after the end of a task | 2 | up to 60 s | ends with it | The same tests | Task Manager after a task |
+| Drivers started for four tasks of a connected agent in a row | 2 | 1 | 1 | The same tests | Task Manager during the workload `window` of the kit |
+| Driver after the end of a task from the bar | 2 | up to 60 s | ends with it | The same tests | Task Manager after a task |
+| Driver after the end of a task of a connected agent | 2 | up to 60 s | up to 10 s | Tests of the worker | The same |
 | First list of apps, slow shell or none, ms | 2 | 1,000 or 2,500 | 180 | Clock of a test | First task after a restart, with a store app open |
 | Reads of the pipe for a picture of 1.3 MB | 2 | 160 | 21 | Counted by a test | `observe_new_ms` of the workload `window` in the kit |
 | Graphics devices for 10 pictures, every 2nd one missed | 2 | 5 | 1 | Graphics card that counts, in a test | GPU memory in Task Manager |
