@@ -65,8 +65,8 @@ an installer. It uses the notices, `vayun-mcp.exe` and the speech libraries that
 
 The Windows scripts pass [`native-release.toml`](../src-tauri/native-release.toml) to Cargo. It links each program in
 one step (link-time optimization) that leaves out what the program never calls. A plain `cargo build --release` skips
-this step, builds faster and makes a larger program. In a cross build the largest compiler process needed 3.1 GiB of
-memory with and without it, for a library of Windows bindings. The step itself needed 1.8 GiB.
+this step and makes a larger program. In a cross build the largest compiler process needed about 3 GiB of memory with
+and without it, for a library of Windows bindings. The rest of the build stayed at or below 2.1 GiB.
 
 On Windows the app's pages may call the app's own commands and use Tauri's events, nothing else, and the build
 leaves Tauri's other commands out. A page that needs one of them needs its permission in
