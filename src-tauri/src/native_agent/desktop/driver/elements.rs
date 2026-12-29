@@ -187,6 +187,10 @@ impl Driver {
         cancel: &Arc<AtomicBool>,
     ) -> Result<Acted> {
         let operation = self.begin(target, Some(wanted(mark, Some(act), false)), cancel)?;
+        if let Err(reason) = input_monitor::still_quiet() {
+            self.finish(&operation, cancel)?;
+            return Err(reason);
+        }
         if let Err(reason) = check_cancel(cancel).and_then(|()| input_monitor::before_dispatch()) {
             self.retired = true;
             return Err(reason);

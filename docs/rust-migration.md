@@ -1061,7 +1061,8 @@ seconds pauses the task. A look at a window may go on while the hand moves.
 
 With a [conversation](live-voice.md) that controls the task, the same holds for what you say. If you begin to
 speak after your yes and before the input, the step does not run. Once you have finished, the task looks at the
-window again and asks again.
+window again and asks again. The worker checks this when the hand rests, and once more right before the first input
+of the step. A run of clicks checks it before each click and goes on after you have finished.
 
 ### A task beside the person
 

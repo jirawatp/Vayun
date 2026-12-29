@@ -172,6 +172,8 @@ impl Run {
         }
         let intent = live.left_click(position, physical)?;
         active(cancel, until)?;
+        // Each click is held back while the person speaks, also after the first one.
+        input_monitor::quiet()?;
         let result = live.driver.watch_click(intent, guard, cancel, until);
         input_monitor::after_dispatch(result.is_ok());
         result?;
@@ -234,11 +236,17 @@ impl Watch {
         if Instant::now() >= self.until {
             return Err(CLOSED);
         }
-        match &mut source {
-            Source::Live(run) => run.click(cancel, self.until, infer)?,
+        let clicked = match &mut source {
+            Source::Live(run) => run.click(cancel, self.until, infer),
             #[cfg(test)]
-            Source::Fixture => {}
+            Source::Fixture => input_monitor::quiet(),
+        };
+        if clicked == Err(input_monitor::SPOKEN) {
+            // Certainly not sent, so the run can go on.
+            self.source = Some(source);
+            return clicked;
         }
+        clicked?;
         self.remaining = Some(remaining);
         if remaining > 0 {
             self.source = Some(source);

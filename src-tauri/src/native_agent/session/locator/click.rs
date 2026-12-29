@@ -125,8 +125,11 @@ impl<F: Fn(String)> Engine<F> {
             Some(Ok(aside)) => aside,
             None => None,
         };
+        // The last picture is compared once more before the click, and the person may speak meanwhile.
+        input_monitor::begin_step();
+        let ears = self.ears();
         let next = self.click_step(step, cancelled, deadline);
-        drop(aside);
+        drop((ears, aside));
         let current = self.locator_origin() && input_monitor::armed() && !interrupted(cancelled);
         match next {
             Ok(Some((step, question, limit))) if current && Instant::now() < limit => {

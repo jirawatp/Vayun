@@ -55,25 +55,29 @@ fn a_click_on_the_whole_screen_reaches_the_window_that_its_question_named() {
     );
 }
 
-/// The person begins to speak after the yes, while the click waits for their hand to rest.
+/// The person begins to speak after the yes: while the click waits for their hand to rest, or only while the screen is
+/// compared once more.
 #[test]
 fn a_word_said_before_the_click_on_the_screen_keeps_it_back() {
     let Some(mut scene) = Scene::open(false) else { return };
-    let reason = scene.again(|scene| {
-        let click = click(scene, [60, 50])?;
-        scene.desktop.under(&click)?;
-        scene.settled();
-        let asked = std::cell::Cell::new(0);
-        let _ears = input_monitor::listen(move || asked.replace(asked.get() + 1) > 0);
-        let result = scene.desktop.perform(&click, None, &scene.cancel);
-        assert_eq!(count(&scene.settled(), DOWN), 0);
-        match result {
-            Err(input_monitor::SPOKEN) => Ok(input_monitor::SPOKEN),
-            Err(reason) => Err(reason),
-            Ok(_) => panic!("clicked while the person spoke"),
-        }
-    });
-    assert_eq!(reason, input_monitor::SPOKEN);
+    for heard in [1, 2] {
+        let reason = scene.again(|scene| {
+            let click = click(scene, [60, 50])?;
+            scene.desktop.under(&click)?;
+            scene.settled();
+            input_monitor::begin_step();
+            let asked = std::cell::Cell::new(0);
+            let _ears = input_monitor::listen(move || asked.replace(asked.get() + 1) >= heard);
+            let result = scene.desktop.perform(&click, None, &scene.cancel);
+            assert_eq!(count(&scene.settled(), DOWN), 0);
+            match result {
+                Err(input_monitor::SPOKEN) => Ok(input_monitor::SPOKEN),
+                Err(reason) => Err(reason),
+                Ok(_) => panic!("clicked while the person spoke"),
+            }
+        });
+        assert_eq!(reason, input_monitor::SPOKEN, "{heard}");
+    }
 }
 
 #[test]

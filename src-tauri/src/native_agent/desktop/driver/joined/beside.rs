@@ -190,3 +190,44 @@ fn a_store_app_that_the_person_uses_gets_nothing() {
         Ok(())
     });
 }
+
+/// The person begins to speak only while the window is compared once more, after their hand came to rest.
+#[test]
+fn a_word_said_right_before_the_input_keeps_it_back() {
+    // The front is looked at twice before that.
+    for (covered, heard) in [(true, 1), (false, 2)] {
+        let Some(mut scene) = Scene::planted(covered, 1) else {
+            return;
+        };
+        let list = scene.action("read", json!({"view": "tree", "full": true}));
+        let steps = [
+            (scene.picture(), scene.action("click", json!({"x": 70, "y": 60}))),
+            (list, scene.action("click", json!({"element": 1}))),
+        ];
+        for (read, step) in steps {
+            let lines = scene.again(|scene| {
+                scene.perform(&read)?;
+                scene.settled();
+                let driver = scene.driver();
+                input_monitor::begin_step();
+                let asked = std::cell::Cell::new(0);
+                let ears = input_monitor::listen(move || asked.replace(asked.get() + 1) >= heard);
+                let result = scene.perform(&step);
+                drop(ears);
+                let sent = scene.settled();
+                match result {
+                    Err(input_monitor::SPOKEN) => {}
+                    Err(reason) => return Err(reason),
+                    Ok(_) => panic!("{step} was sent while the person spoke: {sent:?}"),
+                }
+                assert!(sent.is_empty() && !input_monitor::may_have_sent(), "{step} {sent:?}");
+                assert_eq!(scene.driver(), driver, "nothing is wrong with the driver");
+                scene.perform(&read)?;
+                scene.settled();
+                scene.perform(&step)?;
+                Ok(scene.settled())
+            });
+            assert!(!lines.is_empty(), "{step}");
+        }
+    }
+}

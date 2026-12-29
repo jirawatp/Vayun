@@ -13,7 +13,10 @@ pub(super) mod takeover;
 pub(super) use ears::{listen, quiet, Listening, SPOKEN};
 pub(super) use free::pausing;
 #[cfg(any(windows, test))]
-pub(super) use settle::{hands_may_move, settle};
+pub(super) use {
+    ears::still_quiet,
+    settle::{hands_may_move, settle},
+};
 
 const POLL: Duration = Duration::from_millis(250);
 const RETIRE: Duration = Duration::from_secs(60);
@@ -477,15 +480,15 @@ mod tests {
         INPUT.set(Some(CLOCK.get()));
     }
 
-    pub(super) fn pressed() -> Option<bool> {
-        PRESS.take()
-    }
     /// From now on the hand moves for so long, while the worker waits for it.
     pub(in crate::native_agent) fn hand_moves(ms: u32) {
         INPUT.set(Some(CLOCK.get()));
         MOVES.set((ms > 0).then_some(CLOCK.get().wrapping_add(ms)));
     }
 
+    pub(super) fn pressed() -> Option<bool> {
+        PRESS.take()
+    }
 
     pub(super) fn clock() -> u32 {
         CLOCK.get()
