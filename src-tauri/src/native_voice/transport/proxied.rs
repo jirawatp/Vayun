@@ -49,14 +49,14 @@ fn past(host: &str) -> Option<TransportFault> {
         panic!("a proxy is set")
     };
     let place = Place {
-        host,
+        host: host.into(),
         port: HTTPS_PORT,
         flags: FLAG_SECURE,
         answer: Duration::from_secs(5),
         proxy: Some(proxy),
     };
     let key = Credential::new(SECRET.into()).unwrap();
-    connect_to(&place, &Endpoint::openai(), &key, soon(), &|| false, &Bell::default()).err()
+    connect_to(place, &Endpoint::openai(), &key, soon(), &|| false, &Bell::default()).err()
 }
 
 #[test]
@@ -113,14 +113,14 @@ fn a_proxy_that_a_socket_cannot_use_is_not_gone_around() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let place = Place {
-        host: "service.test",
+        host: "service.test".into(),
         port: HTTPS_PORT,
         flags: 0,
         answer: Duration::from_secs(1),
         proxy: Some(Proxy::here(listener.local_addr().unwrap().port())),
     };
     let key = Credential::new(SECRET.into()).unwrap();
-    let opened = connect_to(&place, &Endpoint::openai(), &key, soon(), &|| false, &Bell::default());
+    let opened = connect_to(place, &Endpoint::openai(), &key, soon(), &|| false, &Bell::default());
     assert_eq!(opened.err(), Some(TransportFault::Failed));
     assert!(listener.accept().is_err());
 }

@@ -191,3 +191,67 @@ fn a_connection_is_renewed_when_its_time_left_is_over() {
     connection.opened -= voice::RENEW_AFTER;
     assert!(connection.renew_due() && connection.renew_in().is_zero());
 }
+
+/// Refuses to start the first requests, and starts the others. Its answers would ring.
+struct Reluctant {
+    refuses: usize,
+    started: Arc<AtomicUsize>,
+}
+
+impl Scribe for Reluctant {
+    fn url(&self) -> &str {
+        voice::words::URL
+    }
+
+    fn rings(&self, _: &Bell) -> bool {
+        true
+    }
+
+    fn start(&mut self, _: TurnId, _: Vec<u8>, _: Duration) -> Result<(), TransportFault> {
+        if self.refuses > 0 {
+            self.refuses -= 1;
+            return Err(TransportFault::Failed);
+        }
+        self.started.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Option<(TurnId, Result<Vec<u8>, TransportFault>)> {
+        None
+    }
+
+    fn cancel(&mut self) {}
+}
+
+#[test]
+fn a_sentence_is_asked_for_at_once_when_the_ones_before_it_could_not_be() {
+    for (refuses, asked) in [(1, 1), (2, 0)] {
+        let started = Arc::new(AtomicUsize::new(0));
+        let scribe = Box::new(Reluctant {
+            refuses,
+            started: started.clone(),
+        });
+        let cancel = Cancel::default();
+        let service = Service {
+            bell: cancel.bell().clone(),
+            ..Service::default()
+        };
+        service.say(json!({"type": "session.updated"}));
+        let socket = Sleeper(Endpoint::openrouter(), service.clone());
+        let (budget, options) = (Budget::new(1.0), Options::new(cancel));
+        let mut connection =
+            VoiceConnection::open_openrouter(socket, scribe, VOICE_ON, setup(), budget, options)
+                .unwrap();
+        connection.pump_for(Duration::ZERO).unwrap();
+        say_to(&mut connection);
+        say_to(&mut connection);
+        let waits = service.waits();
+        connection.pump_for(Duration::MAX).unwrap();
+        assert_eq!(service.waits() - waits, 1);
+        assert_eq!(started.load(Ordering::Acquire), asked);
+        assert!(
+            connection.desk.unwrap().waiting.is_empty(),
+            "both had their turn before the wait"
+        );
+    }
+}
