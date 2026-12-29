@@ -26,6 +26,9 @@ function Assert-VayunNativeImage([byte[]]$Bytes) {
 # vayun.exe starts itself with each of them.
 $VayunDesktopMarkers = @('--desktop-driver', '--desktop-stream')
 
+# The Demo is built from the same sources and can hold the switches above as well.
+$VayunDemoMarker = 'VAYUN_PORTABLE_RUST_DEMO'
+
 # Files, modules and variables that only a program for the retired Python worker
 # or C# driver has to name. No shipped program has a use for any of them.
 $VayunRetiredReferences = @(
@@ -56,6 +59,7 @@ function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler, [switch]$
     foreach ($Marker in $VayunDesktopMarkers) {
         if ($Desktop -and !$Text.Contains($Marker)) { throw "The app does not hold its desktop driver: $Marker" }
     }
+    if ($Desktop -and $Text.Contains($VayunDemoMarker)) { throw 'The offline Demo cannot take the place of the app.' }
     # Fold the case once. Ignoring it in every search takes several times as long.
     $Folded = $Text.ToLowerInvariant()
     foreach ($Name in $VayunRetiredReferences) {

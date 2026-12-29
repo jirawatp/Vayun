@@ -56,6 +56,10 @@ try {
         Assert-VayunRejection { Assert-VayunExecutable $Fixture -Desktop } "The app does not hold its desktop driver: $Switch"
         Assert-VayunExecutable $Fixture
     }
+    # The Demo has the driver's switches too, and is packaged by a script of its own.
+    Write-VayunFixture $Fixture ([Text.Encoding]::UTF8.GetBytes("$Driver VAYUN_PORTABLE_RUST_DEMO_V1"))
+    Assert-VayunRejection { Assert-VayunExecutable $Fixture -Desktop } 'The offline Demo cannot take the place of the app.'
+    Assert-VayunExecutable $Fixture
     Write-VayunFixture $Fixture ([byte[]]::new(64))
     Assert-VayunExecutable $Fixture
     Assert-VayunRejection { Assert-VayunExecutable $Fixture -Desktop } 'The app does not hold its desktop driver: --desktop-driver'

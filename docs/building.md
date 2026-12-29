@@ -55,8 +55,8 @@ computer without that access, `-Wheel <file>` takes a wheel you copied there, wi
 fetch their packages the first time as well.
 
 The build reads the finished programs without starting them. It fails when `vayun.exe` does not hold its own desktop
-driver, when `vayun.exe` or `vayun-mcp.exe` still names a file of the Python worker or the C# driver of earlier versions
-(such as `python.exe`), when the installer would hold any file other than these eight, and when a program or library is
+driver or is the offline Demo, when `vayun.exe` or `vayun-mcp.exe` still names a file of the Python worker or the C#
+driver of earlier versions (such as `python.exe`), when the installer would hold any file other than these eight, and when a program or library is
 not x64 machine code (a managed .NET image, for example). Files that an earlier version of the build left in
 `src-tauri\target\release\bridge` are moved to `build\retired`. The installer removes the files of earlier versions from
 an installation that it updates.
