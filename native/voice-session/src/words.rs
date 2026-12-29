@@ -7,7 +7,7 @@
 use vayun_speech::policy::{self, Heard, State};
 use vayun_speech::{numbers, overlap, t2s, uppercase};
 
-/// One field at most, as the Windows adapter allows.
+/// Longer text is no sentence that a person said.
 const MAX_TEXT: usize = 64 * 1024;
 /// A sentence this short may be a command (`voice_decide.HOLD_MAX_SYLLABLES`).
 pub const HOLD_MAX_SYLLABLES: i64 = 4;

@@ -201,7 +201,8 @@ impl PointerHead<'_> {
     /// One unnormalized logit per patch in image order, widened after scoring
     /// for locator::point_from_logits. Image shape is [patches, width], and
     /// pointer is the last pointer-pad token's hidden state [width].
-    pub fn logits(&self, image: &[f32], pointer: &[f32]) -> Option<Vec<f64>> {
+    #[cfg(test)]
+    fn logits(&self, image: &[f32], pointer: &[f32]) -> Option<Vec<f64>> {
         self.logits_until(image, pointer, &|| false)
     }
 

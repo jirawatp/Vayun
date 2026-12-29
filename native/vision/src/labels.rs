@@ -1,6 +1,6 @@
 //! Read-only checks over OCR lines. Unicode classification (including
 //! Python's distinction between decimals and other digits) belongs to the
-//! same adapter that case-folds each label for the current agent.
+//! caller that case-folds each label for the current agent.
 use super::{Line, Rect};
 use std::collections::BTreeSet;
 

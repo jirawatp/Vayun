@@ -1,5 +1,5 @@
 //! Hold an observed control to the agreed location, words and context.
-//! The adapter supplies normalized text and its counter-insensitive kind.
+//! The caller supplies normalized text and its counter-insensitive kind.
 //! Successful identity checks still require a separate appearance check.
 use super::{Line, Rect};
 use std::collections::BTreeSet;
@@ -37,7 +37,7 @@ pub enum Why {
 }
 
 /// Report only the measurements reached before the first refusal.
-/// For a changed label the adapter can look up its index in the current view.
+/// For a changed label the caller can look up its index in the current view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Check {
     pub reason: Option<Why>,
