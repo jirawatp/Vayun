@@ -1,4 +1,9 @@
-# Cargo overrides for the opt-in Windows executable. Keep unwinding and all features.
+# Cargo overrides for the Windows programs. The scripts/build-windows-*.ps1 files pass this one.
+# Keep unwinding: held keys and buttons are let go in Drop.
+[profile.release]
+# Joins all crates and leaves out what the program never calls.
+lto = "fat"
+
 # Reduce inlining in the app, WebView glue and dependency code linked into both modes.
 [profile.release.package]
 vayun = { opt-level = "z" }
