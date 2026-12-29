@@ -57,8 +57,8 @@ see [Windows setup .exe](docs/building.md#windows-setup-exe).
 On Windows, run `bridge\.venv\Scripts\python.exe scripts/test_windows.py` to run the non-live
 suites serially. The Windows job limits the runner and all its child processes together to 10% of
 CPU time, 1,920 MiB of committed memory and 32 processes at below-normal priority. It aborts if
-Windows cannot apply the limits. Append `ui`, `rust`, `rust-native`, `bridge` or `scripts` to run
-one suite. `rust-native` tests the build that ships on Windows.
+Windows cannot apply the limits. Append `ui`, `rust`, `bridge` or `scripts` to run
+one suite. `rust` tests the build that ships on Windows, which needs no Cargo feature.
 The runner checks memory before each command and every five seconds. It stops the job after 15 minutes
 per command, below 2 GiB of available RAM, below 3 GiB of commit headroom or at 85% system commit.
 Inspect the [local diagnostic counters](docs/privacy.md#windows-test-runner) if a suite stops early.
