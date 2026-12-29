@@ -22,7 +22,7 @@ use super::{
 use binding::Binding;
 use events::{Registry, Watch};
 use identity::{State, Window};
-use names::{Budget, Labels, PICKER, QUERY};
+use names::{Budget, Labels, PICKER, QUERY, START};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 use system::{Hwnd, System};
@@ -420,8 +420,20 @@ impl Windows {
     /// Names only, for the Private mode picker. No title, path or window
     /// token. The picker refuses a reply that has a `scope`.
     pub(crate) fn running(&mut self, request: &Request) -> Result<Value> {
+        self.programs(PICKER, request)
+    }
+
+    /// The same for a task that is about to start, which cannot wait long. A
+    /// name that is missing is an application id, which is no name anybody
+    /// says, so the task asks as if the program did not run.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no request asks for it yet"))]
+    pub(crate) fn running_at_start(&mut self, request: &Request) -> Result<Value> {
+        self.programs(START, request)
+    }
+
+    fn programs(&mut self, budget: Budget, request: &Request) -> Result<Value> {
         let mut notes = Notes::default();
-        let found = self.scan(&mut notes, PICKER, request)?;
+        let found = self.scan(&mut notes, budget, request)?;
         let applications: Vec<_> = self
             .groups(&found, &mut notes)
             .into_iter()

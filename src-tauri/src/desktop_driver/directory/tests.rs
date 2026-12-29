@@ -8,7 +8,7 @@ use crate::desktop_driver::{
     request::fake::Manual,
     wire::{Code, Failure},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn desktop() -> (Fake, Windows) {
     let fake = Fake::new();
@@ -448,6 +448,39 @@ fn the_picker_gets_names_and_nothing_else() {
     assert!(
         text.contains("Calculator") && !text.contains("Draft"),
         "names, no titles"
+    );
+}
+
+/// The shell answers after a second.
+#[test]
+fn a_task_does_not_wait_for_a_slow_shell_and_its_next_query_has_the_name() {
+    let (fake, mut windows) = sample();
+    let (open, gate) = std::sync::mpsc::channel();
+    *fake.slow.lock().unwrap() = Some(gate);
+    let begun = Instant::now();
+    let shell = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        open.send(()).unwrap();
+        Instant::now()
+    });
+    let names = |reply: Value| {
+        let rows = reply["applications"].as_array().unwrap().clone();
+        rows.iter()
+            .map(|row| row["displayName"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let first = names(windows.running_at_start(&request()).unwrap());
+    let answered = Instant::now();
+    assert_eq!(first, ["notes", "Microsoft.Calculator!App"]);
+    assert!(
+        answered - begun >= Duration::from_millis(180),
+        "it gave the shell its time"
+    );
+    assert!(shell.join().unwrap() > answered);
+    assert_eq!(names(windows.running(&request()).unwrap()), ["notes", "Calculator"]);
+    assert_eq!(
+        names(windows.running_at_start(&request()).unwrap()),
+        ["notes", "Calculator"]
     );
 }
 
