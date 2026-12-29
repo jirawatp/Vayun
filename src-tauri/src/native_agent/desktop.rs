@@ -472,8 +472,8 @@ impl Desktop {
 
     /// Ends a driver that works, because another one gets the window. The
     /// wait before the next start is for a driver that failed.
+    #[cfg(all(windows, any(test, feature = "native-runtime")))]
     pub(super) fn step_aside(&mut self) {
-        #[cfg(windows)]
         if self.driver.as_ref().is_some_and(|driver| !driver.retired) {
             self.last_start = None;
         }
