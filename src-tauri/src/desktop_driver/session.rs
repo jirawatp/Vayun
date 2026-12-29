@@ -329,10 +329,11 @@ impl Session {
             "applications" => {
                 // `soon`: whoever asks can do without a name that takes long.
                 let query = fields(query, &["kind"], &["soon"])?;
-                if query.contains_key("soon") {
-                    flag(query, "soon")?;
+                if query.contains_key("soon") && flag(query, "soon")? {
+                    cx.windows.running_at_start(&request)?
+                } else {
+                    cx.windows.running(&request)?
                 }
-                cx.windows.running(&request)?
             }
             "windowCatalogue" => {
                 let query = fields(query, &["kind", "appName"], &[])?;

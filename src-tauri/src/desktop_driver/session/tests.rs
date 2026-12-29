@@ -11,7 +11,11 @@ use crate::desktop_driver::{
     screen::fake::Fake as Screen,
     wire::{Dispatch, Effect},
 };
-use std::{cell::RefCell, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
 
@@ -268,6 +272,36 @@ fn the_three_directory_queries_are_exact() {
     }
     // A refused query leaves the operation open.
     assert!(desk.call(Method::Finish, json!({"operation": operation})).is_ok());
+}
+
+/// `soon` is all that the client sends for it, so this is where its short wait begins.
+#[test]
+fn a_list_for_a_task_that_starts_waits_less_for_a_name_than_the_picker() {
+    let mut desk = Desk::new(false);
+    let window = directory::system::Hwnd(40);
+    desk.fake
+        .change(window, |window| window.application_id = Some("Notes!App".into()));
+    desk.fake.desk().labels.insert("Notes!App".into(), "Notes".into());
+    let (open, gate) = std::sync::mpsc::channel();
+    *desk.fake.slow.lock().unwrap() = Some(gate);
+    let operation = desk.read(&nothing());
+    let mut names = |query: Value| {
+        let query = json!({"operation": operation, "target": nothing(), "query": query});
+        let reply = desk.call(Method::Inspect, query).unwrap();
+        reply["applications"][0]["displayName"].as_str().unwrap().to_owned()
+    };
+    let begun = Instant::now();
+    assert_eq!(names(json!({"kind": "applications", "soon": true})), "Notes!App");
+    // The picker would have waited for 2.5 s.
+    let waited = begun.elapsed();
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    open.send(()).unwrap();
+    for query in [
+        json!({"kind": "applications", "soon": false}),
+        json!({"kind": "applications"}),
+    ] {
+        assert_eq!(names(query), "Notes");
+    }
 }
 
 #[test]

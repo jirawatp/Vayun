@@ -8,10 +8,10 @@ use super::{
 };
 use crate::desktop_driver::{
     directory::identity::Window,
-    request::Request,
+    request::{Request, Settle},
     screen::Rect,
     testbed::{pixel, wine, PICTURE},
-    wire::Result,
+    wire::{Failure, Result},
 };
 use std::sync::Arc;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetPropW};
@@ -22,6 +22,17 @@ pub(super) struct Painted {
 }
 
 impl Source for Painted {
+    fn prepare(&mut self, window: &Window, settle: &Settle, request: &Request) -> Result<bool> {
+        match wine() {
+            true => Ok(false),
+            false => self.real.prepare(window, settle, request),
+        }
+    }
+
+    fn forget(&mut self) {
+        self.real.forget();
+    }
+
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels> {
         let hwnd = window.hwnd();
         // SAFETY: a static name. The value is a number, nothing is behind it.
@@ -38,6 +49,10 @@ impl Source for Painted {
             area,
             rgb: (0..height).flat_map(row).collect(),
         })
+    }
+
+    fn sound(&mut self, failure: &Failure) -> bool {
+        self.real.sound(failure)
     }
 
     /// A plain screen with the window in front on it, if that is a painted one.

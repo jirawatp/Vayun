@@ -10,7 +10,10 @@
 //! right now gets a reply without pixels, which the client refuses while the
 //! session stays usable. Everything that casts doubt on the window itself, a
 //! stop and a graphics driver that hangs are errors, which end the session.
+mod compositor;
 pub(super) mod display;
+#[cfg(windows)]
+mod gpu;
 mod image;
 #[cfg(all(test, windows))]
 mod painted;
@@ -22,6 +25,7 @@ mod worker;
 use super::{
     directory::{
         binding::Binding,
+        identity::Window,
         system::{Hwnd, System},
     },
     request::Request,
@@ -100,7 +104,11 @@ impl State {
 /// the request, its operation and the 1..=4096 limit of `max`. The request
 /// already ends with the operation.
 pub(super) fn window(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> Result<Value> {
-    match picture(cx, binding, max, request) {
+    let taken = picture(cx, binding, max, request);
+    if let (Err(_), Some(eyes)) = (&taken, &mut cx.capture.0) {
+        eyes.worker.forget();
+    }
+    match taken {
         // One missed frame must not cost the client its driver and the pause
         // that follows. The client refuses any image with a stop reason.
         Err(failure) if failure.code == Code::ObservationUnavailable => {
@@ -111,10 +119,30 @@ pub(super) fn window(cx: &mut Context, binding: &Binding, max: u32, request: &Re
     }
 }
 
+/// Waits until our last input had its effect. `true` if there was something to
+/// wait for. Meanwhile the capture is made ready, and after a message to the
+/// window the thread looks for the effect.
+fn settled(cx: &mut Context, binding: &Binding, request: &Request) -> Result<bool> {
+    let Some(settle) = cx.last_input.pending(request) else {
+        return cx.last_input.settle(request);
+    };
+    // Nothing is opened for a window that may not be pictured. The answer to
+    // the client comes from the same questions after the wait.
+    let window = cx.windows.resolve(binding);
+    let eyes = cx.capture.eyes()?;
+    let readable = |window: &Window| readable(&**cx.windows.system(), &*eyes.surface, window.hwnd());
+    let window = window.ok().filter(|window| readable(window).is_ok());
+    if !window.is_some_and(|window| eyes.worker.prepare(window, settle, request)) {
+        cx.last_input.settle(request)?;
+    }
+    request.check()?;
+    Ok(true)
+}
+
 fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> Result<Value> {
     let desktop = cx.desktop.clone();
     require_interactive(&*desktop, request)?;
-    let settle = cx.last_input.settle(request)?;
+    let settle = settled(cx, binding, request)?;
     require_interactive(&*desktop, request)?;
 
     let whole = cx.windows.whole(cx.windows.resolve(binding)?)?;
@@ -166,14 +194,14 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     Ok(reply)
 }
 
+const ELSEWHERE: Failure = unavailable("The picture does not match the window's place on the screen.");
+
 /// Where on the screen the pixels of a captured window are. The compositor does
 /// not say, so one of the window's two rectangles must have exactly their
 /// size. A place that is only likely would send a click somewhere else.
 fn place(size: [u32; 2], frame: Option<Rect>, bounds: Option<Rect>) -> Result<Rect> {
     let fits = |area: &Rect| area.size() == Some(size);
-    frame.filter(fits).or(bounds.filter(fits)).ok_or(unavailable(
-        "The picture does not match the window's place on the screen.",
-    ))
+    frame.filter(fits).or(bounds.filter(fits)).ok_or(ELSEWHERE)
 }
 
 /// Input on a larger desktop is not supported, so no picture of one is taken.

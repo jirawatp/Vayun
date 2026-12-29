@@ -49,6 +49,10 @@ pub(crate) trait System: Send + Sync {
     fn application_id(&self, window: Hwnd) -> Option<String>;
     /// The name the shell shows for an application id. May block for long.
     fn label(&self, application_id: &str) -> Option<String>;
+    /// An id that no program has, to ask the shell for before any other.
+    fn first_label(&self) -> Option<&'static str> {
+        None
+    }
     /// Windows' own case folding, unit by unit.
     fn same_text(&self, left: &[u16], right: &[u16]) -> bool;
     /// The window of the app, if this is the frame of a store app.
@@ -104,6 +108,9 @@ pub(crate) mod fake {
         #[allow(clippy::type_complexity)]
         pub(crate) after_caption: Option<(Hwnd, u32, Box<dyn FnOnce(&mut Desk) + Send>)>,
         pub(crate) label_calls: Vec<String>,
+        pub(crate) first_label: Option<&'static str>,
+        /// The next look for a label panics.
+        pub(crate) label_breaks: bool,
         pub(crate) open_handles: i32,
         pub(crate) opened: u32,
     }
@@ -264,10 +271,15 @@ pub(crate) mod fake {
         }
         fn label(&self, application_id: &str) -> Option<String> {
             self.desk().label_calls.push(application_id.to_owned());
+            let breaks = self.desk().label_breaks;
+            assert!(!breaks, "on purpose");
             if let Some(gate) = &*self.slow.lock().unwrap() {
                 let _ = gate.recv();
             }
             self.desk().labels.get(application_id).cloned()
+        }
+        fn first_label(&self) -> Option<&'static str> {
+            self.desk().first_label
         }
         fn same_text(&self, left: &[u16], right: &[u16]) -> bool {
             let fold = |text: &[u16]| String::from_utf16_lossy(text).to_uppercase();

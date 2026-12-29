@@ -836,13 +836,16 @@ MCP Decision settings remain separate and can send screenshots to the selected
 provider as described below.
 
 The Windows driver is a second process of `vayun.exe`. It starts together with a task, while you read the first
-question. Until you agree it is asked only what it can do: no list of apps, no window title and no picture. The same
-process then does every list, picture and input of that task. It ends when the task does, also with **Stop** or a
+question. Until you agree it is asked only what it can do: no list of apps, no window title and no picture. When it
+starts it also looks up one made-up app name in Windows' own list of apps, so that Windows has that list ready. It
+learns nothing about your apps from that. The same process then does every list, picture and input of that task. It ends when the task does, also with **Stop** or a
 no, and after a minute without commands. A local search or a run of clicks has a driver of its own. After that, and
 after such a minute, the task gets a new one while you read the question about its next picture. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
-a digest and target metadata for revalidation in memory. If `VAYUN_NATIVE_AGENT` is set, all tasks are off.
+a digest and target metadata for revalidation in memory. The last picture of a window can stay in the memory of the
+graphics card and the driver for up to 10 seconds after it was taken. It is not written to disk. If
+`VAYUN_NATIVE_AGENT` is set, all tasks are off.
 
 The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)
 uses the same driver to sample an approved foreground window

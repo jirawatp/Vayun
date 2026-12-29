@@ -44,6 +44,9 @@ const SYSTEM: i32 = 5;
 /// How often the window is looked at. The reader refuses a picture when the
 /// last look is older than 100 ms.
 const CHECK_NS: u64 = 50_000_000;
+/// A picture may go out this much before its turn. Otherwise a screen with the
+/// very rate of the stream misses it by a hair, and its pictures wait.
+const EARLY_NS: u64 = 500_000;
 
 type Result<T> = std::result::Result<T, i32>;
 
@@ -87,8 +90,8 @@ struct Stream<'a, M: Memory> {
     world: &'a mut dyn World,
     writer: &'a mut Writer<M>,
     period: u64,
-    /// No picture goes out before this moment. A newer one takes the place of
-    /// the one that waits.
+    /// The turn of the next picture. A newer one takes the place of the one
+    /// that waits for it.
     due: u64,
     /// When the waiting picture was made and when it arrived.
     kept: Option<[u64; 2]>,
@@ -114,7 +117,7 @@ impl<M: Memory> Stream<'_, M> {
             self.kept = Some([made.min(arrival), arrival]);
         }
         let now = self.world.now();
-        let publish = self.kept.is_some() && now >= self.due;
+        let publish = self.kept.is_some() && now + EARLY_NS >= self.due;
         if !publish && now < self.writer.checked() + CHECK_NS {
             return Ok(());
         }
@@ -137,9 +140,11 @@ impl<M: Memory> Stream<'_, M> {
             slot.clear();
             return self.left(look);
         }
-        let now = self.world.now();
-        let sequence = slot.publish(look, times, now, self.seen);
-        self.due = now + self.period;
+        let sequence = slot.publish(look, times, self.world.now(), self.seen);
+        // One turn after the other, so that neither the copy nor a picture
+        // that came a little late moves them all. After a rest from now on.
+        let rested = now.saturating_sub(self.due) > self.period / 4;
+        self.due = if rested { now } else { self.due } + self.period;
         self.world.published(sequence);
         Ok(())
     }
