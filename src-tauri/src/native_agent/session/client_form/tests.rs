@@ -103,6 +103,34 @@ fn a_client_may_be_asked_whatever_holds_no_words_of_a_window() {
     }
 }
 
+/// Before a look the model has read nothing. Afterwards only a name that the client or the person knows goes there.
+#[test]
+fn a_client_is_told_no_name_of_an_app_that_could_be_copied_from_a_window() {
+    for (args, model, lists) in sighted() {
+        let mut engine = worker(args, model, lists);
+        let mut task = send(
+            &mut engine,
+            json!({"type":"start","text":"Copy it from mail to Notes","mode":"act"}),
+        );
+        for (looked, app, here) in [
+            (false, "Calendar", false),
+            (true, "Calendar", true),
+            (true, "Mail", false),
+            (true, "Notes", false),
+            (true, "msedge", false),
+        ] {
+            if looked {
+                task.saw("msedge");
+            }
+            for kind in [READ, reach::OPEN, reach::FRONT] {
+                assert!(engine.ask(&mut task, step(kind, json!({"app":app})), "Synthetic?".into()));
+                assert_eq!(stays(&task), here, "{args:?} {kind} {app}");
+            }
+        }
+        assert_eq!(task.looked_at, ["msedge"]);
+    }
+}
+
 /// One yes to a guide covers the looks that follow. The dry run asks for one look, like any other task.
 #[test]
 fn the_looks_of_a_guide_are_answered_here_and_the_one_of_a_dry_run_may_go_to_the_client() {

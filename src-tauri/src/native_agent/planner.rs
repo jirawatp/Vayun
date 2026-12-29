@@ -583,6 +583,14 @@ impl Planner {
         self.visual && !self.elsewhere()
     }
 
+    /// The task began with pictures for a hosted model. That model may have read some before it refused one.
+    pub(super) fn began_with_pictures(&self) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        return self.sight.began_on();
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        false
+    }
+
     /// The model runs on another computer, or on a server that Vayun does not start itself.
     pub(super) fn elsewhere(&self) -> bool {
         !matches!(self.destination, Destination::Local(_))

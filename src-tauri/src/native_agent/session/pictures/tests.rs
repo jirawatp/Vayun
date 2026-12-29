@@ -371,6 +371,59 @@ fn a_model_that_refuses_the_picture_is_asked_about_captions_from_then_on() {
     }
 }
 
+/// What the model read in the pictures it took stays in its conversation, so its words may still be a window's.
+#[test]
+fn a_model_that_took_a_picture_and_then_refuses_one_keeps_its_words_out_of_the_clients_form() {
+    let typed = json!({"action":{"version":1,"kind":"type","app":"Notes","text":"From the letter"}});
+    let mut case = Case::new(
+        &["--cloud-handoff", PICTURES],
+        "custom/takes-one-only",
+        vec![
+            act("read"),
+            act("read"),
+            ("400 Bad Request", NONE.to_owned()),
+            says("custom", &typed),
+        ],
+        vec![Ok("Notes, first"), Ok("Notes, second")],
+    );
+    let (ask, _) = case.start("act");
+    let (ask, _) = asked(&case.yes(&ask));
+    let (ask, question) = asked(&case.yes(&ask));
+    assert!(question.contains("send this one picture"), "{question}");
+    let events = case.yes(&ask);
+    let ask = events.last().unwrap();
+    assert!(ask["question"].as_str().unwrap().contains("From the letter"), "{events:?}");
+    assert!(ask["id"].as_str().unwrap().starts_with("native-private-"), "{ask}");
+    assert_eq!(case.sent(), [false, true, true, false]);
+}
+
+/// The name of an app is a word of the model too. It can be copied from the window that it just saw.
+#[test]
+fn an_app_that_a_model_names_after_a_look_is_not_named_to_the_client() {
+    for (kind, app, here) in [
+        ("read", "Notes", false),
+        ("read", "The code is 4711", true),
+        ("open", "The code is 4711", true),
+        ("activate", "The code is 4711", true),
+    ] {
+        let next = json!({"action":{"version":1,"kind":kind,"app":app}});
+        let mut case = Case::new(
+            &["--cloud-handoff", PICTURES],
+            "custom/sees-all",
+            vec![act("read"), says("custom", &next)],
+            vec![Ok("Notes")],
+        );
+        let (ask, _) = case.start("act");
+        let (ask, _) = asked(&case.yes(&ask));
+        assert!(!ask["id"].as_str().unwrap().starts_with("native-private-"), "{ask}");
+        let events = case.yes(&ask);
+        let ask = events.last().unwrap();
+        assert!(ask["question"].as_str().unwrap().contains(app), "{events:?}");
+        let id = ask["id"].as_str().unwrap();
+        assert_eq!(id.starts_with("native-private-"), here, "{kind} {ask}");
+    }
+}
+
 #[test]
 fn a_guide_sends_one_picture_and_no_input() {
     let step = json!({"app":"Notes","step":{"title":"Click File","x":1,"y":1}});

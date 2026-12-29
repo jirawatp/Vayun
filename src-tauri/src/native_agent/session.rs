@@ -224,6 +224,8 @@ struct Task {
     refusals: u8,
     waiting: Option<Prompt>,
     observation: Option<(String, Instant)>,
+    /// The apps whose windows the model was given, each once. No more than it may make requests.
+    looked_at: Vec<String>,
     log: super::run_log::RunLog,
 }
 
@@ -255,6 +257,7 @@ impl Task {
             refusals: 0,
             waiting: None,
             observation: None,
+            looked_at: Vec::new(),
             log: Default::default(),
         }
     }
@@ -272,6 +275,14 @@ impl Task {
 
     fn drive(&self) -> bool {
         matches!(self.route, Route::Drive | Route::DemoDrive(_))
+    }
+
+    /// The model is given what this app's window shows now.
+    fn saw(&mut self, app: &str) {
+        self.observation = Some((app.to_owned(), Instant::now()));
+        if !self.looked_at.iter().any(|known| known == app) {
+            self.looked_at.push(app.to_owned());
+        }
     }
 
     fn simulating(&self) -> bool {
@@ -2622,7 +2633,7 @@ impl<F: Fn(String)> Engine<F> {
                     return self.not_sent(task, id, takeover::LEFT, cancelled);
                 }
                 self.keep_numbers(task);
-                task.observation = Some((target.to_owned(), Instant::now()));
+                task.saw(target);
                 self.did(task, &op.title, target);
                 self.simple(task, "thinking");
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);

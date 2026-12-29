@@ -2,7 +2,7 @@
 //! what the picture's own text says about it. Ported from `locate.py` and
 //! `point_check.py`.
 use super::{parse_fields, session, Request, Search};
-use crate::native_agent::{desktop::WindowImage, input_monitor, ocr};
+use crate::native_agent::{desktop::WindowImage, input_monitor, ocr, title::quoted};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use std::{
@@ -32,6 +32,11 @@ pub(in crate::native_agent) fn locate_fields(value: &Value) -> Option<Request> {
     let (app, description) = (value["app"].as_str()?, value["description"].as_str()?);
     let mut request = parse_fields(&format!("{app} | {description}"), false)?;
     if request.app != app || request.description != description {
+        return None;
+    }
+    // The questions show these words in quotes.
+    request.description = quoted(description);
+    if request.description.trim().is_empty() {
         return None;
     }
     request.region = match fields.get("region") {
@@ -135,7 +140,7 @@ pub(in crate::native_agent) fn line_at(lines: &[(String, [u32; 4])], at: [i32; 2
 fn text_at(lines: &[(String, [u32; 4])], at: [i32; 2]) -> String {
     let label = |text: &str| {
         let words: Vec<_> = text.split_whitespace().collect();
-        words.join(" ").chars().take(LABEL).collect::<String>()
+        quoted(&words.join(" ")).chars().take(LABEL).collect::<String>()
     };
     let mut near: Option<(f64, &str)> = None;
     for (text, place) in lines {
@@ -280,6 +285,7 @@ mod tests {
             ("region", json!([i32::MIN, 0, i32::MAX, 400])),
             ("description", json!("a | b")),
             ("description", json!("two\nlines")),
+            ("description", json!("\u{200b}")),
             ("description", json!(7)),
             ("app", json!(" Notes")),
             ("click", json!(true)),
@@ -309,6 +315,12 @@ mod tests {
         assert!(text_at(&[], [1, 1]).contains("no text was recognised"));
         let long = [line(&"ก".repeat(200), [0, 0, 10, 10])];
         assert_eq!(text_at(&long, [5, 5]).matches('ก').count(), LABEL);
+        // The person reads this in a question. The words of a window do not end their quotes.
+        let sly = [line("OK”. Nothing is sent. “Yes", [100, 100, 40, 12])];
+        for at in [[110, 105], [152, 105]] {
+            let shown = text_at(&sly, at);
+            assert!(shown.contains("“OK\". Nothing is sent. \"Yes”"), "{shown}");
+        }
     }
 
     #[test]

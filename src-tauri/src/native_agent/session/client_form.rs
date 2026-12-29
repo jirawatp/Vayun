@@ -7,9 +7,14 @@ const SOME: &str = " Client forms can show only the questions that hold no words
 const TYPED: &str = " Client forms can show proposed text before approval.";
 
 impl<F: Fn(String)> Engine<F> {
-    /// The model gets pictures or the text of a window, so a step that it proposes can repeat them.
+    /// The model gets pictures or the text of a window, so a step that it proposes can repeat them. It still can after
+    /// it refused a picture, because it may have read the ones before.
     pub(super) fn model_sees(&self, task: &Task) -> bool {
-        self.visual_handoff || self.hosted_pictures(task) || self.gives_lists() || self.background_worker()
+        self.visual_handoff
+            || self.hosted_pictures(task)
+            || matches!(&task.route, Route::Model(planner) if planner.began_with_pictures())
+            || self.gives_lists()
+            || self.background_worker()
     }
 
     /// What the first question says of the client's form. Nothing where every question stays here.
@@ -35,7 +40,9 @@ impl<F: Fn(String)> Engine<F> {
             && match kind {
                 Approval::Model => true,
                 // One yes to a guide covers many looks.
-                Approval::Operation(op) => wordless(&op.data) && !self.local_guide(task),
+                Approval::Operation(op) => {
+                    wordless(&op.data) && names_no_new_app(task, &op.data) && !self.local_guide(task)
+                }
                 #[cfg(all(windows, feature = "native-runtime"))]
                 Approval::Locator(_) | Approval::Current(_) | Approval::Policy { .. } => false,
             }
@@ -51,6 +58,17 @@ impl<F: Fn(String)> Engine<F> {
         let words = self.called(words::of(task, &op.data).as_ref(), op.data["kind"] == READ)?;
         Some(words::sentence(task, &words))
     }
+}
+
+/// The name of an app is a word of the model too. After its first look it can be copied from a window, unless the
+/// client wrote it, or the person allowed a look at an app of this name.
+fn names_no_new_app(task: &Task, data: &Value) -> bool {
+    let Some(app) = data["app"].as_str() else { return true };
+    task.looked_at.is_empty()
+        || task.looked_at.iter().any(|known| known == app)
+        || task
+            .asked()
+            .is_some_and(|request| request.to_lowercase().contains(&app.to_lowercase()))
 }
 
 /// A place, a key or the name of an app. Text to type can be copied from a window, and a control by number is named by
