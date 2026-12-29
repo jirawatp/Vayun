@@ -27,6 +27,21 @@ fn bare(text: &str) -> String {
     text.chars().filter(|c| !unseen(*c)).collect()
 }
 
+/// The words of a model or a window as they may stand in a question, between the quotes that mark them. They cannot
+/// close these from inside, and nothing in them is hidden or turned.
+pub(super) fn quoted(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && (!unseen(*c) || shapes(*c)))
+        .map(|c| {
+            if matches!(c, '“' | '”' | '„' | '‟') {
+                '"'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// Whether the words speak of something that asks for a warning, also when a sign that shows nothing cuts one in two.
 pub(super) fn risky(words: &str) -> bool {
     risky_words(words) || risky_words(&bare(words))
@@ -40,17 +55,7 @@ pub(super) fn clean(text: &str) -> Option<String> {
     let start: String = text.chars().take(LONGEST * 8).collect();
     let mut line = String::new();
     for word in start.split_whitespace() {
-        let word: String = word
-            .chars()
-            .filter(|c| !c.is_control() && (!unseen(*c) || shapes(*c)))
-            .map(|c| {
-                if matches!(c, '“' | '”' | '„' | '‟') {
-                    '"'
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let word = quoted(word);
         if word.is_empty() {
             continue;
         }

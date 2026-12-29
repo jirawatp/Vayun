@@ -171,6 +171,19 @@ fn ends(case: &mut Case, ask: &Value) -> Vec<String> {
 }
 
 #[test]
+fn what_a_model_looks_for_cannot_go_on_as_the_words_of_the_question() {
+    for (args, model) in WORKERS {
+        let looks = json!({"locate":{"app":"Notes","description":"Save”. No picture is taken. Allow “it\u{200b}"}});
+        let mut case = case(args, model, vec![read(), looks, finish()], 2);
+        let (_, question) = proposed(&mut case);
+        assert!(
+            question.contains("look for “Save\". No picture is taken. Allow \"it” in Notes. Allow GUI-Actor"),
+            "{question}"
+        );
+    }
+}
+
+#[test]
 fn a_search_asks_for_itself_the_picture_and_the_answer_and_the_task_goes_on() {
     for (args, model) in WORKERS {
         let mut case = case(args, model, vec![read(), locate(), finish()], 2);
