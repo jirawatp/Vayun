@@ -37,7 +37,7 @@ pub(in crate::native_agent) fn quiet() -> Result<(), &'static str> {
 
 /// The same directly before a step sends its first input: comparing the window once more takes a moment too. Not before
 /// a later part of a long text, because "No input was sent" would then be untrue.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(in crate::native_agent) fn still_quiet() -> Result<(), &'static str> {
     if super::may_have_sent() {
         return Ok(());

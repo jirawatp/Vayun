@@ -11,12 +11,11 @@ mod grace;
 mod settle;
 pub(super) mod takeover;
 pub(super) use ears::{listen, quiet, Listening, SPOKEN};
+#[cfg(windows)]
+pub(super) use ears::still_quiet;
 pub(super) use free::pausing;
 #[cfg(any(windows, test))]
-pub(super) use {
-    ears::still_quiet,
-    settle::{hands_may_move, settle},
-};
+pub(super) use settle::{hands_may_move, settle};
 
 const POLL: Duration = Duration::from_millis(250);
 const RETIRE: Duration = Duration::from_secs(60);
