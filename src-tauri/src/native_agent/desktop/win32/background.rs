@@ -93,6 +93,15 @@ impl BackgroundWindow {
         })
     }
 
+    pub(in crate::native_agent::desktop) fn identity(&self) -> (usize, u32) {
+        (self.hwnd, self.pid)
+    }
+
+    /// The very same window, which may have another title or size by now.
+    pub(in crate::native_agent::desktop) fn same(&self, other: &Self) -> bool {
+        self.identity() == other.identity() && self.process == other.process
+    }
+
     pub(in crate::native_agent::desktop) fn check(&self, image: &Image) -> Result<()> {
         same_rectangle(image.rect, self.rect, self.extended)?;
         if &Self::get(&self.title, &self.process)? != self {

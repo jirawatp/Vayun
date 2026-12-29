@@ -6,7 +6,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT,
 };
 
-fn mouse(flags: u32, [dx, dy]: [i32; 2]) {
+pub(super) fn mouse(flags: u32, [dx, dy]: [i32; 2]) {
     let input = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -23,10 +23,10 @@ fn mouse(flags: u32, [dx, dy]: [i32; 2]) {
 }
 
 /// Hands pause nothing until this is dropped.
-struct Free;
+pub(super) struct Free;
 
 impl Free {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         input_monitor::free_for_test(true);
         Self
     }

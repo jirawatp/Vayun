@@ -53,6 +53,7 @@ impl Case {
             calls: Vec::new(),
             control: None,
             listed: "",
+            ..Default::default()
         });
         engine.desktop = Some(desktop);
         Self {

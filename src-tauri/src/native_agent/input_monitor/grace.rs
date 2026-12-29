@@ -68,13 +68,11 @@ pub(super) fn follows(last: u32) -> bool {
 }
 
 /// The time of the desktop's input counter.
-#[cfg(any(windows, test))]
 pub(super) fn now() -> u32 {
     clock()
 }
 
 /// How long ago this input was, in milliseconds.
-#[cfg(any(windows, test))]
 pub(super) fn since(last: u32) -> u32 {
     clock().wrapping_sub(last)
 }

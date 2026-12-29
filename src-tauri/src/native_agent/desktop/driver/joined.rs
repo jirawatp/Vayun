@@ -33,6 +33,7 @@ use windows_sys::Win32::{
 mod beside;
 mod controls;
 mod lists;
+mod takeover;
 
 const LONG: Duration = Duration::from_secs(30);
 const PROFILE: DirectedProfile = DirectedProfile::Mcp;

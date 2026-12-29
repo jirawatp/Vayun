@@ -20,18 +20,18 @@ use std::{
 const BEHIND: &str = "The named app is not the window in front.";
 const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 
-type Script = Vec<Result<&'static str, &'static str>>;
+pub(in crate::native_agent::session) type Script = Vec<Result<&'static str, &'static str>>;
 
-mod beside;
-mod lists;
+pub(in crate::native_agent::session) mod beside;
+pub(in crate::native_agent::session) mod lists;
 mod modes;
 mod scoped;
 mod tools;
 
-struct Case {
-    engine: Engine<Box<dyn Fn(String)>>,
-    monitor: input_monitor::Monitor,
-    events: Rc<RefCell<Vec<Value>>>,
+pub(in crate::native_agent::session) struct Case {
+    pub(in crate::native_agent::session) engine: Engine<Box<dyn Fn(String)>>,
+    pub(in crate::native_agent::session) monitor: input_monitor::Monitor,
+    pub(in crate::native_agent::session) events: Rc<RefCell<Vec<Value>>>,
     server: Option<JoinHandle<Vec<Sent>>>,
     port: u16,
 }
@@ -83,6 +83,7 @@ impl Case {
             calls: Vec::new(),
             control: None,
             listed: "",
+            ..Default::default()
         });
         engine.desktop = Some(desktop);
         Self {
@@ -94,7 +95,7 @@ impl Case {
         }
     }
 
-    fn send(&mut self, mut command: Value) -> Vec<Value> {
+    pub(in crate::native_agent::session) fn send(&mut self, mut command: Value) -> Vec<Value> {
         command["dir"] = json!("command");
         command["task"] = json!("t");
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -123,11 +124,11 @@ impl Case {
         (voice, (notes, mailbox))
     }
 
-    fn yes(&mut self, ask: &Value) -> Vec<Value> {
+    pub(in crate::native_agent::session) fn yes(&mut self, ask: &Value) -> Vec<Value> {
         self.send(json!({"type":"answer","id":ask["id"],"allow":true}))
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(in crate::native_agent::session) fn calls(&self) -> Vec<String> {
         let desktop = self.engine.desktop.as_ref();
         desktop
             .and_then(|d| d.script.as_ref())

@@ -8,8 +8,8 @@ mod free;
 mod grace;
 #[cfg(any(windows, test))]
 mod settle;
-#[cfg(any(windows, test))]
 pub(super) mod takeover;
+pub(super) use free::pausing;
 #[cfg(any(windows, test))]
 pub(super) use settle::{hands_may_move, settle};
 

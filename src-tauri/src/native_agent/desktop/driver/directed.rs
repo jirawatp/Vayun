@@ -58,11 +58,26 @@ pub(in crate::native_agent::desktop) struct Pin {
     app: String,
     target: Target,
     window: BackgroundWindow,
+    /// It was in front since, where its title and size can change.
+    changed: bool,
 }
 
 impl Pin {
     pub(in crate::native_agent::desktop) fn origin(&self) -> (DirectedProfile, &str) {
         (self.profile, &self.app)
+    }
+
+    pub(in crate::native_agent::desktop) fn identity(&self) -> (usize, u32) {
+        self.window.identity()
+    }
+
+    pub(in crate::native_agent::desktop) fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// The next read finds the same window again and pins it as it is then.
+    pub(in crate::native_agent::desktop) fn may_change(&mut self) {
+        self.changed = true;
     }
 }
 
@@ -130,6 +145,7 @@ impl Directed {
             app: self.app.clone(),
             target: self.target.clone(),
             window: self.window.clone(),
+            changed: false,
         })
     }
 
@@ -596,8 +612,16 @@ impl Driver {
             return Err(DENIED);
         }
         let captured = Instant::now();
-        let prior = pin.map(|p| (&p.target, &p.window));
+        let changed = pin.filter(|pin| pin.changed);
+        if let Some(pin) = changed {
+            // As below: no picture is taken of a window that came in its place.
+            self.same_window(app, &pin.window, cancel)?;
+        }
+        let prior = pin.filter(|pin| !pin.changed).map(|p| (&p.target, &p.window));
         let (frame, window, target) = self.capture_exact(app, prior, cancel)?;
+        if changed.is_some_and(|pin| !pin.window.same(&window)) {
+            return Err(DENIED);
+        }
         Image::fresh(captured)?;
         // The caller explicitly authorized this local metadata check.
         // A read can still succeed without conferring editing authority.

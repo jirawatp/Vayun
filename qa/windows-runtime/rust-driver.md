@@ -131,6 +131,7 @@ that they were skipped and return.
 | Ways to read | Direct tasks, one approval for several pictures, a first question, a locator, Private mode |
 | Located button | One click for one approval. Three clicks of a watched button through one driver, each with a new picture |
 | Covered window | The same gestures for a window under another one. The window in front, the pointer and the buttons did not change |
+| A step that takes over | The covered window came forward and got a click as the window in front. The other window then had the focus again, after one request. The first window was read behind it once more, with the title it had by then. A window that had closed did not come forward |
 | Stop in a drag, in front | One press and one release, not at the end point, and no button left down |
 | Stop in a drag, covered | One press, no release, one request to drop it, and the window no longer holds the mouse |
 | Driver ended in a drag | The same, from the app |

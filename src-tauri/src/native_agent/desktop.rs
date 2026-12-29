@@ -29,6 +29,7 @@ pub(super) mod keys;
 mod locator;
 mod reach;
 mod spot;
+mod takeover;
 #[cfg(any(windows, test))]
 mod text;
 #[cfg(windows)]
@@ -38,6 +39,7 @@ pub(super) use brief::{WindowList, UNREADABLE};
 pub(super) use reach::Reach;
 #[cfg(test)]
 pub(super) use reach::Script;
+pub(super) use takeover::Front;
 
 #[cfg(windows)]
 use crate::accessibility::Call;

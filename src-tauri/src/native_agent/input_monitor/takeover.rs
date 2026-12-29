@@ -45,10 +45,6 @@ pub(in crate::native_agent) struct TakeOver(());
 /// who is using the mouse or keyboard now goes first: then `interrupted` says
 /// so at once, and nothing of the step may run. The press that allowed the
 /// step is no use of them. Without effect if the person switched the pause off.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for the step of Background mode that takes over")
-)]
 pub(in crate::native_agent) fn take_over() -> TakeOver {
     let free = lenient();
     // Follow the hand up to now, while that still pauses nothing.

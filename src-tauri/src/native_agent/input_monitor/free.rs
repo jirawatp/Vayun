@@ -2,6 +2,7 @@
 //! `_hands_pause` in bridge/openskydive_bridge/session.py: they pause it in Act.
 //! In Guide and Dry run the hands do the work, and in Background mode the person
 //! goes on using the computer, up to a step that takes it over.
+use super::takeover::active as taken;
 use std::cell::Cell;
 
 thread_local! {
@@ -14,22 +15,17 @@ pub(super) fn hands() -> bool {
     !PAUSING.get() || (FREE.get() && !taken())
 }
 
-#[cfg(any(windows, test))]
-use super::takeover::active as taken;
-
-// Input goes out only on Windows here.
-#[cfg(not(any(windows, test)))]
-fn taken() -> bool {
-    false
-}
-
 pub(super) fn switch(pausing: bool) {
     PAUSING.set(pausing);
 }
 
+/// The person's switch alone, for the words of a question.
+pub(in crate::native_agent) fn pausing() -> bool {
+    PAUSING.get()
+}
+
 /// Of the task that runs now. The next one says it again.
 pub(super) fn task(free: bool) {
-    #[cfg(any(windows, test))]
     if !free {
         super::takeover::forget();
     }
