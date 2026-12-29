@@ -13,15 +13,15 @@ input or resume a paused task. The [live session](../../bridge/openskydive_bridg
 still controls the microphone, transport, task and active question.
 
 The Windows package omits `voice_overlap.py`. The existing
-[speech adapter](../../bridge/windows/speech_detect.py) now lends each
-session's playback state to the [Rust library](../../native/speech/src/playback_abi.rs)
+speech adapter (`bridge/windows/speech_detect.py`) now lends each
+session's playback state to the Rust library (`native/speech/src/playback_abi.rs`)
 for one synchronous call at a time. The library also measures the last
 20 ms of microphone audio and checks whether a short command should
 stay local. Voice sharing follows the [existing settings](../../docs/privacy.md).
 
 ## Measurement
 
-The [offline benchmark](../bench_voice_playback.py) measured the staged
+The offline benchmark (`qa/bench_voice_playback.py`) measured the staged
 Windows package at `6d4a38d0`, then the new development package with the
 same embedded Python interpreter. The earlier package already used
 Rust for RMS and spoken command checks. The comparison isolates the
@@ -41,7 +41,7 @@ process. Each trial ran four groups in order.
   noise, short acknowledgments and the 600 ms boundary.
 
 The worker checked all 140 results after timing each group. The
-[monitor](../bench_speech.py) verified matching fingerprints for both
+monitor (`qa/bench_speech.py`) verified matching fingerprints for both
 versions. Times below cover whole groups. The warm p95 is the 29th of
 30 sorted measurements. First use can include library loading.
 

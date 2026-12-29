@@ -131,6 +131,10 @@ Private mode uses neither. The saved chat model then runs the task, and the ques
 A background window and MCP tasks work as with Qwen Omni.
 Every desktop read and input still needs separate approval.
 
+A stop while such a connection, or one of the cloud voices below, is still being opened takes effect at once. Windows
+cannot take back the step it is in, so that step can still reach the service with the key in its header. Vayun then closes
+the connection without sending any text, picture or sound on it.
+
 On Windows x64 the OpenAI voice worker connects to
 `wss://api.openai.com/v1/realtime` using the OpenAI key from the app's
 usual environment or key store. The Decision Model key is separate.

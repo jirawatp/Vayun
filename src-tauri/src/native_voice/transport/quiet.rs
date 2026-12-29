@@ -2,7 +2,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -21,10 +21,15 @@ pub(super) fn alone() -> MutexGuard<'static, ()> {
     turn
 }
 
-/// The first connection, upgraded.
-fn upgraded(listener: &TcpListener) -> TcpStream {
-    let (mut stream, _) = listener.accept().unwrap();
+/// The first connection.
+pub(super) fn accepted(listener: &TcpListener) -> TcpStream {
+    let (stream, _) = listener.accept().unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream
+}
+
+/// Reads the request for the upgrade, and gives the key that the answer has to prove.
+pub(super) fn asked(stream: &mut TcpStream) -> String {
     let (mut request, mut byte) = (Vec::new(), [0]);
     while !request.ends_with(b"\r\n\r\n") {
         stream.read_exact(&mut byte).unwrap();
@@ -36,7 +41,11 @@ fn upgraded(listener: &TcpListener) -> TcpStream {
         let (name, value) = line.split_once(':')?;
         name.eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim())
     });
-    let key = format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key.unwrap());
+    key.unwrap().into()
+}
+
+pub(super) fn answer(stream: &mut TcpStream, key: &str) {
+    let key = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
     let accept = STANDARD.encode(ring::digest::digest(
         &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
         key.as_bytes(),
@@ -45,6 +54,12 @@ fn upgraded(listener: &TcpListener) -> TcpStream {
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
     stream.write_all(answer.as_bytes()).unwrap();
+}
+
+fn upgraded(listener: &TcpListener) -> TcpStream {
+    let mut stream = accepted(listener);
+    let key = asked(&mut stream);
+    answer(&mut stream, &key);
     stream
 }
 
@@ -60,7 +75,7 @@ fn pair_as(endpoint: &Endpoint) -> (WinHttpSocket, TcpStream) {
 fn pair_by(endpoint: &Endpoint, bell: &Bell) -> (WinHttpSocket, TcpStream) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let place = Place {
-        host: "127.0.0.1",
+        host: "127.0.0.1".into(),
         port: listener.local_addr().unwrap().port(),
         flags: 0,
         answer: ANSWER,
@@ -69,7 +84,7 @@ fn pair_by(endpoint: &Endpoint, bell: &Bell) -> (WinHttpSocket, TcpStream) {
     let service = thread::spawn(move || upgraded(&listener));
     let key = Credential::new("x".repeat(16)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let socket = connect_to(&place, endpoint, &key, deadline, &|| false, bell).unwrap();
+    let socket = connect_to(place, endpoint, &key, deadline, &|| false, bell).unwrap();
     (socket, service.join().unwrap())
 }
 
@@ -123,8 +138,10 @@ fn an_end_that_the_service_never_answers_keeps_nothing_open() {
     drop(socket);
     assert_eq!(frame(&mut service).0, 8, "the service is told");
     if wine() {
-        // Its close does not cancel a receive as Windows documents, so there the service answers after all.
+        // Its close does not cancel a receive as Windows documents, so there the service answers after all. The reader
+        // and the close both wait for that answer there, and only one gets it. The other ends as the service hangs up.
         service.write_all(&[0x88, 0]).unwrap();
+        service.shutdown(Shutdown::Write).unwrap();
         eprintln!("Not checked: a service that never answers. Wine cancels no receive.");
     }
     while kept.upgrade().is_some() {

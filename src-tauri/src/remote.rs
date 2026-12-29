@@ -200,16 +200,15 @@ const LIFECYCLE: &[&str] = &["dir", "type", "task"];
 /// its own task it gets what it needs to follow that task: step titles, the question it waits on, the result.
 /// For a task the person started themselves it gets only where that task stands, so `task_status` and `stop`
 /// still work. Coordinates on the screen, the picture and text of the person's window, what was heard, keys and
-/// area agreements reach no remote client. `None`: the event is not sent at all.
+/// area agreements reach no remote client, nor does what no version of a client reads, such as a count of steps.
+/// `None`: the event is not sent at all.
 fn remote_fields(kind: &str, own: bool) -> Option<&'static [&'static str]> {
     Some(match (kind, own) {
-        ("thinking" | "resumed" | "stopped", _) | ("confirm" | "done" | "failed", false) => LIFECYCLE,
-        ("step", true) => &["dir", "type", "task", "n", "title", "dry"],
-        ("guide", true) => &["dir", "type", "task", "n", "total", "title"],
+        ("thinking" | "resumed" | "stopped", _) | ("confirm" | "paused" | "done" | "failed", false) => LIFECYCLE,
+        ("step" | "guide", true) => &["dir", "type", "task", "title"],
         ("confirm", true) => &["dir", "type", "task", "id", "question"],
-        ("paused", true) => &["dir", "type", "task", "reason", "resumable"],
-        ("paused", false) => &["dir", "type", "task", "resumable"],
-        ("done", true) => &["dir", "type", "task", "summary", "steps"],
+        ("paused", true) => &["dir", "type", "task", "reason"],
+        ("done", true) => &["dir", "type", "task", "summary"],
         ("failed", true) => &["dir", "type", "task", "reason", "detail"],
         _ => return None,
     })
@@ -828,7 +827,7 @@ mod tests {
         let line = r#"{"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export, top right","shape":"circle","x":1088,"y":295,"w":116,"h":56,"label":"1 · Click here"}"#;
         assert_eq!(
             remote_view(line),
-            Some(serde_json::json!({"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export, top right"}))
+            Some(serde_json::json!({"dir":"event","type":"guide","task":"t1","title":"Click Export, top right"}))
         );
         // The same step again, with its circle or done, is for the bar.
         for again in [r#""next":"guide-1""#, r#""next":"guide-1","acted":true"#] {
@@ -844,15 +843,15 @@ mod tests {
         for (line, expected) in [
             (
                 r#"{"dir":"event","type":"step","task":"t1","n":1,"title":"Open File menu","dry":false,"preview":"x"}"#,
-                serde_json::json!({"dir":"event","type":"step","task":"t1","n":1,"title":"Open File menu","dry":false}),
+                serde_json::json!({"dir":"event","type":"step","task":"t1","title":"Open File menu"}),
             ),
             (
                 r#"{"dir":"event","type":"paused","task":"t1","reason":"You are using the window","resumable":true}"#,
-                serde_json::json!({"dir":"event","type":"paused","task":"t1","reason":"You are using the window","resumable":true}),
+                serde_json::json!({"dir":"event","type":"paused","task":"t1","reason":"You are using the window"}),
             ),
             (
                 r#"{"dir":"event","type":"done","task":"t1","summary":"Saved it","steps":3}"#,
-                serde_json::json!({"dir":"event","type":"done","task":"t1","summary":"Saved it","steps":3}),
+                serde_json::json!({"dir":"event","type":"done","task":"t1","summary":"Saved it"}),
             ),
             (
                 r#"{"dir":"event","type":"failed","task":"t1","reason":"No Export","detail":"nothing changed"}"#,
@@ -876,7 +875,7 @@ mod tests {
             ),
             (
                 r#"{"dir":"event","type":"paused","task":"t9","reason":"You are using Mail","resumable":true}"#,
-                Some(serde_json::json!({"dir":"event","type":"paused","task":"t9","resumable":true})),
+                Some(serde_json::json!({"dir":"event","type":"paused","task":"t9"})),
             ),
             (r#"{"dir":"event","type":"resumed","task":"t9"}"#, Some(serde_json::json!({"dir":"event","type":"resumed","task":"t9"}))),
             (
@@ -995,7 +994,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                serde_json::json!({"dir":"event","type":"step","task":"t1","n":1,"title":"Reply to Mara","dry":false}),
+                serde_json::json!({"dir":"event","type":"step","task":"t1","title":"Reply to Mara"}),
                 serde_json::json!({"dir":"event","type":"done","task":"t1"}),
             ]
         );
@@ -1025,7 +1024,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                serde_json::json!({"dir":"event","type":"step","task":"t1","n":1,"title":"Reply to Mara","dry":false}),
+                serde_json::json!({"dir":"event","type":"step","task":"t1","title":"Reply to Mara"}),
                 serde_json::json!({"dir":"event","type":"done","task":"t1"}),
             ]
         );

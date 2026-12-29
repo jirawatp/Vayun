@@ -15,12 +15,18 @@ static SEALED: OnceLock<bool> = OnceLock::new();
 const MADE_UP: &str = "vayun-made-up-key";
 const WAIT: Duration = Duration::from_secs(2);
 
-/// False also if there was no answer, and then the next connection asks again.
-pub(super) fn sealed(deadline: Instant, cancelled: &dyn Fn() -> bool) -> bool {
+/// False also if there was no answer, and then the next connection asks again. An error is the end of the wait.
+pub(super) fn sealed(deadline: Instant, cancelled: &dyn Fn() -> bool, bell: &Bell) -> Result<bool, TransportFault> {
     if let Some(known) = SEALED.get() {
-        return *known;
+        return Ok(*known);
     }
-    ask(deadline, cancelled).is_some_and(|answer| *SEALED.get_or_init(|| answer))
+    let wait = aside::Wait {
+        deadline,
+        cancelled,
+        bell,
+    };
+    let answer = wait.on(move |slot, asker| asker.done(ask(deadline, slot, &|| asker.may_go_on())))?;
+    Ok(answer.is_some_and(|answer| *SEALED.get_or_init(|| answer)))
 }
 
 /// Whether it is known that a proxy would read the key.
@@ -45,7 +51,7 @@ fn head(mut stream: TcpStream, until: Instant) -> Option<Vec<u8>> {
     Some(seen)
 }
 
-fn ask(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Option<bool> {
+fn ask(deadline: Instant, slot: Slot, check: &dyn Fn() -> Result<(), TransportFault>) -> Option<bool> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
     listener.set_nonblocking(true).ok()?;
     let port = listener.local_addr().ok()?.port();
@@ -72,15 +78,22 @@ fn ask(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Option<bool> {
         .ok()?;
     let place = Place {
         // A name that can never exist. Only the "proxy" would look it up, and it does not.
-        host: "vayun.invalid",
+        host: "vayun.invalid".into(),
         port: HTTPS_PORT,
         flags: FLAG_SECURE,
         answer: WAIT,
         proxy: Some(Proxy::here(port)),
     };
     // It always fails: this end hangs up once it has the CONNECT.
-    let _ = Credential::new(MADE_UP.into())
-        .map(|key| connect_to(&place, &Endpoint::openai(), &key, until, cancelled, &Bell::default()));
+    let _ = Credential::new(MADE_UP.into()).map(|key| {
+        let service = Endpoint::openai();
+        let header = key_header(service.service(), &key);
+        let check = || {
+            check()?;
+            (Instant::now() < until).then_some(()).ok_or(TransportFault::Timeout)
+        };
+        open(&place, &wide(service.path()), header, until, slot, &check)
+    });
     over.store(true, Ordering::Release);
     let head = heard.join().ok()??;
     let holds = |text: &[u8]| head.windows(text.len()).any(|part| part == text);
@@ -93,12 +106,13 @@ fn ask(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Option<bool> {
 fn windows_is_asked_with_a_made_up_key_whether_a_proxy_would_read_it() {
     let _alone = quiet::alone();
     let until = Instant::now() + Duration::from_secs(10);
-    let answer = ask(until, &|| false);
+    let ask = |until, check: &dyn Fn() -> Result<(), TransportFault>| ask(until, Slot::take().unwrap(), check);
+    let answer = ask(until, &|| Ok(()));
     // Wine repeats every header of the request in its CONNECT.
     assert_eq!(answer, Some(!quiet::wine()));
-    assert_eq!(sealed(until, &|| false), answer.unwrap());
+    assert_eq!(sealed(until, &|| false, &Bell::default()), Ok(answer.unwrap()));
     assert_eq!(exposed(), !answer.unwrap());
     // No answer is none, not a yes.
-    assert_eq!(ask(Instant::now(), &|| false), None);
-    assert_eq!(ask(until, &|| true), None);
+    assert_eq!(ask(Instant::now(), &|| Ok(())), None);
+    assert_eq!(ask(until, &|| Err(TransportFault::Closed)), None);
 }

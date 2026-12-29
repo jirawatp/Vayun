@@ -11,10 +11,14 @@ import re
 from statistics import median, quantiles
 from typing import NamedTuple
 
-FORMAT, KIT_NAME = 1, "vayun-phase-bench"
+FORMAT, KIT_NAME = 2, "vayun-phase-bench"
 LABEL = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
 # A run is a block of four: reference, end, end, reference. A slow drift of the computer then hits both alike.
 ORDER = (0, 1, 1, 0)
+# Before the first block each build is started once, and none of its times is used: the first start after a restart also
+# loads what both builds share. In the order of the last two runs of a block, so that the first block follows what every
+# other block follows.
+UNTIMED = ORDER[2:]
 # How often a wrong answer is accepted: 2.5% on each side, so the interval holds with at least 95% confidence.
 SIDE = 0.025
 # Quartile distance over the median. Above this a build disagrees with itself, and more runs alone will not help.
@@ -171,6 +175,7 @@ WORKLOADS = {
 }
 # What no run of this kit can show. Printed with every result, so that a clean table is not read as a release.
 UNCOVERED = (
+    "The first start after the computer was restarted: each build is started once before anything is timed",
     "Reading a window of a person's, and streaming one: the kit only ever looks at its own small test window",
     "Real pointer and keyboard input and its latency: the kit never sends any",
     "What a person sees besides a question on the bar: the panel, the settings and the marks on the screen",
@@ -288,6 +293,7 @@ def _runs(report, name, side):
     need(len(runs) == entry["blocks"] * len(slots) > 0, "The runs are not complete blocks of four")
     planned = [(block, slot) for block in range(entry["blocks"]) for slot in slots]
     need([(run["block"], run["slot"]) for run in runs] == planned, "The runs are not complete blocks of four")
+    need(len(entry["untimed"]) == 1, "A build was not started once before the first block")
     return runs
 
 
@@ -323,14 +329,16 @@ def compare(reference, end):
         need(sides[0]["session"] == sides[1]["session"] and sides[0]["blocks"] == sides[1]["blocks"],
              "The builds were not measured in turn in one session")
         runs = [_runs(report, name, side) for side, report in enumerate((reference, end))]
+        # Only the times of the start before the first block are left out. What went wrong in it counts.
+        tried = [side["untimed"] + part for side, part in zip(sides, runs)]
         # A failure does not go away because somebody then stopped the kit and started again.
         failed = [sum(not run["ok"] for run in part) + sum(item["failed"][side] for item in stopped if item["workload"] == name)
-                  for side, part in enumerate(runs)]
+                  for side, part in enumerate(tried)]
         verdict = FAIL if failed[1] else MISSING if failed[0] else PASS
         rows.append(row(name, "failed_runs", "count", verdict, *failed, note="failed runs are not repeated or dropped"))
         good = [[run for run in part if run["ok"]] for part in runs]
         for key, note in (("net_remote", "must be loopback only"), ("leftover", "no process may stay behind")):
-            counts = [[run["metrics"].get(key) for run in part] for part in good]
+            counts = [[run["metrics"].get(key) for run in part if run["ok"]] for part in tried]
             known = [bool(part) and all(map(number, part)) for part in counts]
             most = [max(part) if ok else None for part, ok in zip(counts, known)]
             rows.append(row(name, key, "most", FAIL if most[1] else PASS if all(known) else MISSING, *most, note=note))

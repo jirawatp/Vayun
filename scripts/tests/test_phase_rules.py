@@ -28,8 +28,9 @@ def report(role, scale=1.0):
                     level = 100 * (1 / scale if kind.higher else scale) + block / 10 + slot / 100
                     values[metric] = [level + n / 1000 for n in range(20)] if kind.kind == "samples" else level
                 runs.append(dict(block=block, slot=slot, ok=True, metrics=dict(values, net_remote=0, leftover=0)))
-        workloads[name] = dict(session="a" * 32, blocks=BLOCKS, runs=runs)
-    return dict(format=1, kit="vayun-phase-bench", role=role, label=role, machine=dict(windows_build=26100),
+        workloads[name] = dict(session="a" * 32, blocks=BLOCKS, runs=runs,
+                               untimed=[dict(ok=True, metrics=dict(net_remote=0, leftover=0))])
+    return dict(format=rules.FORMAT, kit="vayun-phase-bench", role=role, label=role, machine=dict(windows_build=26100),
                 identity=dict(bytes=1000 if side == 0 else 900, digest=role), protocol=dict(kit="k"),
                 workloads=workloads, no_counterpart={}, interrupted=[])
 
@@ -248,6 +249,9 @@ class Compare(unittest.TestCase):
             self.end = report("end", 0.5)
             self.runs("end")[7]["metrics"][key] = 1
             self.assertEqual(found(self.compare(), "mcp-drive", key), {"most": rules.FAIL})
+            self.end = report("end", 0.5)  # Only the times of the start before the first block are left out.
+            self.end["workloads"]["mcp-drive"]["untimed"][0]["metrics"][key] = 1
+            self.assertEqual(found(self.compare(), "mcp-drive", key), {"most": rules.FAIL})
         del self.runs("end")[2]["metrics"]["net_remote"]
         self.assertEqual(found(self.compare(), "mcp-drive", "net_remote"), {"most": rules.MISSING})
 
@@ -270,7 +274,8 @@ class Compare(unittest.TestCase):
             end["workloads"]["worker"]["runs"].pop(4)
 
         changes = [session, dropped, lambda end: end["machine"].update(windows_build=1),
-                   lambda end: end["protocol"].update(kit="other"), lambda end: end.update(format=2),
+                   lambda end: end["workloads"]["worker"].update(untimed=[]),
+                   lambda end: end["protocol"].update(kit="other"), lambda end: end.update(format=rules.FORMAT + 1),
                    lambda end: end["identity"].update(digest="reference")]
         for change in changes:
             end = deepcopy(self.end)

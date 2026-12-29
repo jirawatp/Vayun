@@ -1050,14 +1050,18 @@ impl<T: Transport> VoiceConnection<T> {
     /// Takes the words that came and asks for the next sentence's.
     fn write_down(&mut self, now: Instant) -> Result<Vec<LiveEvent>, ConnFault> {
         let mut events = Vec::new();
-        for next in [Desk::settle, Desk::ask] {
-            let settled = self.desk.as_mut().and_then(|desk| next(desk, now));
+        let mut settled = self.desk.as_mut().and_then(|desk| desk.settle(now));
+        loop {
             if let Some((turn, text, usd)) = settled {
                 let steps = self.session.written_down(turn, text, usd);
                 events.extend(self.run(steps)?);
             }
+            // Nothing rings for a sentence that could not be asked for, so the one behind it has its turn before the wait.
+            settled = self.desk.as_mut().and_then(|desk| desk.ask(now));
+            if settled.is_none() {
+                return Ok(events);
+            }
         }
-        Ok(events)
     }
 
     /// A words-wait is over. A request still running for that sentence is stopped, and counts as one that failed.

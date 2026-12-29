@@ -189,7 +189,7 @@ one library that the app needs for its glass effect. A stub took its place.
 the same tests on a Windows runner of GitHub, with real input and with
 pictures from the compositor. It replaces the Windows part of
 `background-mode.yml`. A pull request that changes the driver or its client
-starts it. It needs no secret. [Which old case is where](driver-cases.md).
+starts it, and so does a manual run of `tests.yml`. It needs no secret. [Which old case is where](driver-cases.md).
 
 The tests ask `testbed::real_input` first. It says yes in Wine, and on
 Windows only with `VAYUN_TESTS_USE_THIS_DESKTOP=hosted-runner` on a runner
@@ -230,9 +230,9 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target, the app | Passed |
 | Clippy, Windows GNU target with the MCP launcher and the demo, and Linux | Passed |
-| Application library under Wine | 2,581 passed, 24 ignored |
-| Application library on Linux | 1,565 passed, 7 ignored |
-| Script tests | 401 run, 7 skipped, none failed |
+| Application library under Wine | 2,601 passed, 24 ignored |
+| Application library on Linux | 1,575 passed, 7 ignored |
+| Script tests | 408 run, 7 skipped, none failed |
 
 The numbers are of the build that has the driver, the lists of controls, the
 local tools, visible pixels only, the whole screen, store apps, work beside

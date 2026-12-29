@@ -39,9 +39,9 @@ The tests do not establish end-to-end voice quality or latency.
 
 ## OSSS v2 reader
 
-The [offline reference](../bench_region_reader.py) uses
+The offline reference (`qa/bench_region_reader.py`) uses
 `ScreenStream._map_header` and `ScreenStream.latest` on an anonymous
-memory mapping. The [Rust test](../bench_region_reader.rs) calls the
+memory mapping. The Rust test (`qa/bench_region_reader.rs`) calls the
 [decoder](../../src-tauri/src/native_agent/desktop/region.rs) with a
 synthetic byte vector. No helper runs. A simulated writer advances by
 one full revolution between reads. Both fixtures have three slots,

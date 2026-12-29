@@ -14,11 +14,17 @@
 //!   keep-alive, and [`Transport::close`] cancels a receive that the server leaves waiting. Messages must be bounded, strict UTF-8 text. Only Gemini may send that text
 //!   in binary messages, as it does.
 //! * Faults are kinds only: no system error, response text or key is kept or logged. Nothing is retried.
+//! * Until the upgrade is answered WinHTTP blocks, and nothing may end that from outside. So it happens on the reader's
+//!   thread (`aside`), and a stop ends the wait for it at once. A connection that stands after that is dropped with
+//!   nothing sent on it.
 //!
 //! One reader thread owns the receives so [`Transport::recv`] can honour its deadline and end when the connection's
 //! [`Bell`] rings, for a send or a stop; WinHTTP allows one send and one receive outstanding at once on a WebSocket
 //! handle.
 
+mod aside;
+#[cfg(test)]
+mod opening;
 #[cfg(test)]
 mod proxied;
 #[cfg(test)]
@@ -73,7 +79,8 @@ const QUEUE: usize = 8;
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 // Shutdown is cooperative in synchronous WinHTTP. A slow peer must not
-// let someone create an unlimited number of outstanding receiver threads.
+// let someone create an unlimited number of outstanding receiver threads,
+// nor of openings that a stop left behind.
 static OUTSTANDING: AtomicUsize = AtomicUsize::new(0);
 struct Slot;
 impl Slot {
@@ -290,9 +297,18 @@ pub(super) fn open_openrouter_voice(
     VoiceConnection::open_openrouter(socket, scribe, consent, setup, budget, options)
 }
 
-/// The one header that carries the key. It is written into a buffer of its final size, so that overwriting it after the
-/// send leaves no earlier copy behind.
-fn key_header(service: Service, credential: &Credential) -> Vec<u16> {
+/// The one header that carries the key. It is written into a buffer of its final size, so that overwriting it at its end
+/// leaves no earlier copy behind.
+struct KeyHeader(Vec<u16>);
+
+impl Drop for KeyHeader {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&self.0);
+    }
+}
+
+fn key_header(service: Service, credential: &Credential) -> KeyHeader {
     let name = match service {
         Service::Gemini => "x-goog-api-key: ",
         Service::OpenAi | Service::Qwen(_) | Service::OpenRouter => "Authorization: Bearer ",
@@ -302,12 +318,12 @@ fn key_header(service: Service, credential: &Credential) -> Vec<u16> {
     for part in parts {
         header.extend(part.encode_utf16());
     }
-    header
+    KeyHeader(header)
 }
 
 /// Where a socket goes. Only a test makes one that is not the endpoint's own host over TLS.
-struct Place<'a> {
-    host: &'a str,
+struct Place {
+    host: String,
     port: u16,
     flags: u32,
     /// The longest wait for the answer to the upgrade.
@@ -350,38 +366,72 @@ pub(crate) fn connect(
 ) -> Result<WinHttpSocket, TransportFault> {
     let proxy = match proxy::way(endpoint.host(), HTTPS_PORT) {
         Way::Direct => None,
-        Way::Through(proxy) if !proxy.tls() && tunnel::sealed(deadline, cancelled) => Some(proxy),
+        Way::Through(proxy) if !proxy.tls() && tunnel::sealed(deadline, cancelled, bell)? => Some(proxy),
         Way::Through(_) | Way::Blocked => return Err(TransportFault::Failed),
     };
     let place = Place {
-        host: endpoint.host(),
+        host: endpoint.host().into(),
         port: HTTPS_PORT,
         flags: FLAG_SECURE,
         answer: Duration::from_secs(8),
         proxy,
     };
-    connect_to(&place, endpoint, credential, deadline, cancelled, bell)
+    connect_to(place, endpoint, credential, deadline, cancelled, bell)
 }
 
 fn connect_to(
-    place: &Place,
+    place: Place,
     endpoint: &Endpoint,
     credential: &Credential,
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
     bell: &Bell,
 ) -> Result<WinHttpSocket, TransportFault> {
-    let check = || {
-        if cancelled() {
-            return Err(TransportFault::Closed);
-        }
-        if Instant::now() >= deadline {
-            return Err(TransportFault::Timeout);
-        }
-        Ok(())
+    let wait = aside::Wait {
+        deadline,
+        cancelled,
+        bell,
     };
-    check()?;
-    let slot = Slot::take()?;
+    wait.check()?;
+    let header = key_header(endpoint.service(), credential);
+    let path = wide(endpoint.path());
+    let binary = endpoint.service() == Service::Gemini;
+    let ring = bell.clone();
+    let (socket, messages, stopping) = wait.on(move |slot, asker| {
+        let socket = open(&place, &path, header, deadline, slot, &|| asker.may_go_on())?;
+        let socket = Arc::new(socket);
+        let (tx, rx) = mpsc::sync_channel(QUEUE);
+        let stopping = Arc::new(AtomicBool::new(false));
+        asker.done((socket.clone(), rx, stopping.clone()))?;
+        // The thread that opened it is its reader, so it stays for as long as the connection does.
+        let out = Outbox {
+            messages: tx,
+            bell: ring.clone(),
+            _end: RingAtEnd(ring),
+        };
+        read(&socket, &stopping, &out, MAX_FRAME, binary);
+        Ok(())
+    })?;
+    Ok(WinHttpSocket {
+        endpoint: endpoint.clone(),
+        socket,
+        messages: Some(messages),
+        bell: bell.clone(),
+        stopping,
+        max_message: MAX_FRAME,
+        closed: false,
+    })
+}
+
+/// Opens the connection and upgrades it. It blocks, and calls `check` before each step that can.
+fn open(
+    place: &Place,
+    path: &[u16],
+    header: KeyHeader,
+    deadline: Instant,
+    slot: Slot,
+    check: &dyn Fn() -> Result<(), TransportFault>,
+) -> Result<Socket, TransportFault> {
     let left = deadline.saturating_duration_since(Instant::now());
     let timeouts = Timeouts {
         resolve: left.min(Duration::from_secs(3)),
@@ -390,8 +440,7 @@ fn connect_to(
         receive: left.min(place.answer),
     };
     let agent = wide("Vayun");
-    let host = wide(place.host);
-    let path = wide(endpoint.path());
+    let host = wide(&place.host);
     let verb = wide("GET");
 
     // WinHTTP speaks no TLS to a proxy. Only the proxy that the app's own rule names is used, and for no other host.
@@ -444,14 +493,11 @@ fn connect_to(
     }
 
     check()?;
-    let mut header = key_header(endpoint.service(), credential);
-    let length = u32::try_from(header.len()).map_err(|_| TransportFault::Failed)?;
+    let length = u32::try_from(header.0.len()).map_err(|_| TransportFault::Failed)?;
     // SAFETY: an open request handle; the header buffer is live for the call and its length is given in u16 units.
-    let sent = check().map(|()| unsafe { WinHttpSendRequest(request.0, header.as_ptr(), length, null(), 0, 0, 0) });
-    header.fill(0);
-    std::hint::black_box(&header);
+    let sent = unsafe { WinHttpSendRequest(request.0, header.0.as_ptr(), length, null(), 0, 0, 0) };
     drop(header);
-    if sent? == 0 {
+    if sent == 0 {
         return Err(TransportFault::Failed);
     }
     check()?;
@@ -484,34 +530,11 @@ fn connect_to(
     // Without it the default of 10 s holds.
     let _ = socket.set_u32(OPTION_CLOSE_TIMEOUT, millis(CLOSE_WAIT) as u32);
     drop(request); // the WebSocket handle no longer needs it
-
-    let socket = Arc::new(Socket {
+    Ok(Socket {
         socket,
         _connect: connection,
         _session: session,
         _slot: slot,
-    });
-    let (tx, rx) = mpsc::sync_channel(QUEUE);
-    let stopping = Arc::new(AtomicBool::new(false));
-    let reader = (socket.clone(), stopping.clone());
-    let out = Outbox {
-        messages: tx,
-        bell: bell.clone(),
-        _end: RingAtEnd(bell.clone()),
-    };
-    let binary = endpoint.service() == Service::Gemini;
-    std::thread::Builder::new()
-        .name("vayun-realtime-recv".into())
-        .spawn(move || read(&reader.0, &reader.1, &out, MAX_FRAME, binary))
-        .map_err(|_| TransportFault::Failed)?;
-    Ok(WinHttpSocket {
-        endpoint: endpoint.clone(),
-        socket,
-        messages: Some(rx),
-        bell: bell.clone(),
-        stopping,
-        max_message: MAX_FRAME,
-        closed: false,
     })
 }
 
@@ -976,12 +999,12 @@ mod tests {
     fn the_key_goes_only_into_the_header_of_its_own_service() {
         let secret = "x".repeat(16);
         let key = Credential::new(secret.clone()).unwrap();
-        let sent = |service| String::from_utf16(&key_header(service, &key)).unwrap();
+        let sent = |service| String::from_utf16(&key_header(service, &key).0).unwrap();
         assert_eq!(sent(Service::Gemini), format!("x-goog-api-key: {secret}\r\n"));
         assert_eq!(sent(Service::OpenAi), format!("Authorization: Bearer {secret}\r\n"));
         assert_eq!(sent(Service::OpenRouter), format!("Authorization: Bearer {secret}\r\n"));
         assert_eq!(Endpoint::openrouter().host(), "openrouter.ai");
-        let header = key_header(Service::Gemini, &key);
+        let KeyHeader(header) = &key_header(Service::Gemini, &key);
         assert_eq!(header.capacity(), header.len(), "no copy was left behind as it grew");
         assert!(!Endpoint::gemini().path().contains(['?', '=']));
     }

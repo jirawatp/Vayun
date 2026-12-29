@@ -1,5 +1,19 @@
 # Making every metric better than its reference
 
+Done in round 23, see [the record](../optimize-23.md). This is the plan as it was before. No number from a real PC is
+there yet. What a person has to do on one is in [windows-checks.md](windows-checks.md), not in part 3 below.
+
+Every work package was taken up. These parts of them were not taken ([the reasons](../optimize-23.md#tried-and-not-taken)):
+
+- **WP8, step (c)**, "8b" below: Huffman tables of our own for JPEG.
+- **WP10, step (1)**: only the page of the mascot hides with its window. The pages of the bar and the marks stay awake.
+- **WP10, step (2)**: Glide still moves at rest. That is [for the owner to decide](../optimize-23.md#for-the-owner-to-decide).
+- **WP13**: the kit does not measure voice, a person does ([by hand](../phase-bench.md#5-voice-by-hand)). Its list of values
+  that may stay equal has only those that are at their least, such as one process. The owner decides on the others.
+
+The others are in. WP5 is option A. WP6, step 6 picks the filter for each row and not always Up, which made some files larger.
+WP14 was already done in [round 22](../migration-22.md): both libraries are out of the package.
+
 Read on 2026-12-28: branch 025a440, worktrees driver 6f5bc03, driver-capture cd30385, driver-input 3492752, driver-directed e0c3906, images 7a52a06,
 voice-side 8ac3812, bench d6f07fc, reference source 70aabdfa, C# driver a42ba92 (the computer-use checkout).
 
