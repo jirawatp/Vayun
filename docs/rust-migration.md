@@ -214,7 +214,8 @@ and `VAYUN_NATIVE_DRIVE`. The last one covers every task that works in Windows
 apps, from the bar, over MCP or by policy. `VAYUN_NATIVE_AGENT` turns all tasks off when it is set
 at all. `VAYUN_LOCAL_PREVIEW` and
 `VAYUN_NATIVE_HANDOFF_PREVIEW` select the single suggestion preview of a
-local model with `1`, and refuse Guide and Dry run with a local model with any other value.
+local model with `1`. With any other value the first refuses Guide and Dry run with a local model in the bar, and the
+second refuses both for every task of another agent, whatever the model.
 
 ### One picked app for every worker
 
@@ -1514,7 +1515,7 @@ time a fixed proposal and cancellation without a real model.
 
 `VAYUN_NATIVE_HANDOFF_PREVIEW=1` selects the older
 single suggestion in Dry run and Guide with a local model, outside Private mode. Any other value turns Guide and Dry run
-off for other agents, except a Dry run in Private mode.
+off for other agents, in Private mode too.
 The first input proposal is shown as a preview and ends the task. No write
 can run in this worker, including after a change to Act. A new task must
 be admitted separately for that mode.
