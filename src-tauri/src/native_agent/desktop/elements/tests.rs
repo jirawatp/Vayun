@@ -84,8 +84,8 @@ fn a_list_shows_roles_states_and_values_under_its_source() {
         row(8, "button", "Bold", [200, 100, 80, 30], json!({"checked":"mixed"})),
         row(9, "combo_box", "Size", [200, 140, 80, 30], json!({"expanded":false})),
     ]);
-    // Plans on controls are tested with the same file.
-    let expected = include_str!("../../../mcp_native/plan/tests/controls.txt");
+    // Plans on controls are tested with the same file. Git on Windows can check it out with other line ends.
+    let expected = include_str!("../../../mcp_native/plan/tests/controls.txt").replace("\r\n", "\n");
     assert_eq!(shown, expected.trim_end());
 }
 
