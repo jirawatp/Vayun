@@ -23,6 +23,35 @@ pub(super) enum Stage {
     Tool(Box<tool::Step>),
 }
 
+/// Characters of the text at a found place, in a question.
+const LABEL: usize = 80;
+
+/// What the picture shows at the found place, with a warning before the
+/// question if that or the target needs one. The local model gives a
+/// candidate for everything, so the person has to see which one it is.
+fn place(target: &str, text: Option<&str>) -> (&'static str, String) {
+    use crate::native_agent::commitment::commits;
+    let words = text.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+    // The matcher keeps small letters only, and "THB 5" is a price in capitals.
+    let warns = |words: &str| commits(words) || commits(&words.to_uppercase());
+    let warning = if commits(target) || words.as_deref().is_some_and(warns) {
+        CAUTION
+    } else {
+        ""
+    };
+    let there = match words {
+        Some(words) => {
+            let mut shown: String = words.chars().take(LABEL).collect();
+            if shown.len() < words.len() {
+                shown.push('…');
+            }
+            format!("The picture shows the text “{shown}” there.")
+        }
+        None => "Vayun read no text there.".into(),
+    };
+    (warning, there)
+}
+
 impl Stage {
     /// Nothing was captured, matched or clicked for this question yet.
     pub(super) fn untouched(&self) -> bool {
@@ -66,6 +95,11 @@ pub(super) type PositionFixture = fn(&Request, &AtomicBool) -> Result<[i32; 2], 
 pub(super) type Fixture = fn(&Request, &AtomicBool) -> Result<String, &'static str>;
 
 impl<F: Fn(String)> Engine<F> {
+    /// Text of the window without the person's keys.
+    fn unkeyed(&self, text: Option<&str>) -> Option<String> {
+        text.map(|text| self.scrubber.text(text))
+    }
+
     fn locator_origin(&self) -> bool {
         self.local_visual_bar()
             && if self.locator_watch {
@@ -548,15 +582,17 @@ mod tests {
         let mut check = Check::click_waiting(0);
         let issued = check.engine.task.as_ref().unwrap().waiting.as_ref().unwrap().issued;
         let mut seen = Vec::new();
-        for text in ["GUI-Actor", "mouse-enabled", "verify the image", "one left click"] {
+        for text in ["GUI-Actor", "mouse-enabled", "verify the image", "one left click for “Save as”"] {
             let answer = check.answer();
             let prompt = check.events.borrow().last().unwrap().clone();
             assert!(prompt["question"].as_str().unwrap().contains(text));
             if seen.len() >= 2 {
-                assert!(prompt["question"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Notes at image (7, 8), screen (107, 208)"));
+                for part in [
+                    "Notes at image (7, 8), screen (107, 208)",
+                    "The picture shows the text “Save as” there.",
+                ] {
+                    assert!(prompt["question"].as_str().unwrap().contains(part));
+                }
             }
             assert_eq!(
                 check.engine.task.as_ref().unwrap().waiting.as_ref().unwrap().issued,

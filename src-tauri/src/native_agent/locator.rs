@@ -12,7 +12,7 @@ mod visual;
 mod watch;
 mod weights;
 pub(super) use inference::{decode, Search};
-pub(super) use tool::{locate_fields, Found};
+pub(super) use tool::{line_at, locate_fields, Found};
 pub(super) use watch::{parse_watch, watch_fields, WatchLimits};
 use weights::Failure;
 

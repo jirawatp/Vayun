@@ -31,10 +31,11 @@ the status of a local task as usual.
 
 The separate `/locate-click` opt-in enables a mouse-capable driver only
 for the named app. The first two questions cover the local model and
-a window capture. A third asks to check a fresh image. The last shows
-the point and asks for one final local capture followed by one left
-click if the window, image and target still match. No image or point
-goes to a provider. Any interruption or mismatch ends this attempt.
+a window capture, in which Windows also reads the text on this PC. A
+third asks to check a fresh image. The last shows the point and the
+text there, and asks for one final local capture followed by one left
+click if the window, image and target still match. No image, point or
+text goes to a provider. Any interruption or mismatch ends this attempt.
 The regular `/locate` command and planner position searches remain read-only.
 
 The [repeated click option](local-model.md#repeated-clicks-in-the-native-windows-build)

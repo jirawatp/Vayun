@@ -89,9 +89,11 @@ completion within the 240-second search deadline remain unverified.
 With all the same local Act requirements, add
 `VAYUN_NATIVE_LOCATOR_CLICK=1` and type `/locate-click Notes | Save as`
 for a single left click. Approve local processing, the mouse-capable
-driver and first capture, a verification capture, then the displayed
-image and screen coordinates. The final approval includes one more
-capture immediately before the click. The point expires 15 seconds
+driver and first capture, a verification capture, then the click with
+its target, the text that was read at the found place and the image and
+screen coordinates. That question warns if the text or the target is
+about something like paying, sending or deleting. The final approval
+includes one more capture immediately before the click. The point expires 15 seconds
 after verification starts. A changed image, even a blinking caret,
 can stop this attempt. There is no retry. The ordinary model, MCP,
 voice and follow-ups cannot request this click.

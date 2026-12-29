@@ -112,29 +112,40 @@ impl Found {
     }
 }
 
+/// How far the point is beyond the box of a line, to the side and up or down.
+fn beyond([x, y]: [i32; 2], [left, top, width, height]: [u32; 4]) -> (f64, f64) {
+    let side = |at: i32, from: u32, length: u32| {
+        let (at, from) = (f64::from(at), f64::from(from));
+        (from - at).max(at - (from + f64::from(length))).max(0.)
+    };
+    (side(x, left, width), side(y, top, height))
+}
+
+/// The smallest recognised line that holds the point.
+pub(in crate::native_agent) fn line_at(lines: &[(String, [u32; 4])], at: [i32; 2]) -> Option<&str> {
+    let holds = |line: &&(String, [u32; 4])| {
+        let (dx, dy) = beyond(at, line.1);
+        dx <= MARGIN && dy <= MARGIN
+    };
+    let area = |(_, [_, _, width, height]): &&(String, [u32; 4])| u64::from(*width) * u64::from(*height);
+    lines.iter().filter(holds).min_by_key(area).map(|(text, _)| text.as_str())
+}
+
 /// The recognised line that holds the point, or the nearest one.
-fn text_at(lines: &[(String, [u32; 4])], [x, y]: [i32; 2]) -> String {
-    let (x, y) = (f64::from(x), f64::from(y));
+fn text_at(lines: &[(String, [u32; 4])], at: [i32; 2]) -> String {
     let label = |text: &str| {
         let words: Vec<_> = text.split_whitespace().collect();
         words.join(" ").chars().take(LABEL).collect::<String>()
     };
-    let mut under: Option<(f64, &str)> = None;
     let mut near: Option<(f64, &str)> = None;
-    for (text, [left, top, width, height]) in lines {
-        let [left, top, width, height] = [*left, *top, *width, *height].map(f64::from);
-        let beyond = |at: f64, from: f64, side: f64| (from - at).max(at - (from + side)).max(0.);
-        let (dx, dy) = (beyond(x, left, width), beyond(y, top, height));
-        if dx <= MARGIN && dy <= MARGIN {
-            if under.is_none_or(|(least, _)| width * height < least) {
-                under = Some((width * height, text));
-            }
-        } else if dx.hypot(dy) <= NEAR && near.is_none_or(|(least, _)| dx.hypot(dy) < least) {
+    for (text, place) in lines {
+        let (dx, dy) = beyond(at, *place);
+        if dx.hypot(dy) <= NEAR && near.is_none_or(|(least, _)| dx.hypot(dy) < least) {
             near = Some((dx.hypot(dy), text));
         }
     }
     const KIND: &str = "(text recognition, which says nothing of what kind of element it is)";
-    if let Some((_, text)) = under {
+    if let Some(text) = line_at(lines, at) {
         return format!(
             "Under the point the picture shows the text “{}” {KIND}. Judge from it whether this is the target before \
              clicking.",

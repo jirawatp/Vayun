@@ -27,34 +27,11 @@ pub(super) struct Run<'a> {
     pub(super) until: Instant,
 }
 
-/// Characters of the text on the control, in the question.
-const LABEL: usize = 80;
-
-/// `text` is what the picture shows on the found control. The local model
-/// gives a candidate for everything, so the person has to see which one it is.
 fn repeat_question(request: &Request, limits: local::WatchLimits, label: &str, text: Option<&str>) -> String {
-    use crate::native_agent::commitment::commits;
-    let words = text.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
-    let (there, scope) = match &words {
-        Some(words) => {
-            let mut shown: String = words.chars().take(LABEL).collect();
-            if shown.len() < words.len() {
-                shown.push('…');
-            }
-            (
-                format!("The picture shows the text “{shown}” there."),
-                "this control with matching text and appearance",
-            )
-        }
-        None => (
-            "The picture shows no text there.".into(),
-            "this control with matching appearance",
-        ),
-    };
-    let warning = if commits(&request.description) || words.is_some_and(|words| commits(&words)) {
-        CAUTION
-    } else {
-        ""
+    let (warning, there) = place(&request.description, text);
+    let scope = match text {
+        Some(_) => "this control with matching text and appearance",
+        None => "this control with matching appearance",
     };
     format!(
         "{warning}Allow repeated local image and text reads of the same foreground window, \
@@ -98,8 +75,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn ask_repeat(&self, request: &Request, limits: local::WatchLimits, candidate: &Watch) -> String {
-        let text = candidate.text().map(|text| self.scrubber.text(text));
-        repeat_question(request, limits, &candidate.label(), text.as_deref())
+        repeat_question(request, limits, &candidate.label(), self.unkeyed(candidate.text()).as_deref())
     }
 
     fn ready_to_watch(&self, cancel: &AtomicBool, until: Instant) -> bool {
@@ -336,12 +312,13 @@ mod tests {
         assert!(plain.starts_with("Allow repeated"), "{plain}");
         assert!(plain.contains("up to 2 left clicks within 10 seconds on “the plus button” in Notes at image (7, 8)"));
         assert!(plain.contains("shows the text “Add one” there. Only this control with matching text"));
-        assert!(asked("the plus button", None).contains("shows no text there. Only this control with matching app"));
+        assert!(asked("the plus button", None).contains("Vayun read no text there. Only this control with matching app"));
         // The local model found something else, or the wish itself commits.
         for (target, text) in [
             ("the plus button", Some("Delete account")),
             ("the plus button", Some("ชำระเงิน")),
             ("the plus button", Some("Tea $5")),
+            ("the plus button", Some("tea thb 25")),
             ("the Delete button", None),
         ] {
             assert!(asked(target, text).starts_with(CAUTION), "{target} {text:?}");
