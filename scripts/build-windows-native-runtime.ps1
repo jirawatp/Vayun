@@ -221,8 +221,8 @@ if (!$AuditOnly) {
 $Sources = @{}
 $Hashes = @{}
 foreach ($Key in $Resources.Keys) {
-    # Preserve the shipping destination map. The compatibility notice is
-    # never an input to this build, even when reusing the release cache.
+    # Preserve the shipping destination map. The notices of the standard
+    # build are never an input, even when reusing the release cache.
     if ($Key -ceq 'THIRD_PARTY_LICENSES.txt') {
         $Sources[$Key] = $Notices
         continue
