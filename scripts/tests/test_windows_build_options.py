@@ -48,6 +48,26 @@ class WindowsBuildOptions(unittest.TestCase):
         for path in (TAURI / "src").rglob("*.rs"):
             self.assertNotIn("add_capability", path.read_text(encoding="utf-8"), path.name)
 
+    def test_windows_pages_get_the_commands_they_call_and_no_others(self) -> None:
+        config, rules, others = data("tauri.windows.conf.json"), data("capabilities/windows.json"), data("capabilities/default.json")
+        # Tauri then leaves out each command of its plugins that this file does not allow.
+        self.assertIs(config["build"]["removeUnusedCommands"], True)
+        self.assertEqual(config["app"]["security"]["capabilities"], [rules["identifier"]])
+        self.assertEqual(rules["platforms"], ["windows"])
+        self.assertEqual(rules["windows"], others["windows"])
+        self.assertEqual(rules["permissions"], ["core:event:default"])
+        # A page that imports more of Tauri needs its permission in windows.json too.
+        used = set()
+        for path in (ROOT / "src").rglob("*.ts*"):
+            text = path.read_text(encoding="utf-8")
+            used |= set(re.findall(r"""@tauri-apps/([\w/-]+)""", text))
+            self.assertNotRegex(text, r"data-tauri-drag-region|plugin:\w", path.name)
+        self.assertEqual(used, {"api/core", "api/event"})
+        # Tauri's own tool passes the setting on. Plain Cargo needs the variable.
+        native = (ROOT / "scripts/build-windows-native-runtime.ps1").read_text(encoding="utf-8")
+        self.assertLess(native.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"), native.index("cargo build"))
+        self.assertIn("$env:REMOVE_UNUSED_COMMANDS = $UnusedBefore", native.split("} finally {", 1)[1])
+
 
 if __name__ == "__main__":
     unittest.main()

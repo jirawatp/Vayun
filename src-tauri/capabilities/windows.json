@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "windows",
+  "description": "The pages of the Windows app call its own commands and hear its events. tauri.windows.conf.json picks this file in place of default.json",
+  "platforms": ["windows"],
+  "windows": ["bar", "ink", "settings", "mascot", "welcome"],
+  "permissions": ["core:event:default"]
+}

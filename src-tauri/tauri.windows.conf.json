@@ -1,4 +1,12 @@
 {
+  "build": {
+    "removeUnusedCommands": true
+  },
+  "app": {
+    "security": {
+      "capabilities": ["windows"]
+    }
+  },
   "bundle": {
     "resources": {
       "../bridge/openskydive_bridge/*.py": null
