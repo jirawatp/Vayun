@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -292,21 +293,49 @@ impl Drop for RingAtEnd {
 
 /// A flag the caller sets to stop a connection at its next step, with the bell that wakes the connection's thread.
 #[derive(Clone, Debug, Default)]
-pub struct Cancel(Arc<AtomicBool>, Bell);
+pub struct Cancel(Arc<Stop>);
+
+#[derive(Debug, Default)]
+struct Stop {
+    set: AtomicBool,
+    bell: Bell,
+    request: Mutex<Option<Waker>>,
+}
 
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
-        self.1.ring();
+        self.0.set.store(true, Ordering::Release);
+        self.0.bell.ring();
+        if let Some(request) = self.request().take() {
+            request.wake();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.set.load(Ordering::Acquire)
     }
 
     /// For whoever has something for the connection's thread.
     pub fn bell(&self) -> &Bell {
-        &self.1
+        &self.0.bell
+    }
+
+    /// Ready once the flag is set. Only the last request that asked is woken: a connection has one at a time.
+    pub fn poll_cancelled(&self, cx: &mut Context<'_>) -> Poll<()> {
+        // First its place, then the flag, so that a stop in between is seen.
+        *self.request() = Some(cx.waker().clone());
+        if self.is_cancelled() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+
+    fn request(&self) -> MutexGuard<'_, Option<Waker>> {
+        self.0
+            .request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
