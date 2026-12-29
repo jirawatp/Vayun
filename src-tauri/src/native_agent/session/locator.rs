@@ -483,6 +483,38 @@ mod tests {
     }
 
     #[test]
+    fn a_click_that_is_ready_waits_until_the_person_has_spoken() {
+        let mut check = Check::new();
+        check.engine.locator_watch = true;
+        check.send(watch_start());
+        let voice = check.voice();
+        input_monitor::arm_for_test();
+        let wait = |time: u64| {
+            let begun = Instant::now();
+            let quiet = check
+                .engine
+                .quiet(&check.token, begun + std::time::Duration::from_millis(time));
+            (quiet.is_ok(), begun.elapsed().as_millis())
+        };
+        assert!(wait(5_000).0);
+        assert!(voice.soft_hold());
+        // The time limit goes on while they speak.
+        let (quiet, waited) = wait(100);
+        assert!(!quiet && waited >= 100);
+        let (quiet, waited) = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert!(voice.release_soft_hold());
+            });
+            wait(20_000)
+        });
+        assert!(quiet && (80..20_000).contains(&waited));
+        assert!(voice.soft_hold());
+        check.token.store(true, Ordering::Release);
+        assert!(!wait(20_000).0, "a stop is no end of a sentence");
+    }
+
+    #[test]
     fn watch_cannot_reuse_other_routes_and_denial_or_interruption_discards_candidates() {
         for single in [true, false] {
             let mut check = Check::new();

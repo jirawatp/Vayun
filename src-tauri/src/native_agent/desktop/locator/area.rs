@@ -85,6 +85,7 @@ struct Scene {
     pressed: Option<([i32; 2], Instant)>,
     frames: Option<frames::Frames>,
     tools: Tools,
+    held: Box<dyn Fn() -> bool>,
 }
 
 impl Desktop {
@@ -137,6 +138,7 @@ impl Scene {
             pressed: None,
             frames: None,
             tools,
+            held: Box::new(|| false),
         })
     }
 
@@ -317,6 +319,10 @@ impl World for Scene {
         (!self.untouched()).then(|| End::new(Why::UserInput, ""))
     }
 
+    fn held(&self) -> bool {
+        (self.held)()
+    }
+
     fn read(&mut self) -> std::result::Result<Picture, End> {
         self.front()?;
         match self.sample() {
@@ -429,6 +435,11 @@ impl World for Scene {
 }
 
 impl AreaOffer {
+    /// What puts off the next click without ending the run.
+    pub(in crate::native_agent) fn wait_while(&mut self, held: impl Fn() -> bool + 'static) {
+        self.scene.held = Box::new(held);
+    }
+
     /// After the yes, with the overlay out of the way. It ends by itself, and
     /// the driver, the frames and the agreement go with it.
     /// With the flag of the message that allowed it. What cancels the look

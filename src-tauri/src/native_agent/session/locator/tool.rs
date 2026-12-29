@@ -356,7 +356,7 @@ impl<F: Fn(String)> Engine<F> {
         let candidate = self
             .acquire_watch(request, &mut search, cancelled, until)
             .map_err(unavailable)?;
-        let question = watch::repeat_question(request, limits, &candidate) + &told;
+        let question = self.ask_repeat(request, limits, &candidate) + &told;
         Ok((Consent::Repeat(candidate, search), question))
     }
 

@@ -70,6 +70,8 @@ struct Desk {
     /// Stops at this check, counted from one.
     stop: Option<(usize, Why)>,
     stops: Cell<usize>,
+    /// From when until when the person speaks.
+    speech: Option<(Duration, Duration)>,
 }
 
 impl Desk {
@@ -93,6 +95,7 @@ impl Desk {
             hook: None,
             stop: None,
             stops: Cell::new(0),
+            speech: None,
         }
     }
 
@@ -219,6 +222,11 @@ impl World for Desk {
         (self.stops.get() >= at).then(|| End::new(why, ""))
     }
 
+    fn held(&self) -> bool {
+        self.speech
+            .is_some_and(|(from, to)| (from..to).contains(&self.now.get()))
+    }
+
     fn read(&mut self) -> Result<Picture, End> {
         let end = self.at(Moment::Read);
         let picture = self.picture(true, 0);
@@ -340,6 +348,26 @@ fn a_pause_or_the_persons_hands_stop_it_at_every_check() {
 }
 
 #[test]
+fn no_click_starts_while_the_person_speaks() {
+    // They begin during a look, or right before a click that is ready.
+    for (moment, from) in [(Moment::Read, 3), (Moment::Window, 3)] {
+        for (length, end) in [(4, (Why::LimitClicks, 5)), (60, (Why::LimitSeconds, 2))] {
+            let mut desk = Desk::new().hook(move |desk, now| {
+                if now == moment && desk.speech.is_none() && desk.count(moment) == from {
+                    let begun = desk.now.get();
+                    desk.speech = Some((begun, begun + Duration::from_secs(length)));
+                }
+                assert!(now != Moment::Click || !desk.held(), "a click in the middle of a word");
+                None
+            });
+            let report = desk.run(5);
+            assert_eq!(why(&report), end, "{moment:?} {length}");
+            assert!(report.time >= Duration::from_secs(length.min(30)));
+        }
+    }
+}
+
+#[test]
 fn the_persons_hands_come_before_the_trouble_they_cause() {
     for (moment, end) in [
         (Moment::Read, End::new(Why::NoPicture, "x")),
@@ -388,6 +416,9 @@ fn a_window_of_another_size_is_not_the_one_agreed_to() {
         }
         fn stopped(&self) -> Option<End> {
             None
+        }
+        fn held(&self) -> bool {
+            false
         }
         fn read(&mut self) -> Result<Picture, End> {
             Ok(Picture {
