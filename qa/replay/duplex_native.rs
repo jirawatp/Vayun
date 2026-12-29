@@ -194,7 +194,7 @@ fn duplex_native_replay() {
                 "done" if v["summary"] == "Read row two" => {
                     COMPLETED.store(true, Ordering::Release);
                     changed = true;
-                    agent.tell_if_running(r#"{"dir":"command","type":"private_mode","on":true}"#);
+                    let _ = agent.tell_if_running(r#"{"dir":"command","type":"private_mode","on":true}"#);
                 }
                 "live_voice" if v["on"] == false => {
                     println!("voice off, billed={}", v["spent_usd"]);

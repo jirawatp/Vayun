@@ -69,10 +69,14 @@ class WindowsBuildOptions(unittest.TestCase):
         self.assertEqual(rules["windows"], others["windows"])
         self.assertEqual(rules["permissions"], ["core:event:default"])
         # tests/tauriCommands.test.ts looks at what the pages call.
-        # Tauri's own tool passes the setting on. Plain Cargo needs the variable.
-        native = (ROOT / "scripts/build-windows-native-runtime.ps1").read_text(encoding="utf-8")
-        self.assertLess(native.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"), native.index("cargo build"))
-        self.assertIn("$env:REMOVE_UNUSED_COMMANDS = $UnusedBefore", native.split("} finally {", 1)[1])
+        # Tauri's own tool passes the setting on. Plain Cargo needs the variable. vayun-mcp has no page and none of
+        # these commands with or without it.
+        for name in ("native-runtime", "demo"):
+            with self.subTest(name):
+                script = (ROOT / f"scripts/build-windows-{name}.ps1").read_text(encoding="utf-8")
+                self.assertLess(script.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"),
+                                script.index("cargo build"))
+                self.assertIn("$env:REMOVE_UNUSED_COMMANDS = $UnusedBefore", script.split("} finally {", 1)[1])
 
     def test_what_the_driver_needs_to_stop_is_loaded_at_its_start(self) -> None:
         def source(name: str) -> str:

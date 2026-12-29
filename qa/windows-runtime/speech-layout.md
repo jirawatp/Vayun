@@ -2,7 +2,7 @@
 
 The two x64 libraries used by the [Rust loader](../../native/speech/src/loader.rs)
 now ship in `bridge/windows-speech/lib`. The full Windows build
-[stages](../../scripts/prepare_windows_speech.py) each library under
+stages (`scripts/prepare_windows_speech.py`) each library under
 `build/windows-speech/lib` and uses a dedicated [Tauri mapping](../../src-tauri/tauri.speech-libs-win.conf.json).
 The installer removes just the two former DLL paths in addition to
 the existing cleanup. The development check does not run the installer.
@@ -21,13 +21,13 @@ metadata and license inventory stay in place.
 
 [Doctor and voice setup](../../src-tauri/src/speech_resources.rs)
 check the native paths and lengths without loading a library. An old
-Python installation cannot supply a missing file. The [live adapter](../../bridge/windows/speech_detect.py)
+Python installation cannot supply a missing file. The live adapter (`bridge/windows/speech_detect.py`)
 still runs in Python. The DLLs use the same C ABI. The remaining live
 session, agent and runtime checks still need the interpreter.
 
 ## Measurement
 
-The [runner](../bench_speech.py) exercised the previous staged build
+The runner (`qa/bench_speech.py`) exercised the previous staged build
 at `426e460b` and the new release build. `--layout wheel` denotes the
 former library location. Both versions already used Rust for local
 detection. Both use the same embedded interpreter, speech DLL and two

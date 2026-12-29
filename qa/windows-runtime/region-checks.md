@@ -1,7 +1,7 @@
 # Windows control and area checks
 
 27 December 2026, x64 Windows. The Windows agent uses
-[one adapter](../../bridge/windows/same_control.py) for checks on the
+one adapter (`bridge/windows/same_control.py`) for checks on the
 approved control and its surroundings. This replaces comparison code in
 two Python modules with the existing in-process Rust library. The Windows
 manifest now lists 99 Python source files. The checkout retains the
@@ -21,7 +21,7 @@ or invalid observation sizes stop the check. See [privacy](../../docs/privacy.md
 
 ## Measurement
 
-The [runner](../bench_windows_guards.py) loads the earlier packaged worker
+The runner (`qa/bench_windows_guards.py`) loads the earlier packaged worker
 at `51019759485745e8127bdd62d2ed5a175c1d8bde` and the candidate in separate
 processes for timing. Both use a native appearance check. A batch checks
 a button with a changing counter, a changed button label, two grids,
@@ -96,7 +96,7 @@ of the target to stop a click, the original set iteration may describe
 either. The new warning reports the first one in row order. Both must
 stop. Oversize input and inconsistent buffer lengths must be rejected.
 
-- The new [comparison runner](../bench_windows_guards.py) passed 1,469
+- The new comparison runner (`qa/bench_windows_guards.py`) passed 1,469
   checks. That includes 12 grid comparisons, 720 checks for block counts
   and overlays, two multi-cover checks, 200 new-text and placement cases,
   360 corner and contact checks, 170 control cases and five rejection

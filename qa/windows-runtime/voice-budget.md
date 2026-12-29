@@ -21,7 +21,7 @@ concurrency guarantee.
 
 ## Synthetic comparison
 
-The [runner](../bench_voice_budget.py) uses the staged interpreter
+The runner (`qa/bench_voice_budget.py`) uses the staged interpreter
 and an empty temporary profile. It compares the embedded Python
 ledger from `acd64f9d` with the new Windows adapter and release DLL.
 Each version starts one worker. The ready signal follows imports.

@@ -36,8 +36,8 @@ runtime remains a Phase 1 requirement.
 
 ## Measurement
 
-The [offline harness](../bench_voice_policy.py) uses the
-[speech process monitor](../bench_speech.py). Before changing the
+The offline harness (`qa/bench_voice_policy.py`) uses the
+speech process monitor (`qa/bench_speech.py`). Before changing the
 Windows resources, it measured the staged interpreter and original
 Python policy from `29b5d892`. The second run uses the same interpreter
 and the new Windows release's adapters and DLL. The two stricter

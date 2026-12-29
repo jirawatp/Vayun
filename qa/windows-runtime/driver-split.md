@@ -2,8 +2,8 @@
 
 27 December 2026, x64 Windows. The Rust driver client now finds and
 checks the Windows helper independently of Python. Both adapters use
-one [six-file package](../../src-tauri/tauri.driver-win.conf.json).
-The C# binaries are unchanged. The [build step](../../scripts/prepare_windows_driver.py)
+one six-file package (`src-tauri/tauri.driver-win.conf.json`).
+The C# binaries are unchanged. The build step (`scripts/prepare_windows_driver.py`)
 still obtains them from the pinned SDK wheel and adapts its private copy
 of the Python path resolver. The full desktop application still needs
 Python for other tasks.
@@ -13,7 +13,7 @@ Python for other tasks.
 The baseline is the release staging tree from
 `cad4eaead07d6066f8dc13caca74f2a2b59909fb`. The app SHA-256 was
 `b92d59000932a635add1c377ffa5088bd8be577ac76dd6390f079990eb2d9bff`.
-The [runner](../bench_driver_pipe.py) uses a private profile, an empty
+The runner (`qa/bench_driver_pipe.py`) uses a private profile, an empty
 search path and absolute, reviewed executable paths. The Rust process
 runs only `--native-bridge --probe-driver`. The SDK comparison uses the
 same driver path explicitly. The runtime checks verify the SDK's default
