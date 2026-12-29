@@ -160,12 +160,8 @@ pub(super) fn library(dir: &Path) -> Option<sherpa::Runtime> {
 /// Silero alone: where an utterance starts and ends, and nothing about its
 /// words.
 pub(super) fn silero(dir: &Path, library: &sherpa::Runtime) -> Option<Silero> {
-    let (dir, library) = (dir.to_owned(), library.clone());
-    Silero::open(move || {
-        let (path, _files) = vad_files(&dir)?;
-        let mut vad = sherpa::Vad::new(&library, &path)?;
-        Some(Box::new(move |pcm| vad.voiced(pcm)))
-    })
+    let (path, _files) = vad_files(dir)?;
+    Some(Silero::new(sherpa::Vad::new(library, &path)?))
 }
 
 /// The recognizer of short commands. It takes some seconds to load.

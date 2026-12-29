@@ -132,6 +132,7 @@ struct VadApi {
     empty: unsafe extern "C" fn(*const Detector) -> i32,
     pop: unsafe extern "C" fn(*const Detector),
     detected: unsafe extern "C" fn(*const Detector) -> i32,
+    reset: unsafe extern "C" fn(*const Detector),
 }
 
 impl VadApi {
@@ -146,6 +147,7 @@ impl VadApi {
                 empty: lib.symbol(b"SherpaOnnxVoiceActivityDetectorEmpty\0")?,
                 pop: lib.symbol(b"SherpaOnnxVoiceActivityDetectorPop\0")?,
                 detected: lib.symbol(b"SherpaOnnxVoiceActivityDetectorDetected\0")?,
+                reset: lib.symbol(b"SherpaOnnxVoiceActivityDetectorReset\0")?,
             })
         }
     }
@@ -188,6 +190,20 @@ impl Vad {
             )?;
             flag((self.api.detected)(self.handle))
         }
+    }
+
+    /// Forget all sound so far, as a new detector would: the model's memory, the part of a window that waits, the
+    /// sample count and every segment. The threshold is set anew with each block. None when it still hears something.
+    pub fn reset(&mut self) -> Option<()> {
+        // SAFETY: The handle is live, and this borrow is the only one.
+        let (empty, detected) = unsafe {
+            (self.api.reset)(self.handle);
+            (
+                flag((self.api.empty)(self.handle))?,
+                flag((self.api.detected)(self.handle))?,
+            )
+        };
+        (empty && !detected).then_some(())
     }
 }
 
@@ -636,6 +652,48 @@ mod tests {
             let result = drain(|| Some(steps.get() < n), || steps.set(steps.get() + 1));
             assert_eq!(result, (n <= MAX_DRAIN).then_some(true));
             assert_eq!(steps.get(), n.min(MAX_DRAIN));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires explicit VAYUN_TEST_SPEECH_DLL and VAYUN_TEST_VAD_MODEL"]
+    fn a_reset_detector_hears_exactly_what_a_new_one_hears() {
+        let path = |key: &str| {
+            PathBuf::from(std::env::var_os(key).expect("explicit model test path required"))
+        };
+        let runtime = Runtime::open(&path("VAYUN_TEST_SPEECH_DLL")).unwrap();
+        let open = || Vad::new(&runtime, &path("VAYUN_TEST_VAD_MODEL")).unwrap();
+        // A buzz with the overtones of a voice, coming and going, with a little noise. Nobody's voice is in it.
+        let mut noise = 1_u32;
+        let sound: Vec<[i16; 320]> = (0..400)
+            .map(|block| {
+                std::array::from_fn(|i| {
+                    let t = (block * 320 + i) as f32 / RATE as f32;
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let hiss = (noise >> 16) as f32 / 65_536.0 - 0.5;
+                    let pitch = 120.0 + 20.0 * (t * 3.0).sin();
+                    let voice: f32 = (1..20)
+                        .map(|k| (t * pitch * k as f32 * std::f32::consts::TAU).sin() / k as f32)
+                        .sum();
+                    let on = if (block / 40) % 2 == 1 { 1.0 } else { 0.0 };
+                    ((voice * on * (1.0 + (t * 25.0).sin()) * 0.2 + hiss * 0.02) * 20_000.0) as i16
+                })
+            })
+            .collect();
+        let hears = |vad: &mut Vad| -> Vec<bool> {
+            sound.iter().map(|pcm| vad.voiced(pcm).unwrap()).collect()
+        };
+        let fresh = hears(&mut open());
+        assert!(fresh.contains(&true) && fresh.contains(&false));
+        let mut used = open();
+        // Cut off in silence, in speech, and with part of a window waiting.
+        for cut in [0, 1, 39, 61, 62, 63, 150, 400] {
+            for pcm in &sound[..cut] {
+                used.voiced(pcm).unwrap();
+            }
+            used.reset().unwrap();
+            assert_eq!(hears(&mut used), fresh, "after {cut} blocks");
+            used.reset().unwrap();
         }
     }
 
