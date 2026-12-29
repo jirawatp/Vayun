@@ -172,6 +172,29 @@ fn the_rules_fit_what_the_request_brings() {
 }
 
 #[test]
+fn a_picture_is_put_into_its_request_with_one_copy() {
+    let png = "iVBORw0KGgo=".repeat(60_000);
+    let body = |url: &str| {
+        json!({"model":"m","messages":[
+            {"role":"system","content":"Rules"},
+            {"role":"user","content":[
+                // The person's words can look like the empty field.
+                {"type":"text","text":r#"{"url":""} "url":"" \"url\":\"\""#},
+                {"type":"image_url","image_url":{"url":url}}]}
+        ]})
+    };
+    let wire = with_png(&body(""), &png).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::to_string(&body(&format!("data:image/png;base64,{png}"))).unwrap()
+    );
+    assert_eq!(wire.capacity(), wire.len(), "one buffer of the right size");
+    // No empty field, or a second one.
+    assert!(with_png(&body("taken"), &png).is_none());
+    assert!(with_png(&json!([{"url":""},{"url":""}]), &png).is_none());
+}
+
+#[test]
 fn a_realtime_picture_stays_under_the_limit_of_its_server() {
     let go = AtomicBool::new(false);
     let mut planner = realtime_planner(crate::brain::Brain::QwenOmni);
@@ -180,10 +203,14 @@ fn a_realtime_picture_stays_under_the_limit_of_its_server() {
     let large = busy([1280, 800]);
     let mut wire = |png: &str, longest: u32| {
         planner.conversation.history.clear();
-        let Request::Picture(shown) = after_read(&mut planner, png.to_owned()) else {
+        let Request::Picture(mut shown) = after_read(&mut planner, png.to_owned()) else {
             panic!("expected a picture")
         };
-        shown.realtime(longest, &go).unwrap()
+        let own = shown.png.as_ptr();
+        let sent = shown.realtime(longest, &go).unwrap();
+        // One that goes as it is is moved, not copied.
+        assert_eq!(sent.as_ptr() == own, sent == png);
+        sent
     };
     assert_eq!(wire(&small, 0), small, "a small one goes as it is");
     for (png, longest) in [(&large, 0), (&small, 640), (&large, 640)] {

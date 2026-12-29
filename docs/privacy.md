@@ -266,6 +266,12 @@ below. When a request fails, Vayun shows one of its own sentences,
 never the provider's text. The time a question waits for you does not count
 toward the task's 15 minutes.
 
+When a request from the bar has its answer, the connection stays open for up to
+55 seconds, so that a follow-up in the same conversation needs no new one.
+Nothing is sent over it until you allow that request. Vayun closes it early at
+a stop, a failure, a new conversation or Private mode, and never uses it for
+another model, address, key or proxy. The same holds for a model on this PC.
+
 With **Dictation** as the voice, words you dictate into the bar and submit are
 the text of such a request, after the same question. This worker gets no audio.
 

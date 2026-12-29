@@ -656,21 +656,28 @@ impl Backend {
                 engine.numbers = numbers;
                 engine.door = door;
                 loop {
-                    let message = if let Some(timeout) = monitor.timeout(&engine) {
+                    let timeout = monitor.timeout(&engine);
+                    // Nothing runs, and this can take for ever. A connection that waits for a follow-up reads no text.
+                    #[cfg(windows)]
+                    if timeout.is_none() {
+                        recognizer.rest();
+                        #[cfg(test)]
+                        tally::idle("rest");
+                    }
+                    let timeout = timeout.into_iter().chain(planner::link::waits()).min();
+                    let message = if let Some(timeout) = timeout {
                         match rx.recv_timeout(timeout) {
                             Ok(message) => message,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 #[cfg(all(test, windows))]
                                 tally::idle("mailbox");
+                                planner::link::expire();
                                 monitor.poll(&mut engine);
                                 continue;
                             }
                             Err(_) => break,
                         }
                     } else {
-                        // Nothing runs, and this can take for ever.
-                        #[cfg(windows)]
-                        recognizer.rest();
                         match rx.recv() {
                             Ok(message) => message,
                             Err(_) => break,
@@ -682,6 +689,7 @@ impl Backend {
                     monitor.accept(&mut engine, message);
                 }
             }));
+            planner::link::close();
             done.store(true, Ordering::Release);
             on_exit();
         })?;

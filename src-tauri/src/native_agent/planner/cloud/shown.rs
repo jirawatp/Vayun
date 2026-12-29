@@ -28,7 +28,7 @@ pub(super) fn takes_none(status: u16, said: &[u8]) -> bool {
 impl Route {
     pub(in crate::native_agent::planner) async fn show(
         &self,
-        client: &Client,
+        link: &Link,
         shown: Shown,
         cancelled: &AtomicBool,
     ) -> Result<Turn, &'static str> {
@@ -36,7 +36,8 @@ impl Route {
             return Err(STOPPED);
         }
         let key = self.permitted(find(self.provider))?;
-        self.show_with(client, shown, cancelled, key).await
+        let client = link.client_for(key.as_deref())?;
+        self.show_with(&client, shown, cancelled, key).await
     }
 
     pub(super) async fn show_with(

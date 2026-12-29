@@ -2,10 +2,12 @@
 //! and the turns of session.py. The model asks for a read that the policy lists, or it answers. Its requests go to
 //! the address that the policy names and never carry a key. The session asks the person before anything new is sent.
 use super::{
-    client, content, instructions, interrupted, interruptible,
+    client, connection_budget, content, instructions, interrupted, interruptible,
     limits::{Clock, HISTORY, HISTORY_BYTES, MAX_TURNS},
-    local, options, parse_json, plain, preview_goal, runtime, timeout, Client, Destination, Duration, Instant,
-    Invocation, Url, VecDeque, WindowImage, WindowList, INVALID, LIMIT, LOCAL, STOPPED, UNAVAILABLE,
+    local, options, parse_json,
+    pictures::with_png,
+    plain, preview_goal, runtime, timeout, Client, Destination, Duration, Instant, Invocation, Url, VecDeque,
+    WindowImage, WindowList, INVALID, LIMIT, LOCAL, STOPPED, UNAVAILABLE,
 };
 use crate::native_agent::{input_monitor, policy::Session, policy_worker, reply};
 use crate::task_policy::ReadView;
@@ -85,7 +87,7 @@ impl Talk {
             .map_err(|_| UNAVAILABLE)?;
         let client = {
             let _context = runtime.enter();
-            client(&Destination::Local(url.clone()))?
+            client(connection_budget(&Destination::Local(url.clone())))?
         };
         let call = |view: &ReadView| {
             json!({"action":{"version":1,"kind":"read","app":policy.app(),"view":view.name()}}).to_string()
@@ -200,6 +202,15 @@ impl Talk {
         self.clock.hold(Instant::now());
     }
 
+    fn wire(&self) -> Result<String, &'static str> {
+        let body = self.body();
+        match &self.picture {
+            Some(picture) => with_png(&body, &picture.what).ok_or(INVALID),
+            None => serde_json::to_string(&body).map_err(|_| INVALID),
+        }
+    }
+
+    /// The request, still without its picture.
     fn body(&self) -> Value {
         let mut input = json!({"goal":self.goal, "app":self.app, "steps":self.steps});
         if !self.earlier.is_empty() {
@@ -221,9 +232,8 @@ impl Talk {
             input["from_earlier_turn"] = json!(old);
         }
         let mut parts = vec![json!({"type":"text","text":input.to_string()})];
-        if let Some(picture) = &self.picture {
-            let url = format!("data:image/png;base64,{}", picture.what);
-            parts.push(json!({"type":"image_url","image_url":{"url":url}}));
+        if self.picture.is_some() {
+            parts.push(json!({"type":"image_url","image_url":{"url":""}}));
         }
         let rules = format!("{}{}", RULES.replace("{calls}", &self.calls), self.mode);
         let reply = self.reply.or_else(|| super::language::of(&self.goal));
@@ -239,7 +249,7 @@ impl Talk {
     }
 
     /// Takes one of the request's turns, also if it is cut off: the model may have got it.
-    fn turn(&mut self, cancelled: &AtomicBool) -> Result<(Value, Duration, &'static str), &'static str> {
+    fn turn(&mut self, cancelled: &AtomicBool) -> Result<(String, Duration, &'static str), &'static str> {
         let now = Instant::now();
         self.clock.release(now);
         let (budget, late) = self.clock.turn(now);
@@ -250,15 +260,18 @@ impl Talk {
             return Err(STOPPED);
         }
         self.left -= 1;
-        Ok((self.body(), budget, late))
+        Ok((self.wire()?, budget, late))
     }
 
     /// One request, which the session has asked for.
     pub(in crate::native_agent) fn next(&mut self, cancelled: &AtomicBool) -> Result<Reply, &'static str> {
-        let (body, budget, late) = self.turn(cancelled)?;
+        let (wire, budget, late) = self.turn(cancelled)?;
         // No header but the type of the body: this server needs no key, and none is looked up.
-        let post = self.client.post(self.url.clone()).json(&body);
-        drop(body);
+        let post = self
+            .client
+            .post(self.url.clone())
+            .header("content-type", "application/json")
+            .body(wire);
         let send = async { answer(&content(&local(post, cancelled).await?).ok_or(INVALID)?).ok_or(INVALID) };
         self.runtime.block_on(async {
             timeout(budget, interruptible(cancelled, send))
@@ -273,11 +286,11 @@ impl Talk {
         model: &mut super::scripted::Scripted,
         cancelled: &AtomicBool,
     ) -> Result<Reply, &'static str> {
-        let (body, ..) = self.turn(cancelled)?;
+        let (wire, ..) = self.turn(cancelled)?;
         model.sent.push(super::scripted::Sent {
             to: super::scripted::To::ThisPc,
             picture: self.picture.is_some(),
-            wire: body.to_string(),
+            wire,
         });
         let said = model.answers.pop_front().expect("one request too many");
         answer(&said.to_string()).ok_or(INVALID)

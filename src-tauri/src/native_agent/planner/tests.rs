@@ -521,6 +521,42 @@ fn cancel_drops_an_in_flight_future_without_resending() {
     });
 }
 
+#[test]
+fn a_stop_a_pause_or_a_change_wakes_the_wait_without_a_timer() {
+    use crate::native_agent::holds::Controls;
+    use std::{
+        sync::{atomic::AtomicUsize, Arc},
+        task::{Context, Wake, Waker},
+    };
+    #[derive(Default)]
+    struct Woken(AtomicUsize);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Release);
+        }
+    }
+    // Nothing drives its timers, so none of them can end the wait.
+    let rt = runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let _here = rt.enter();
+    let controls = Controls::default();
+    for cut in [
+        |controls: &Controls| drop(controls.revoke()),
+        |controls: &Controls| controls.revoke_for_change(),
+        |controls: &Controls| controls.close(),
+    ] {
+        let token = controls.token().clone();
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(woken.clone());
+        let mut context = Context::from_waker(&waker);
+        let request = std::future::pending::<Result<Turn, &'static str>>();
+        let mut wait = std::pin::pin!(interruptible(&token, request));
+        assert!(wait.as_mut().poll(&mut context).is_pending());
+        cut(&controls);
+        assert_ne!(woken.0.load(Ordering::Acquire), 0);
+        assert!(matches!(wait.as_mut().poll(&mut context), Poll::Ready(Err(STOPPED))));
+    }
+}
+
 impl Planner {
     pub(in crate::native_agent) fn fixture_pending_input(launch: &Invocation) -> Self {
         let mut planner = Self::new(launch, "Draft A").unwrap();
