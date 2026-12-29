@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "qa"), str(ROOT / "scripts")]
 import test_windows as limits
 from bench_mcp_handoff import Entry, sample
+from bench_window import BenchWindow
 
 PROCESS_IDS, IO_ACCOUNTING = 3, 8  # JobObjectBasicProcessIdList, JobObjectBasicAndIoAccountingInformation
 CREATE_SUSPENDED, CREATE_NO_WINDOW = 0x4, 0x08000000
@@ -253,6 +254,7 @@ class Host:
         except ProbeFailure as error:
             raise SystemExit(f"Not started: {error}") from None
         self.gpu = Gpu()
+        self.window = BenchWindow(ProbeFailure)  # Under the caps of the kit, but in no run, so it is never counted.
 
     def job(self):
         return Job(self)

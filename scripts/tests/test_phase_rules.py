@@ -81,7 +81,8 @@ class Judge(unittest.TestCase):
         self.assertEqual(rules.judge([1] * 3, [1] * 3, least=1), (rules.MISSING, None))
 
     def test_only_counts_with_a_floor_have_one(self):
-        self.assertEqual({name.split("_")[0] for name in rules.LEAST}, {"processes", "gpu", "growth"})
+        self.assertEqual({name.split("_")[0] for name in rules.LEAST},
+                         {"processes", "gpu", "growth", "stale", "labels"})
         self.assertLessEqual(set(rules.LEAST), set(rules.METRICS))
         for name, work in rules.WORKLOADS.items():
             # Only a workload with a connection has a least number of them.

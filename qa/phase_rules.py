@@ -41,13 +41,19 @@ METRICS = {
     "handoff_ms": Metric("ms", "a detached Handoff task is accepted", "samples"),
     "task_ms": Metric("ms", "one scripted Agent task, start to done", "samples"),
     "observe_ms": Metric("ms", "one observation", "samples"),
+    "first_observe_ms": Metric("ms", "the first observation of a window, which opens the driver", "once"),
+    "observe_new_ms": Metric("ms", "one observation of a window that has just changed", "samples"),
+    "picture_age_ms": Metric("ms", "age of a window's picture when the client has it", "samples"),
+    "stale_frames": Metric("pictures", "pictures that show the window as it was before"),
+    "labels_missed": Metric("names", "names in the window that the first observation leaves out"),
     "act_ms": Metric("ms", "one accepted synthetic step", "samples"),
     "plan_ms": Metric("ms", "one checked plan", "samples"),
     "plan_external_ms": Metric("ms", "a plan with a mock status choice", "samples"),
     "plan_vision_ms": Metric("ms", "a plan with mock choices over synthetic pictures", "samples"),
     "frame_age_ms": Metric("ms", "age of the last synthetic picture when the click that relies on it arrives", "samples"),
     "finish_ms": Metric("ms", "a task is finished", "samples"),
-    "approval_ms": Metric("ms", "a step needs a yes until its question is shown to the client", "samples"),
+    "approval_ms": Metric("ms", "a step needs a yes until the client has its question", "samples"),
+    "shown_ms": Metric("ms", "a step needs a yes until its question is on the screen", "samples"),
     "cancel_ms": Metric("ms", "a request is cancelled until it is answered", "samples"),
     "stop_ms": Metric("ms", "stop until the task has stopped", "samples"),
     "reconnect_ms": Metric("ms", "lost app connection until the next answer", "samples"),
@@ -95,7 +101,8 @@ NEVER_ZERO = {"cpu_total_ms", "io_read", "io_write", "net_connections", "net_req
 # A value that cannot get better: a program is at least one process, and the rest cannot fall below nothing. An end build
 # that is there in every run passes without a gain. Anything else that stays the same is for a person to decide.
 LEAST = {**{f"processes_{state}": 1 for state in ("idle", "peak", "stopped")},
-         **dict.fromkeys((name for name in METRICS if name.startswith(("gpu_", "growth_"))), 0)}
+         **dict.fromkeys((name for name in METRICS if name.startswith(("gpu_", "growth_"))), 0),
+         "stale_frames": 0, "labels_missed": 0}
 RESOURCES = tuple(name for name in METRICS if name.split("_")[0] in (
     "cpu", "private", "ws", "handles", "threads", "processes", "gpu", "io", "net", "growth"))
 OFFLINE = tuple(name for name in RESOURCES if not name.startswith("net_"))  # Pipes only, no connection to count.
@@ -104,9 +111,9 @@ TOPICS = {
     "Start": ("start_cold_ms",),
     "Warm start": ("start_warm_ms",),
     "First answer": ("client_start_ms",),
-    "Observation": ("observe_ms",),
-    "Frame age": ("frame_age_ms",),
-    "Question to a person": ("approval_ms",),
+    "Observation": ("first_observe_ms", "observe_new_ms", "observe_ms", "labels_missed"),
+    "Frame age": ("picture_age_ms", "stale_frames", "frame_age_ms"),
+    "Question to a person": ("shown_ms", "approval_ms"),
     "Stop": ("stop_ms", "cancel_ms", "close_ms"),
     "Throughput": ("work_per_s",),
     "Other waits": ("tools_list_ms", "status_ms", "begin_ms", "handoff_ms", "task_ms", "act_ms", "plan_ms",
@@ -149,6 +156,11 @@ WORKLOADS = {
     "desktop-demo": Workload("the whole desktop app in Demo, with one MCP client",
                              (*MCP, "client_start_ms", "begin_ms", "handoff_ms", "observe_ms", "approval_ms",
                               *RESOURCES), 3, 110, least=BOTH_ENDS),
+    "window": Workload("the whole desktop app looks at the kit's own test window",
+                       ("start_cold_ms", "client_start_ms", "begin_ms", "first_observe_ms", "observe_new_ms", "observe_ms",
+                        "picture_age_ms", "stale_frames", "labels_missed", "stop_ms", "close_ms", "work_per_s", *RESOURCES),
+                       2, 105, least=BOTH_ENDS),
+    "question": Workload("a question on the bar of the desktop app in Demo", ("shown_ms",), 1, 10),
     "worker": Workload("the scripted Agent and Drive of the packaged worker, over its pipe",
                        (*SESSION, "task_ms", "observe_ms", "approval_ms", "stop_ms", *OFFLINE), 2, 50),
     "driver-pipe": Workload("empty transactions with the packaged Windows driver",
@@ -156,15 +168,14 @@ WORKLOADS = {
 }
 # What no run of this kit can show. Printed with every result, so that a clean table is not read as a release.
 UNCOVERED = (
-    "Reading, capturing and streaming a real window: needs a prepared window and a person",
+    "Reading a window of a person's, and streaming one: the kit only ever looks at its own small test window",
     "Real pointer and keyboard input and its latency: the kit never sends any",
-    "The question on the bar and in the panel: only its arrival at the MCP client is timed",
+    "What a person sees besides a question on the bar: the panel, the settings and the marks on the screen",
     "Live models, voice and the microphone: need keys and a person",
-    "GPU use while a real window is captured",
     "Installing, upgrading and downgrading: need a clean virtual machine",
 )
 NO_COMMAND = "The reference has no command that opens the driver alone"
-STAGES = ("start", "cold start", "client start", "idle", "requests", "paced work", "back to back",
+STAGES = ("start", "cold start", "client start", "idle", "requests", "paced work", "back to back", "questions",
           "cancel, stop and reconnect", "close", "warm start")
 OWN_WORDS = {KIT_NAME, "reference", "end", NO_COMMAND, *STAGES, *WORKLOADS, *METRICS}
 

@@ -1,16 +1,18 @@
-"""The work that qa/phase_bench.py repeats on both builds. Synthetic throughout: a scripted app, or Vayun in Demo.
+"""The work that qa/phase_bench.py repeats on both builds: a scripted app, Vayun in Demo, or Vayun and a test window.
 
 One run is one build doing one workload: a cold start, an idle window, the same paced work, the same work back to back,
 cancel, stop, a lost connection, a close and a warm start. The scripts of the scripted app come from the existing
-qa/bench_mcp_*.py. No model, key, window, picture of a screen or real input is involved. Only the scripted Agent of the
-worker gets a yes, for its two pretend steps: that Agent has no way to reach the computer. All else is declined or stopped.
+qa/bench_mcp_*.py. No model, key, window of a person or real input is involved. Two questions get a yes: the pretend steps
+of the scripted Agent, which has no way to reach the computer, and looking at the kit's own window. All else is declined.
 """
 
 import asyncio
+import base64
 from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import re
 from statistics import median
 import sys
 from time import perf_counter
@@ -20,6 +22,8 @@ sys.path.insert(0, str(ROOT / "qa"))
 import bench_mcp_drive as drive
 from bench_mcp_handoff import Client, FakeApp, until
 from bench_native_agent import Bridge
+import bench_window
+from phase_page import BROWSER, Page
 from phase_rules import METRICS
 
 IDLE_S = 10  # Windows adds up CPU time in steps of about 16 ms. A short window would miss a small steady load.
@@ -36,6 +40,10 @@ SETTINGS = dict(model={"provider": "demo", "model": "scripted"}, mode="dry", mcp
                 voiceOn=False, shortcuts={"toggle": "Ctrl+Alt+Shift+F10"})
 CLICK = 'computer.app("Demo").element(2).click()'
 HANDOFF = ("run_task", "set_mode", "task_status", "stop")
+# The one question the kit says yes to in the whole app, word for word: to look at its own window. The original of
+# Phase 1 does not ask before it looks.
+LOOK = re.compile(r"Vayun needs your permission for this step\.\n\n"
+                  rf"Capture {bench_window.APP} and share [A-Za-z ,]+ with the MCP client\?")
 
 
 class Unexpected(RuntimeError):
@@ -152,7 +160,9 @@ class Work:
     """What every workload has. A subclass fills in how to start, one cycle, and what it can stop or cancel."""
 
     cycles, period, burst = 40, 0.5, 20
-    link = None  # Whoever counts what passes over the connection.
+    again = True  # Whether a run ends with a warm start.
+    only = False  # Only the start and `finish`: a workload for one time, without the counters.
+    host = link = None  # The computer, and whoever counts what passes over the connection.
 
     def __init__(self, build, home):
         self.build, self.home = build, home
@@ -366,16 +376,20 @@ class Decision(Mcp):
 class Desktop(Mcp):
     """The whole app in Demo with one MCP client that can show forms. Demo sends no input and calls no model."""
 
-    tools, names, form = "drive,handoff", None, True
+    tools, names, form = "drive,handoff", (*drive.TOOLS[:5], *HANDOFF[:2], *drive.TOOLS[5:]), True
     cycles, period, burst = 20, 2.0, 8
+    model = SETTINGS["model"]
 
     def __init__(self, build, home):
         super().__init__(build, home)
         (home / "client").mkdir()
 
     async def __aenter__(self):
-        (self.home / "settings.json").write_text(json.dumps(SETTINGS), encoding="utf8")
+        (self.home / "settings.json").write_text(json.dumps(dict(SETTINGS, model=self.model)), encoding="utf8")
         return self
+
+    def switches(self):
+        return dict(VAYUN_FAKE="1")
 
     async def __aexit__(self, *error):
         if self.link:
@@ -386,7 +400,7 @@ class Desktop(Mcp):
         published = self.home / "mcp.json"
         published.unlink(missing_ok=True)
         # The app's own profile folder is VAYUN_HOME. WebView2 needs the real ones to find itself.
-        env = dict(environment(self.home, keep=("USERPROFILE", "APPDATA", "LOCALAPPDATA", "PUBLIC")), VAYUN_FAKE="1")
+        env = dict(environment(self.home, keep=("USERPROFILE", "APPDATA", "LOCALAPPDATA", "PUBLIC")), **self.switches())
         self.desktop, started = await self.launch(job, [self.build.exe], env, pipes=False)
         async with asyncio.timeout(90):
             while True:
@@ -403,10 +417,6 @@ class Desktop(Mcp):
         (home / "mcp.json").write_text(json.dumps(dict(self.address, port=self.link.port)), encoding="utf8")
         env = dict(environment(self.home), VAYUN_MCP_FILE=str(home / "mcp.json"))
         self.times["client_start_ms"] = [await self.connect(job, env)]
-
-    async def connect(self, job, env):
-        self.names = (*drive.TOOLS[:5], *HANDOFF[:2], *drive.TOOLS[5:]) if self.names is None else self.names
-        return await super().connect(job, env)
 
     async def warm(self):
         await super().warm()
@@ -454,6 +464,128 @@ class Desktop(Mcp):
         expect(self.desktop.returncode is None)
         self.desktop.terminate()
         await asyncio.wait_for(self.desktop.wait(), 10)
+
+
+class Window(Desktop):
+    """The whole app, not Demo, looks at the kit's test window. It is in dry mode, where no build sends input."""
+
+    tools, names = "drive", drive.TOOLS
+    cycles, period, burst, again = 8, 6.0, 3, False
+    model = {"provider": "ollama", "model": "none"}  # Needs no key, and only a task of Vayun's own would call it.
+    shown = stale = 0
+
+    async def __aenter__(self):
+        await self.host.window.front()
+        return await super().__aenter__()
+
+    def switches(self):
+        # The newer builds then refuse to read any other window, whatever comes to the front.
+        return dict(VAYUN_FOREGROUND_PID=str(self.host.window.pid))
+
+    async def begin(self):
+        await self.host.window.front()
+        await self.timed("begin_ms", self.client.call("begin", goal="Look at the test window", mode="dry"))
+
+    async def show(self, words=None):
+        if words is None:
+            self.shown += 1
+            words = f"show {self.shown}"
+        if not await self.host.window.tell(words):  # Something came to the front, the bar for example.
+            await self.host.window.front()
+
+    async def look(self, metric):
+        """One observation with its answers. Returns the text and the number in its picture, if there is one."""
+        started = perf_counter()
+        await self.client.send(id="look", method="tools/call",
+                               params=dict(name="observe", arguments=dict(app=bench_window.APP)))
+        while (answer := await self.client.read()).get("method") == "elicitation/create":
+            yes = LOOK.fullmatch(answer["params"]["message"])
+            await self.client.send(id=answer["id"], result=dict(action="accept", content=dict(allow=True)) if yes
+                                   else dict(action="decline"))
+        came = bench_window.now_ms()
+        if metric:
+            self.note(metric, started)
+        expect(answer.get("id") == "look" and not answer["result"].get("isError"))
+        blocks = answer["result"]["content"]
+        text = " ".join(block["text"] for block in blocks if block["type"] == "text")
+        pictures = [base64.b64decode(block["data"]) for block in blocks if block["type"] == "image"]
+        return text, bench_window.number(pictures[-1]) if pictures else None, came
+
+    async def warm(self):
+        """The first look opens the driver. Later ones may leave out what did not change, so the names count here."""
+        await self.begin()
+        await self.show()
+        self.client.read_timeout = 60  # Like the first start of the app.
+        text, number, _ = await self.look("first_observe_ms")
+        self.client.read_timeout = 15
+        expect(number == self.shown)
+        self.times["labels_missed"] = [sum(label.lower() not in text.lower() for label in bench_window.LABELS)]
+        await self.halt()
+        del self.times["begin_ms"], self.times["stop_ms"]  # Not yet the paced work.
+
+    async def cycle(self):
+        await self.begin()
+        await self.show()
+        _, number, _ = await self.look("observe_new_ms")
+        expect(number is not None)
+        self.stale += number != self.shown
+        _, number, _ = await self.look("observe_ms")
+        self.stale += number not in (None, self.shown)  # A build may say "unchanged" instead of a second picture.
+        await self.show("clock")
+        _, number, came = await self.look(None)
+        expect(number is not None)
+        if number == self.shown:
+            self.stale += 1
+        else:
+            self.times.setdefault("picture_age_ms", []).append(bench_window.age_ms(number, came))
+        await self.show()  # The clock would keep the screen busy between two rounds.
+        await self.halt()
+
+    async def finish(self, peek):
+        self.times["stale_frames"] = [self.stale]
+
+
+class Question(Desktop):
+    """Demo, asked for a step by a client that cannot show forms, so that Vayun itself has to show the question."""
+
+    only = True
+
+    def switches(self):
+        return dict(super().switches(), **BROWSER)
+
+    async def say(self, **message):
+        self.writer.write(json.dumps(message).encode() + b"\n")
+        await self.writer.drain()
+
+    async def hear(self, kind):
+        while True:
+            line = await asyncio.wait_for(self.reader.readline(), 15)
+            expect(line)
+            message = json.loads(line)
+            expect(message["type"] not in ("rejected", "failed"))
+            if message["type"] == kind:
+                return message
+
+    async def finish(self, peek):
+        page = await asyncio.wait_for(Page.open(self.home / "webview", "bar"), 60)
+        self.reader, self.writer = await asyncio.open_connection("127.0.0.1", self.address["port"], limit=2**24)
+        try:
+            await self.say(token=self.address["token"])
+            await self.hear("hello")
+            for n in range(REPEATS):
+                await self.say(type="begin", text="Synthetic", mode="act")
+                task = (await self.hear("accepted"))["task"]
+                await page.watch()
+                started = perf_counter()
+                await self.say(type="step", task=task, id=f"question-{n}", title="Click", code=CLICK)
+                expect(await asyncio.wait_for(page.asked(), 15))
+                self.note("shown_ms", started)
+                peek()
+                await self.say(type="stop")
+                await self.hear("stopped")
+        finally:
+            self.writer.close()
+            page.close()
 
 
 class Worker(Work):
@@ -540,7 +672,7 @@ class DriverPipe(Work):
 
 
 KINDS = {"mcp-handoff": Handoff, "mcp-drive": Drive, "mcp-decision": Decision, "desktop-demo": Desktop,
-         "worker": Worker, "driver-pipe": DriverPipe}
+         "window": Window, "question": Question, "worker": Worker, "driver-pipe": DriverPipe}
 
 
 def reading(values, before, after):
@@ -566,9 +698,16 @@ async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_
         return result
 
     try:
-        async with kind(build, home) as work:
+        work = kind(build, home)
+        work.host = host
+        async with work:
             stage("cold start")
             values["start_cold_ms"] = await launch(work.start(job))
+            if work.only:
+                stage("questions")
+                await work.finish(look)
+                await work.quit()
+                return dict(work.times, leftover=await gone(job), net_remote=most(seen, "net_remote"))
             values["cpu_start_ms"] = look()["cpu_ms"]
             if kind.attach is not Work.attach:
                 stage("client start")
@@ -626,8 +765,10 @@ async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_
             if work.link:
                 values.update(net_connections=most(seen, "net_connections"), net_requests=work.link.requests,
                               net_bytes=work.link.bytes)
-            values.update({name: times[0] if METRICS[name].kind == "once" else times
+            values.update({name: times if METRICS[name].kind == "samples" else times[0]
                            for name, times in work.times.items()})
+            if not work.again:
+                return values
             stage("warm start")
             await job.close()
             job = host.job()

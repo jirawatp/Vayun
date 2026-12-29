@@ -62,6 +62,8 @@ starts are at least 31 seconds apart.
 | `mcp-handoff`, `mcp-drive` | `vayun.exe --mcp` against a scripted app | the same command line |
 | `mcp-decision` | checked plans with mock choices, and pictures whose age is known | the same command line |
 | `desktop-demo` | the desktop app in Demo with one MCP client that shows forms | the same, with `VAYUN_FAKE=1` |
+| `window` | the whole desktop app, in dry mode, looks at a [small window of the kit](../qa/bench-window/main.rs) | the same. It did not ask before it looked, the newer builds do, and the kit says yes at once |
+| `question` | a question on the bar of the Demo | the same, asked by the kit without an MCP process |
 | `worker` | the scripted Agent and Drive on the worker's own pipe | the packaged `python.exe -m openskydive_bridge`, which became `vayun.exe --native-bridge` |
 | `driver-pipe` | empty transactions with the packaged driver | no counterpart, so for Phase 2 only |
 
@@ -90,7 +92,7 @@ not make it.
 Latencies have two rows, `median` and `p95`. With up to 20 samples in a run, `p95` is its slowest one. A start, a close, a
 peak and the growth over the cycles exist only once per run. They have `value` and `worst`, the worse of the two runs of
 each block, so that a leak in a few runs is not lost behind the others. A `worst` row has only five values per build by
-default, and four are the least for a verdict. With 52 to 72 rows per workload a chance `fail` can happen: each has up to a
+default, and four are the least for a verdict. With 52 to 73 rows in most workloads a chance `fail` can happen: each has up to a
 2.5% chance when nothing changed. Measure again into a new folder and keep both reports.
 
 **Limits of the numbers.**
@@ -112,10 +114,17 @@ default, and four are the least for a verdict. With 52 to 72 rows per workload a
   Agent steps have slightly different pauses in the two builds, so the kit does not time them there.
 - `start_cold_ms` and `start_warm_ms` end at the first answer to a client. In `desktop-demo` they end when the app has
   published its connection for MCP clients. That says nothing about what is on the screen by then.
-- `approval_ms` ends when the question reaches the MCP client. When it is visible on the bar is not measured. In `worker`
-  it runs from the start of a task to its first question.
+- `approval_ms` ends when the question reaches the MCP client. In `worker` it runs from the start of a task to its first
+  question. `shown_ms` ends when the bar's page has drawn the question, two frames after it was put there. A short fade
+  can still go on then. The page tells it over the DevTools port of its browser, which only this workload opens.
+- `picture_age_ms` is read out of the picture: the window paints the time into itself about every 16 ms. The age runs until
+  the MCP client has the picture. `observe_new_ms` is for a window that has just changed and `observe_ms` for the same
+  picture again. A build may answer that one without a second picture.
+- The names in the window are counted once per run, in the first observation, because a build may leave out later what has
+  not changed. `labels_missed` counts a name that neither its list of controls nor its text recognition has.
+- `net_requests` counts the messages of the MCP process to the app. The answers are in `net_bytes`.
 
-**What it cannot show.** Reading, capturing and streaming a real window, real input, voice, live models and the installer
+**What it cannot show.** Streaming a window or reading one of a person's, real input, voice, live models and the installer
 need a prepared PC and a person. The kit prints that list with every result. Until those have evidence of their own, a
 phase is not accepted, even when the kit reports only `pass`.
 

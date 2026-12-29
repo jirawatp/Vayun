@@ -27,6 +27,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "qa"))
+import bench_window
 import phase_rules as rules
 
 BLOCKS = 5
@@ -39,7 +40,8 @@ WATCH_S = 5  # As often as the other Windows test runners look at the memory of 
 # Everything that decides what is measured. Two reports with another version of any of these are not comparable.
 KIT = ("qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_workloads.py", "qa/phase_windows.py", "qa/bench_mcp_batch.py",
        "qa/bench_mcp_decision.py", "qa/bench_mcp_drive.py", "qa/bench_mcp_handoff.py", "qa/bench_native_agent.py",
-       "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "scripts/test_windows.py", "bridge/tests/fake_app.py")
+       "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "scripts/test_windows.py", "bridge/tests/fake_app.py",
+       "qa/phase_page.py", "qa/bench_window.py", "qa/bench-window/main.rs", "qa/bench-window/Cargo.lock")
 
 
 class Build(NamedTuple):
@@ -210,6 +212,17 @@ async def session(builds, names, blocks, host, pacer, out, reports, kinds, measu
         save(out, reports, private)
 
 
+async def opened(host, names, work):
+    """The work, with the test window open around it when a workload looks at it."""
+    try:
+        if "window" in names:
+            await host.window.front()  # It may need one click of the person, who is still here now.
+        await work
+    finally:
+        work.close()
+        await host.window.close()
+
+
 async def watched(work, headroom):
     """The work, ended when it takes too long or when the computer runs short of memory while it goes on."""
     task = asyncio.ensure_future(work)
@@ -262,6 +275,8 @@ def run(args, names):
     from phase_workloads import KINDS, measure
     from profile_mcp_calls import Pacer
 
+    if "window" in names and not bench_window.EXE.is_file():
+        raise SystemExit(f"Build the test window first: {bench_window.BUILD}")
     args.out.mkdir(exist_ok=True)
     reports = prepare(args.out, builds, names, host.machine(), host.private(), args.itself,
                       args.without_cpu_cap)
@@ -272,7 +287,8 @@ def run(args, names):
     plan(names, args.blocks, args.without_cpu_cap)
     print("\nLeave the computer alone until the end. Ctrl+C stops, and only what the kit started ends.\n", flush=True)
     try:
-        asyncio.run(session(builds, names, args.blocks, host, Gap(Pacer()), args.out, reports, KINDS, measure))
+        asyncio.run(opened(host, names, session(builds, names, args.blocks, host, Gap(Pacer()), args.out, reports, KINDS,
+                                                measure)))
     except KeyboardInterrupt:
         raise SystemExit("Stopped. Finished workloads are saved, the open one has to be run again") from None
     except host.refused as error:

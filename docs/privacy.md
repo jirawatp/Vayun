@@ -1273,10 +1273,14 @@ mix samples. The [target comparison](../qa/compare_mcp_launch_targets.py) writes
 [Archived results](../qa/latency/) include the synthetic reports and test job totals.
 These checks add no provider, persistent profile data, permission or network destination.
 
-The [phase comparison](../qa/windows-runtime/phase-bench.md) starts two unpacked builds in Demo or against a scripted app
-on 127.0.0.1. Each run has a settings folder under `build/` that is deleted afterwards. It writes one JSON file per build
-into the folder the developer names: timings, process, GPU and connection counters, file sizes and digests, the Windows
-build number, the number of processors and the memory size. It reads the TCP table of the computer and keeps only how
+The [phase comparison](../qa/windows-runtime/phase-bench.md) starts two unpacked builds in Demo, against a scripted app
+on 127.0.0.1, or as the whole app in dry mode in front of a [small window of its own](../qa/bench-window/main.rs). That
+window shows fixed words and a clock and is the only one a build is asked to look at. Its pictures stay in memory. One
+workload opens the DevTools port of the Demo's browser on 127.0.0.1, at a free port, to ask the bar's page when a
+question is on the screen. Any program on the computer could use that port while the Demo runs. The port ends with it.
+Each run has a settings folder under `build/` that is deleted afterwards. The comparison writes one JSON file per build
+into the folder the developer names: timings, process, GPU and connection counters, the names and sizes of the build's
+files, digests, the Windows build number, the number of processors and the memory size. It reads the TCP table of the computer and keeps only how
 many connections belong to the processes it started. It saves no address, path, user name or computer name, and it sends
 nothing anywhere. The desktop app itself makes sure at every start that its folder
 `%LOCALAPPDATA%\com.jirawatp.vayun` exists. On a PC that never had Vayun, that folder stays behind.

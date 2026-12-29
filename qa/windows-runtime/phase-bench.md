@@ -5,15 +5,22 @@ and gives a verdict for every metric. This page has the steps. The rule and how 
 [docs/performance.md](../../docs/performance.md#compare-two-builds-on-a-pc). No results are recorded here yet: the kit
 was written and tested without a Windows PC.
 
-It takes a few evenings. The PC has to be left alone while it measures: about 2.8 hours for the five workloads of
-Phase 1 and 3.3 hours for the six of Phase 2.
+It takes a few evenings. The PC has to be left alone while it measures: about 3.8 hours for the seven workloads
+of Phase 1 and 4.2 hours for the eight of Phase 2.
 
 ## What it does to the PC
 
-- It starts `vayun.exe` and its workers from the two folders you name, in Demo or against a scripted app, with a new
-  settings folder per run under `build\`. The Demo bar appears on the screen. Nothing is clicked or typed.
-- It needs no key, no model and no network. In `worker` it allows the two pretend steps of the scripted Agent, which has
-  no way to reach the computer. It declines every other question or stops the task.
+- It starts `vayun.exe` and its workers from the two folders you name, in Demo, against a scripted app or, in `window`,
+  as the whole app in dry mode. Every run has a new settings folder under `build\`. The bar of Vayun appears on the
+  screen. Nothing is clicked or typed, and dry mode sends no input in any build.
+- In `window` the kit opens [a small window of its own](../bench-window/main.rs) with ten names and a strip of squares.
+  That is the only window it asks a build to look at. The two newer builds refuse every other one. The pictures stay in
+  memory. The window reads no input and opens no file or connection.
+- It needs no key, no model and no network. It says yes to two questions only: the two pretend steps of the scripted
+  Agent in `worker`, which has no way to reach the computer, and looking at the kit's own window. It declines every other
+  question or stops the task.
+- In `question` the browser of the Demo opens its DevTools port, on this computer only and only while the Demo runs. The
+  kit asks the bar's page over it when a question is on the screen.
 - Everything together, the kit included, stays under the
   [limits for Windows tests](../../native/guard/README.md): 10% CPU, 1,920 MiB, 32 processes, below normal priority.
   Only with `--without-cpu-cap` the 10% does not apply. The other three always do.
@@ -40,7 +47,14 @@ $Py = "$Work\python\Scripts\python.exe"
 & $Py -I -B qa\phase_bench.py plan
 ```
 
-The two packages are for the scripted app that the kit takes from the tests. Neither build under test uses them.
+The two packages are for the scripted app that the kit takes from the tests, and for reading its own window out of a
+picture. Neither build under test uses them.
+
+Build the test window once. It needs one library, which `cargo` downloads if this PC does not have it yet:
+
+```powershell
+cargo build --release --locked --manifest-path qa/bench-window/Cargo.toml --target-dir build/bench-window
+```
 
 ## 2. Get the two builds, without installing them
 
@@ -125,7 +139,7 @@ files, but take the folder and not the setup file.
 ## 3. Try one block
 
 Close Vayun from its tray menu, and everything else that works in the background. On a laptop, plug in the charger. Keep
-the PC from sleeping. One block takes 5 to 12 minutes and shows whether both builds run. It is too little for a verdict.
+the PC from sleeping. One block takes 3 to 12 minutes per workload and shows whether both builds run. It is too little for a verdict.
 
 ```powershell
 function Get-VayunFiles {
@@ -135,9 +149,12 @@ function Get-VayunFiles {
 $Before = @(Get-VayunFiles)
 & $Py -I -B qa\phase_bench.py run --blocks 1 --only mcp-drive `
   --build "reference=$Reference" --build "end=$End" --out "$Work\trial"
-& $Py -I -B qa\phase_bench.py run --blocks 1 --only desktop-demo `
+& $Py -I -B qa\phase_bench.py run --blocks 1 --only desktop-demo --only window --only question `
   --build "reference=$Reference" --build "end=$End" --out "$Work\trial"
 ```
+
+With `window`, wait for the small window before you leave. Windows may keep it behind the others. The kit then asks for
+one click into it, and Windows lets it come to the front by itself from then on.
 
 Every line should end in `ok`. A line with `FAILED` names the step and the kind of error. Solve that before a full run.
 
@@ -158,6 +175,7 @@ $Report = "$Work\report"
 $Run = "qa\phase_bench.py", "run", "--build", "reference=$Reference", "--build", "end=$End", "--out", $Report
 & $Py -I -B @Run --only mcp-handoff --only mcp-drive     # about 0.9 hours
 & $Py -I -B @Run --only mcp-decision --only worker       # about 1 hour
+& $Py -I -B @Run --only window --only question           # about 1 hour, with the click of step 3
 & $Py -I -B @Run --only desktop-demo                     # about 1 hour
 & $Py -I -B @Run --only driver-pipe                      # about 0.5 hours in Phase 2, a second in Phase 1
 ```

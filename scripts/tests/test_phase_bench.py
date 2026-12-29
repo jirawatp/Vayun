@@ -12,6 +12,7 @@ import io
 import ipaddress
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -21,7 +22,9 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
+STAND_INS = Path(__file__).with_name("phase_stand_ins.py")
 sys.path.insert(0, str(ROOT / "qa"))
+import bench_window
 import phase_bench as kit
 import phase_rules as rules
 import phase_windows as windows
@@ -72,6 +75,7 @@ class Computer:
 
     def __init__(self, cpu_percent=10, **odd):
         self.cpu_percent, self.odd, self.jobs = cpu_percent, odd, []
+        self.window = SimpleNamespace(front=AsyncMock(), close=AsyncMock())
 
     def headroom(self):
         pass
@@ -361,6 +365,19 @@ class Run(unittest.TestCase):
             self.run_kit("before", "someone-build")
         self.assertEqual(list((self.folder / "out").iterdir()), [])
 
+    def test_the_test_window_is_built_first_and_open_only_around_the_work_that_needs_it(self):
+        with patch.object(bench_window, "EXE", self.folder / "none"), self.assertRaisesRegex(SystemExit, "cargo build"):
+            self.run_kit("before", "after", more=["--only", "window"])
+
+        async def work():
+            raise KeyError
+
+        for names, opened in ((["worker"], 0), (["worker", "window"], 1)):
+            host = Computer()
+            with self.assertRaises(KeyError):
+                asyncio.run(kit.opened(host, names, work()))
+            self.assertEqual((host.window.front.await_count, host.window.close.await_count), (opened, 1))
+
     def test_a_start_that_failed_is_followed_by_the_same_gap(self):
         class Paced:
             ready, waited, begun = 0, 0, 0
@@ -493,8 +510,10 @@ class Workloads(unittest.TestCase):
         self.home = Path(folder.name) / "home"
         self.home.mkdir()
         exe = Path(folder.name) / "vayun.exe"
-        # What vayun.exe --mcp starts in a build with Python: the MCP server, with the arguments passed on.
-        exe.write_text(f'#!/bin/sh\nshift\ncd "{ROOT / "bridge"}" || exit 1\n'
+        # What vayun.exe --mcp starts in a build with Python: the MCP server, with the arguments passed on. Without
+        # arguments it is the desktop app.
+        exe.write_text(f'#!/bin/sh\n[ $# = 0 ] && exec "{sys.executable}" -B "{STAND_INS}" desktop\n'
+                       f'shift\ncd "{ROOT / "bridge"}" || exit 1\n'
                        f'exec "{sys.executable}" -B -m tests.mcp_reference.mcp_server "$@"\n', encoding="utf8")
         exe.chmod(0o755)
         self.build = SimpleNamespace(label="reference", folder=ROOT, exe=exe, python=sys.executable)
@@ -504,9 +523,18 @@ class Workloads(unittest.TestCase):
 
     def measure_kind(self, kind, **odd):
         self.host, self.pacer, self.stages = Computer(**odd), Pacer(), []
-        return asyncio.run(asyncio.wait_for(workloads.measure(
-            kind, self.build, self.home, self.host, self.pacer, idle=0, settle=0,
-            stage=self.stages.append), 60))
+        self.host.window = bench_window.BenchWindow(Refused, (sys.executable, "-B", STAND_INS, "window",
+                                                             self.home.parent / "screen"))
+
+        async def run():
+            try:
+                return await asyncio.wait_for(workloads.measure(
+                    kind, self.build, self.home, self.host, self.pacer, idle=0, settle=0,
+                    stage=self.stages.append), 60)
+            finally:
+                await self.host.window.close()
+
+        return asyncio.run(run())
 
     def check(self, name):
         values = self.measure(name)
@@ -537,6 +565,47 @@ class Workloads(unittest.TestCase):
         values = self.check("mcp-decision")
         self.assertEqual(len(values["frame_age_ms"]), 6 * 4)
         self.assertGreater(min(values["frame_age_ms"]), 0)
+
+    @WITH_MCP
+    def test_the_desktop_app_in_demo(self):
+        values = self.check("desktop-demo")
+        self.assertEqual([len(values[name]) for name in ("observe_ms", "approval_ms", "handoff_ms", "reconnect_ms")],
+                         [8, 6, 6, 8])
+
+    @WITH_MCP
+    def test_the_app_looks_at_the_test_window(self):
+        values = self.check("window")
+        self.assertEqual([len(values[name]) for name in ("observe_new_ms", "observe_ms", "picture_age_ms", "begin_ms")], [6] * 4)
+        self.assertEqual((values["labels_missed"], values["stale_frames"]), (0, 0))
+        self.assertGreater(values["net_bytes"], 10_000)  # The pictures.
+        self.assertTrue(all(0 <= age < 5000 for age in values["picture_age_ms"]))
+
+    @WITH_MCP
+    def test_a_name_left_out_and_a_picture_from_before_are_counted(self):
+        (self.home.parent / "blind").touch()
+        self.assertEqual(self.measure("window")["labels_missed"], 1)
+        (self.home.parent / "stale").touch()
+        for path in sorted(self.home.rglob("*"), reverse=True):
+            path.rmdir() if path.is_dir() else path.unlink()
+        with self.assertRaises(workloads.Unexpected):  # The very first picture has to be the one asked for.
+            self.measure("window")
+
+    @WITH_MCP
+    def test_a_question_is_timed_until_the_page_has_it(self):
+        values = self.check("question")
+        self.assertEqual(len(values["shown_ms"]), 8)
+        self.assertEqual(self.stages, ["cold start", "questions"])
+
+    def test_the_only_look_that_gets_a_yes_is_the_one_at_the_test_window(self):
+        head = "Vayun needs your permission for this step.\n\n"
+        for share in ("the window image and text recognized locally from it",
+                      "the window image and text recognized locally from it, or instead of that text the names, states and "
+                      "text of its controls,"):
+            self.assertTrue(workloads.LOOK.fullmatch(f"{head}Capture vayun-bench-window and share {share} with the MCP client?"))
+        for other in ("Capture Notes and share the window image with the MCP client?",
+                      "Capture vayun-bench-window and Notes and share the window image with the MCP client? Allow all",
+                      "Allow this one action on the observed window? computer.click(at=(1, 2))"):
+            self.assertFalse(workloads.LOOK.fullmatch(head + other), other)
 
     def test_worker(self):
         values = self.check("worker")
@@ -579,6 +648,84 @@ class Workloads(unittest.TestCase):
         self.assertTrue(settings["confirmAll"] and settings["confirmRisky"] and settings["pauseOnInput"])
         self.assertEqual((settings["model"]["provider"], settings["mode"]), ("demo", "dry"))
         self.assertFalse(settings["checkUpdates"] or settings["micOn"] or settings["voiceOn"] or settings["keepHistory"])
+
+
+class BenchWindow(unittest.TestCase):
+    """What the kit says to its window and reads out of a picture of it, with a stand-in for the window."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.screen = Path(folder.name) / "screen"
+
+    def talk(self, use, *front):
+        async def run():
+            window = bench_window.BenchWindow(Refused, (sys.executable, "-B", STAND_INS, "window", self.screen, *front))
+            try:
+                return await use(window)
+            finally:
+                await window.close()
+
+        self.text = io.StringIO()
+        with redirect_stdout(self.text), patch.object(bench_window, "CLICK_S", 5), patch.object(
+                bench_window, "CLICK_GAP_S", 0), patch.object(bench_window, "CALM_S", 0):
+            return asyncio.run(run())
+
+    def test_it_asks_the_person_only_when_windows_does_not_let_it_to_the_front(self):
+        async def use(window):
+            await window.front()
+            return await window.tell("show 7")
+
+        self.assertTrue(self.talk(use))
+        self.assertEqual((self.text.getvalue(), self.screen.read_text(encoding="utf8")), ("", "7"))
+        self.assertTrue(self.talk(use, 3))
+        self.assertEqual(self.text.getvalue().count("Click once"), 1)
+        with self.assertRaisesRegex(Refused, "did not come to the front"):
+            self.talk(use, 9)
+
+    def test_a_window_that_was_closed_says_nothing_about_a_build(self):
+        async def use(window):
+            await window.front()
+            window.process.kill()
+            await window.tell("clock")
+
+        with self.assertRaisesRegex(Refused, "is gone"):
+            self.talk(use)
+
+    @unittest.skipUnless(find_spec("PIL"), "Needs pillow")
+    def test_the_number_comes_out_of_a_picture_of_any_usual_size_or_is_refused(self):
+        from PIL import Image
+        from phase_stand_ins import picture
+
+        for shown in (0, 1, 0x8000, 0xA53C, 0xFFFF):
+            for scale in (0.5, 0.8, 1, 1.5, 2.25):
+                self.assertEqual(bench_window.number(picture(shown, scale)), shown)
+
+        def changed(change):
+            with Image.open(io.BytesIO(picture(0xA53C))) as image:
+                data = io.BytesIO()
+                change(image).save(data, "PNG")
+            return bench_window.number(data.getvalue())
+
+        def covered(image):
+            image.paste("gray", (140, 40, 220, 90))
+            return image
+
+        self.assertIsNone(changed(covered))
+        self.assertIsNone(changed(lambda image: image.crop((0, 0, 400, 429))))
+        self.assertIsNone(changed(lambda image: Image.new("RGB", image.size)))
+
+    def test_the_age_survives_the_moment_the_clock_starts_again(self):
+        self.assertEqual(bench_window.age_ms(65530, 3 * 65536 + 4), 10)
+
+    def test_the_program_and_the_reader_agree_on_names_and_colors(self):
+        source = (ROOT / "qa/bench-window/main.rs").read_text(encoding="utf8")
+        self.assertEqual(re.findall(r'BS_\w+, "(\w+)"|"STATIC", 0, "(\w+)"', source),
+                         [(name, "") for name in bench_window.LABELS[:8]] + [("", name) for name in bench_window.LABELS[8:]])
+        for name, color in (("GREEN", bench_window.GREEN), ("RED", bench_window.RED)):
+            found = re.search(rf"const {name}: u32 = 0x([0-9a-f_]+);", source)[1].replace("_", "")
+            self.assertEqual(bytes.fromhex(found)[::-1][:3], bytes(color))  # Windows writes blue first.
+        self.assertIn("name = \"vayun-bench-window\"", (ROOT / "qa/bench-window/Cargo.toml").read_text(encoding="utf8"))
 
 
 class Clock:

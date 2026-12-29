@@ -81,6 +81,7 @@ class CiJobsTest(unittest.TestCase):
             "bridge/tests/test_gate.py": BRIDGE,
             "bridge/tests/fake_app.py": BRIDGE | {"core"},
             "qa/phase_rules.py": {"core"},
+            "qa/bench-window/main.rs": {"core"},
             "bridge/tests/mcp_reference/remote_control.py": BRIDGE | APP | {"core"},
             "bridge/tests/test_window_frames.py": BRIDGE | {"core"},
             "bridge/pyproject.toml": bridge_code,
