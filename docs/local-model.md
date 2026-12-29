@@ -124,9 +124,8 @@ paying, sending or deleting. Check that text, the app, the proposed point,
 the target and both limits before approving. This
 approval covers repeated local captures, pointer movement and left
 clicks. Every click needs fresh matching and a final unchanged capture.
-Vayun waits at least 200 ms between clicks, and while you speak to it no
-click goes out in either mode. Take over the mouse or keyboard, or use
-Stop, to cancel. An uncertain outcome is never retried.
+Vayun waits at least 200 ms between clicks. Take over the mouse or
+keyboard, or use Stop, to cancel. An uncertain outcome is never retried.
 
 The opted-in local visual planner can propose the same bounded run
 on the first turn for a literal instruction such as
