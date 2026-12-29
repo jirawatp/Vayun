@@ -90,6 +90,8 @@ The same for both phases: voice ran in Rust in both. Real speech files, a releas
 | Connections for two tasks of one conversation | 1, 2 | 2 | 1 | Server in a test, local and hosted | The same TCP port for a follow-up within 50 s |
 | Stop to "stopped" while a model thinks, ms | 1, 2 | 18.2 | 1.0 | Median of 31 stops under Wine, without and with the new signal | Stop on the bar |
 | Looks at a waiting request in 4 s, where the hands pause nothing | 1, 2 | 192 | 32 | Counted by a test | None |
+| CPU of the first plan in an MCP process, ms | 2 | 8.8 | 1.7 | Release programs under Wine, median of 21 in turn. `1914c1e5`: 1.8 | `cpu_active_ms` of `mcp-drive` in the kit |
+| Memory that this plan leaves in use, KB | 2 | 1,876 | 528 | The same. `1914c1e5`: 540 | `private_peak` of `mcp-drive` |
 | Buffers for the picture of a request | 1, 2 | 2, or 4 for "Read this window" | 1 | Counting allocator on Linux | Peak memory during a task with pictures |
 | Timers a second of the bar's page at rest | 1, 2 | 1.0 | 0 | Trace of headless Chromium | CPU of WebView2 at rest |
 | CPU of a personal mascot at rest, % of a core | 1, 2 | 0.96 | 0.26 | Headless Chromium on Linux | The same |

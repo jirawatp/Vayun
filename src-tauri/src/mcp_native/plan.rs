@@ -138,7 +138,7 @@ struct Step {
     target: Option<(u64, String)>,
     code: String,
     risky: bool,
-    /// Its own words say that it submits something, or it presses a button.
+    /// Its author marked it, or its key presses a button. Its words are read only where they count.
     commits: bool,
     key: risk::Key,
     delay: Option<Duration>,
@@ -188,7 +188,7 @@ impl Step {
         let mut fields = vec!["kind", "title", "risky", "expect"];
         let mut risky = item.get("risky").map_or(Some(false), Value::as_bool)?;
         let title = text(&item["title"], 180)?;
-        let commits = risk::commits(kind, item["text"].as_str().unwrap_or_default(), title, risky);
+        let commits = risk::commits(kind, item["text"].as_str().unwrap_or_default(), risky);
         let mut target = None;
         let mut delay = None;
         let code = if kind == "wait" {
