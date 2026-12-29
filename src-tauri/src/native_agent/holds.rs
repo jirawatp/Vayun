@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+mod alarm;
 mod voice;
+pub(super) use alarm::Alarm;
 #[cfg(all(test, windows))]
 pub(crate) use voice::Fixture;
 pub(crate) use voice::Shot;
@@ -274,7 +276,10 @@ impl Controls {
         self.change.store(change, Ordering::Release);
         token.store(true, Ordering::Release);
         *token = Token::default();
-        token.clone()
+        let next = token.clone();
+        drop(token);
+        alarm::ring();
+        next
     }
 
     /// Follow the session after each command. It alone decides whether the

@@ -53,9 +53,10 @@ pub(super) use visual::keyless_model;
 pub(crate) use visual::{overlay_model, visual_model};
 
 use std::collections::VecDeque;
-use std::future::Future;
+use std::future::{poll_fn, Future};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use limits::{
@@ -63,7 +64,7 @@ use limits::{
     STEP_BYTES, TURN_TIME,
 };
 
-use super::session::interrupted;
+use super::{holds::Alarm, session::interrupted};
 use crate::{
     backend::Invocation,
     mcp_native::{
@@ -1108,6 +1109,11 @@ impl Planner {
     }
 }
 
+/// How often a wait looks at the person's hands, which nothing tells of. A stop or a pause wakes it at once.
+const HANDS: Duration = Duration::from_millis(40);
+/// The same where the hands pause nothing.
+const FREE_HANDS: Duration = Duration::from_millis(250);
+
 pub(super) async fn interruptible<T>(
     cancelled: &AtomicBool,
     request: impl Future<Output = Result<T, &'static str>>,
@@ -1115,8 +1121,21 @@ pub(super) async fn interruptible<T>(
     // Re-poll the same future, including during connection and body reads.
     // Dropping it cancels local I/O. Do not leave a detached task or retry.
     let mut request = std::pin::pin!(request);
+    let alarm = Alarm::new();
+    let mut request = std::pin::pin!(poll_fn(move |cx| {
+        alarm.set(cx.waker());
+        if cancelled.load(Ordering::Acquire) {
+            return Poll::Ready(Err(STOPPED));
+        }
+        request.as_mut().poll(cx)
+    }));
     while !interrupted(cancelled) {
-        if let Ok(answer) = timeout(Duration::from_millis(40), request.as_mut()).await {
+        let look = if super::input_monitor::attended() {
+            HANDS
+        } else {
+            FREE_HANDS
+        };
+        if let Ok(answer) = timeout(look, request.as_mut()).await {
             return if interrupted(cancelled) { Err(STOPPED) } else { answer };
         }
     }
