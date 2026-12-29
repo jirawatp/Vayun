@@ -315,3 +315,24 @@ fn a_picture_brings_the_controls_and_both_kinds_of_click_work() {
         assert_eq!(lines, [""; 0]);
     }
 }
+
+/// `VAYUN_TASK_POLICY` names accessibility text. Text from the picture is something else.
+#[cfg(feature = "native-runtime")]
+#[test]
+fn a_task_policy_gets_the_controls_that_the_app_reports_or_nothing() {
+    let Some(mut scene) = Scene::planted(false, 1) else {
+        return;
+    };
+    let app = scene.app.app.clone();
+    let read = json!({"version":1,"kind":"read","app":app,"view":"tree"});
+    let mut look = |door| {
+        scene.again(|scene| {
+            let mut fresh = Desktop::with_door(Path::new("not used"), door);
+            fresh.controls_only(&app, &read, &scene.cancel)
+        })
+    };
+    let list = look(Door::Open).expect("the controls of the window");
+    assert!(list.text().contains("1 button \"Open file\""), "{}", list.text());
+    assert!(!list.text().contains("hunter"));
+    assert!(look(Door::Closed).is_none());
+}

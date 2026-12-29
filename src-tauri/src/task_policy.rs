@@ -29,6 +29,16 @@ impl TryFrom<String> for ReadView {
     }
 }
 
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+impl ReadView {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Tree => "tree",
+            Self::Image => "image",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fields {
@@ -99,8 +109,7 @@ impl TaskPolicy {
     }
 }
 
-// The native worker restricts this surface further to a single image-only
-// session. A bound policy or a prompt is never permission to capture.
+// A bound policy or a prompt is never permission to capture.
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) mod restricted {
     use super::*;
@@ -110,8 +119,13 @@ pub(crate) mod restricted {
     pub(crate) struct BoundTask<'a>(&'a TaskPolicy);
 
     impl TaskPolicy {
-        pub(crate) fn image_only(&self) -> bool {
-            self.0.actions == [ReadView::Image]
+        /// In the order of the words `tree` and `image`, each once.
+        pub(crate) fn views(&self) -> &[ReadView] {
+            &self.0.actions
+        }
+
+        pub(crate) fn origin(&self) -> &str {
+            &self.0.model_origin
         }
 
         pub(crate) fn bind(

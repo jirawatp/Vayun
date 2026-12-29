@@ -48,8 +48,6 @@ impl Task {
         match self.waiting.as_ref().or(deferred).map(|prompt| &prompt.kind) {
             #[cfg(all(windows, feature = "native-runtime"))]
             Some(Approval::Locator(stage)) => stage.untouched(),
-            #[cfg(all(windows, feature = "native-runtime"))]
-            Some(Approval::Policy(_)) => true,
             _ => false,
         }
     }
@@ -108,7 +106,9 @@ impl Approval {
             #[cfg(all(windows, feature = "native-runtime"))]
             Self::Current(_) => QuestionKind::Read,
             #[cfg(all(windows, feature = "native-runtime"))]
-            Self::Policy(_) => QuestionKind::Share,
+            Self::Policy { read: true } => QuestionKind::Read,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            Self::Policy { read: false } => QuestionKind::Share,
             Self::Model => QuestionKind::Share,
             Self::Walk => QuestionKind::Read,
             Self::Operation(op) if matches!(op.data["kind"].as_str(), Some(READ | LIST)) => QuestionKind::Read,
@@ -121,11 +121,7 @@ impl<F: Fn(String)> Engine<F> {
     /// The words of a question name what is on screen. In Private mode and for
     /// a task bound to one app they stay out of the shared record.
     pub(super) fn words_may_leave(&self) -> bool {
-        !self.private
-            && !self.scoped_drive
-            && self.one_app.is_none()
-            && !self.private_bar()
-            && !self.policy_image()
+        !self.private && !self.scoped_drive && self.one_app.is_none() && !self.private_bar() && !self.by_policy()
     }
 
     /// The task has said "thinking" and nothing else. A conversation that
@@ -203,12 +199,10 @@ impl<F: Fn(String)> Engine<F> {
 
     /// Drop what a hold ends. The record already says who holds the task.
     fn halt(&mut self, task: &mut Task, by: Holder, reason: &str) -> bool {
-        let once = task.locating() || self.policy_image();
+        let once = task.locating();
         if once && !task.paused && !task.untouched() {
             // One permission covers one look at one window, or the clicks on
             // what it showed. A look or click cut off is never made again.
-            #[cfg(all(windows, feature = "native-runtime"))]
-            self.close_policy();
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -451,8 +445,6 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn withdraw_or_stop(&mut self, task: &mut Task, withdrawn: bool) {
-        #[cfg(all(windows, feature = "native-runtime"))]
-        self.close_policy();
         self.clear(task, "stopped", "Stopped.");
         if withdrawn {
             self.event(task, "stopped", json!({"withdrawn":true}));

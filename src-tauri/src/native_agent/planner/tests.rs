@@ -474,7 +474,7 @@ fn cancel_drops_an_in_flight_future_without_resending() {
         assert!(matches!(result, Err(STOPPED)));
         let unstarted = async {
             assert!(!cancelled.load(Ordering::Acquire));
-            Err(INVALID)
+            Err::<Turn, _>(INVALID)
         };
         assert!(matches!(interruptible(&cancelled, unstarted).await, Err(STOPPED)));
     });

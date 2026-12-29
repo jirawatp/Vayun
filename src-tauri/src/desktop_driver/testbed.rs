@@ -40,9 +40,9 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, PostMessageW,
                 PostQuitMessage, RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW,
                 ShowWindow, TranslateMessage, CS_DBLCLKS, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_GETOBJECT, WM_KEYFIRST, WM_KEYLAST,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-                WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_GETOBJECT, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW,
+                WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -231,12 +231,7 @@ fn paint_game(window: HWND, turn: u32) {
         for [left, top, right, bottom] in [whole, block] {
             let [red, green, blue] = game(turn, left as u32, top as u32).unwrap_or_default();
             SetDCBrushColor(device, u32::from_le_bytes([red, green, blue, 0]));
-            let area = RECT {
-                left,
-                top,
-                right,
-                bottom,
-            };
+            let area = RECT { left, top, right, bottom };
             FillRect(device, &area, GetStockObject(DC_BRUSH));
         }
         EndPaint(window, &place);

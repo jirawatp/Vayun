@@ -18,7 +18,7 @@ impl<F: Fn(String)> Engine<F> {
             && !self.background_planner()
             && !self.classic
             && !self.dry_handoff
-            && !self.policy_image()
+            && !self.by_policy()
             && (self.direct_hosted() || native_agent::follow_up_model(&self.invocation).is_some())
     }
 

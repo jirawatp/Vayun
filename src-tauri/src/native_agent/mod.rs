@@ -15,12 +15,12 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use desktop::{check_integrity, process_name};
 #[cfg(test)]
 pub(crate) use desktop::read_capture;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) use desktop::region;
-#[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use desktop::{check_integrity, process_name};
 #[cfg(all(test, windows, feature = "native-runtime"))]
 pub(crate) mod fake_model;
 pub(crate) mod hosted;
@@ -50,7 +50,7 @@ mod planner;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 mod policy;
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) mod policy_image;
+pub(crate) mod policy_worker;
 pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
@@ -557,11 +557,11 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         #[cfg(all(windows, feature = "native-runtime"))]
-        if policy_image::requested(launch)
+        if policy_worker::requested(launch)
             && (local_bar.is_none()
                 || dry_handoff
                 || captures.is_some()
-                || policy_image::from_environment(launch).is_err())
+                || policy_worker::from_environment(launch).is_err())
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

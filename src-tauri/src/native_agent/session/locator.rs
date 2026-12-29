@@ -166,7 +166,6 @@ impl<F: Fn(String)> Engine<F> {
             .and_then(|goal| self.locator_request(goal))
             .filter(|request| request.click() == self.locator_click && request.watch.is_some() == self.locator_watch);
         let Some(request) = request else {
-            self.close_policy();
             self.end(&mut task, RESTRICTED);
             return;
         };
@@ -911,7 +910,7 @@ mod tests {
             "cloud",
             "--background-visual",
             "--private-visual",
-            "--policy-image",
+            "--task-policy",
             "--no-pause-on-input",
         ] {
             let mut check = Check::new();

@@ -367,7 +367,7 @@ fn words_of_a_task_for_one_app_never_reach_voice() {
         ("private", |engine| engine.private = true),
         ("one app", |engine| engine.one_app = Some("Notes".into())),
         ("scoped", |engine| engine.scoped_drive = true),
-        ("policy", |engine| engine.invocation.args.push("--policy-image".into())),
+        ("policy", |engine| engine.invocation.args.push("--task-policy".into())),
     ];
     for (name, close) in one {
         let mut check = Check::planning();
@@ -469,7 +469,7 @@ fn only_the_image_the_model_was_given_is_kept_for_voice() {
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn a_search_a_watch_and_a_read_by_policy_wait_for_voice_too() {
-    use crate::native_agent::policy_image;
+    use crate::native_agent::{policy_worker, session::policy_read::Reads};
     const POLICY: &str = r#"{"app":"Notes","actions":["image"],"model_origin":"http://localhost:11434"}"#;
     for (kind, text) in [
         ("search", "/locate Notes | draft indicator"),
@@ -481,9 +481,10 @@ fn a_search_a_watch_and_a_read_by_policy_wait_for_voice_too() {
     ] {
         for say in ["go on", "stop", "pause", "nothing"] {
             let mut check = if kind == "policy" {
-                let mut check = Check::new(&["--policy-image", "Notes"]);
+                let mut check = Check::new(&["--task-policy", "Notes"]);
                 let launch = &check.engine.invocation;
-                check.engine.policy = Some(policy_image::bind(launch, std::ffi::OsStr::new(POLICY)).unwrap());
+                let gate = policy_worker::bind(launch, std::ffi::OsStr::new(POLICY)).unwrap();
+                check.engine.policy = Some(Reads::new(gate));
                 check
             } else {
                 Check::new(&["--local-visual"])

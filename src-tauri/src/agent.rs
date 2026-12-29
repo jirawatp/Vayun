@@ -14,9 +14,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::backend::{AgentBackend, Invocation};
 #[cfg(not(all(windows, feature = "native-runtime")))]
 use crate::backend::ProcessBackend;
-use crate::backend::{AgentBackend, Invocation};
 use crate::tracker::TaskTracker;
 use text_turn::TextTurn;
 
@@ -74,9 +74,7 @@ fn silent_handoff(worker: &Worker) -> Option<&'static str> {
     } else if worker.text_handoff() {
         Some("Stop voice before requesting a text handoff.")
     } else {
-        worker
-            .dry_handoff()
-            .then_some("Stop voice before requesting a dry run.")
+        worker.dry_handoff().then_some("Stop voice before requesting a dry run.")
     }
 }
 
@@ -584,7 +582,7 @@ impl Agent {
                                         | "--local-visual"
                                         | "--local-dry"
                                         | "--local-act"
-                                        | "--policy-image"
+                                        | "--task-policy"
                                         | "--cloud-bar"
                                         | "--realtime-bar"
                                         | "--private-visual"
@@ -619,11 +617,7 @@ impl Agent {
         // can clear a pending request just before selection. Never share an
         // admitted remote request with a different backend after that race.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let floor = if route {
-            self.floor(&worker)
-        } else {
-            voice_slot::Floor::Free
-        };
+        let floor = if route { self.floor(&worker) } else { voice_slot::Floor::Free };
         #[cfg(all(windows, feature = "native-runtime"))]
         let talking = match &floor {
             voice_slot::Floor::Refuse(reason) => Some(*reason),
@@ -669,10 +663,7 @@ impl Agent {
             #[cfg(all(windows, feature = "native-drive"))]
             let silent_bar = silent_bar
                 || (kind == "start"
-                    && matches!(
-                        TextTurn::of(&worker, command["mode"].as_str().unwrap_or("")),
-                        TextTurn::Bar(_)
-                    ));
+                    && matches!(TextTurn::of(&worker, command["mode"].as_str().unwrap_or("")), TextTurn::Bar(_)));
             if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
                 worker = Worker::Process;
             }
@@ -698,18 +689,14 @@ impl Agent {
         // the prior turn. Its session independently verifies the done event
         // and both recap fields. Never fall through to a replacement worker.
         #[cfg(all(windows, feature = "native-runtime"))]
-        if cloud_follow_up
-            && (remote
-                || admission.cloud_turn != CloudTurn::Bar
-                || !admission.local_overlay
-                || admission.stop_sent
-                || !worker.cloud_bar()
-                || admission
-                    .pending_mode
-                    .as_deref()
-                    .and_then(cloud_mode)
-                    .is_none_or(|(_, background)| background && !worker.background_bar())
-                || crate::mcp_native::parse_json(line.as_bytes()).is_none())
+        if cloud_follow_up && (remote
+            || admission.cloud_turn != CloudTurn::Bar
+            || !admission.local_overlay
+            || admission.stop_sent
+            || !worker.cloud_bar()
+            || admission.pending_mode.as_deref().and_then(cloud_mode)
+                .is_none_or(|(_, background)| background && !worker.background_bar())
+            || crate::mcp_native::parse_json(line.as_bytes()).is_none())
         {
             admission.pending_mode = None;
             drop(admission);
@@ -726,9 +713,13 @@ impl Agent {
         // passes goes to the worker that is up now, or fails. While a run is
         // active, only its own steering gets here and it needs no new turn.
         let text_follow_up = idle && text_follow_up && !carried;
-        let live =
-            cfg!(not(all(windows, feature = "native-runtime"))) && (was_live || self.duplex.requested_or_active());
-        if text_follow_up && (remote || live || !admission.continues_text(&command, line, &worker)) {
+        let live = cfg!(not(all(windows, feature = "native-runtime")))
+            && (was_live || self.duplex.requested_or_active());
+        if text_follow_up
+            && (remote
+                || live
+                || !admission.continues_text(&command, line, &worker))
+        {
             admission.pending_mode = None;
             drop(admission);
             if let Some(task) = command["task"].as_str() {
@@ -754,13 +745,11 @@ impl Agent {
             }
             return;
         }
-        if !remote
-            && matches!(&worker, Worker::Drive(config) if {
-                let config = kind_of(config);
-                crate::native_agent::private_drive::requested(&config)
-                    || crate::native_agent::background_drive::requested(&config)
-            })
-        {
+        if !remote && matches!(&worker, Worker::Drive(config) if {
+            let config = kind_of(config);
+            crate::native_agent::private_drive::requested(&config)
+                || crate::native_agent::background_drive::requested(&config)
+        }) {
             drop(admission);
             if let Some(task) = command["task"].as_str() {
                 self.report(
@@ -802,11 +791,7 @@ impl Agent {
             #[cfg(all(windows, feature = "native-runtime"))]
             {
                 admission.local_turn = admission.local_turn.wrapping_add(1);
-                admission.cloud_turn = if !remote && worker.cloud_bar() {
-                    CloudTurn::Bar
-                } else {
-                    CloudTurn::Other
-                };
+                admission.cloud_turn = if !remote && worker.cloud_bar() { CloudTurn::Bar } else { CloudTurn::Other };
             }
             admission.task = command["task"].as_str().map(str::to_owned);
             admission.stop_sent = false;
@@ -838,10 +823,7 @@ impl Agent {
         // such flag, neither on a request nor on the mode before a follow-up.
         #[cfg(all(windows, feature = "native-runtime"))]
         let (shown, mode) = if matches!(worker, Worker::UiDemo(_)) {
-            (
-                without_background(line),
-                mode.map(|mode| without_background(&mode).unwrap_or(mode)),
-            )
+            (without_background(line), mode.map(|mode| without_background(&mode).unwrap_or(mode)))
         } else {
             (None, mode)
         };
@@ -924,9 +906,7 @@ impl Agent {
     #[cfg(all(windows, feature = "native-runtime"))]
     fn carries(&self, worker: &Worker, line: &str) -> bool {
         let running = self.running.lock().unwrap();
-        let same = running
-            .as_ref()
-            .is_some_and(|active| active.is_up() && active.worker == *worker);
+        let same = running.as_ref().is_some_and(|active| active.is_up() && active.worker == *worker);
         !same
             && matches!(worker, Worker::UiLocal(config)
                 if crate::mcp_native::parse_json(line.as_bytes())
@@ -1012,7 +992,8 @@ impl Agent {
             }
             let mut running = self.running.lock().unwrap();
             let Some(active) = running.as_mut() else { return };
-            let cloud_handoff = matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(&kind_of(config)));
+            let cloud_handoff =
+                matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(&kind_of(config)));
             let cloud = cloud_handoff
                 || matches!(&active.worker, Worker::UiLocal(config) if crate::native_agent::supports_cloud(&kind_of(config)));
             let remote = active.worker.visual_handoff()
@@ -1241,7 +1222,10 @@ impl Agent {
         let backend: Box<dyn AgentBackend> = if text_turn::requested(invocation) {
             // Check the origin, profile and voice again at the last moment.
             // No other origin can use this marker, and none falls back.
-            if !worker.text_handoff() || !crate::native_agent::text_handoff_profile(&plain) || self.deaf_voice() {
+            if !worker.text_handoff()
+                || !crate::native_agent::text_handoff_profile(&plain)
+                || self.deaf_voice()
+            {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
             self.seated(crate::native_agent::Backend::start_text_handoff(
@@ -1552,11 +1536,7 @@ mod handoff_tests {
             assert!(provider == bar::Provider::OpenAi && picked.args == config.args);
             let (tx, rx) = mpsc::sync_channel(3);
             opened.lock().unwrap().send(rx).unwrap();
-            Ok(voice_slot::Opened {
-                backend: Box::new(Mailbox(tx)),
-                controls_tasks: false,
-                feed: None,
-            })
+            Ok(voice_slot::Opened { backend: Box::new(Mailbox(tx)), controls_tasks: false, feed: None })
         });
         agent.send(on);
         agent.duplex.request();
@@ -1564,13 +1544,7 @@ mod handoff_tests {
         agent.duplex.request();
         agent.send(r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai","task":"wrong"}"#);
         assert!(!agent.duplex.requested_or_active() && talks.try_recv().is_err());
-        assert_eq!(
-            events
-                .try_iter()
-                .filter(|e| e["type"] == "live_voice" && e["on"] == false)
-                .count(),
-            3
-        );
+        assert_eq!(events.try_iter().filter(|e| e["type"] == "live_voice" && e["on"] == false).count(), 3);
         agent.duplex.request();
         agent.send(on);
         let rx = talks.try_recv().unwrap();
@@ -1629,13 +1603,7 @@ mod handoff_tests {
             Some(worker)
         });
         let commands = active(&agent, Worker::UiLocal(config), 4);
-        let ended = || {
-            agent
-                .tracker
-                .lock()
-                .unwrap()
-                .received(r#"{"type":"done","task":"current"}"#)
-        };
+        let ended = || agent.tracker.lock().unwrap().received(r#"{"type":"done","task":"current"}"#);
         let first = json!({"dir":"command","type":"start","mode":"act","task":"current",
             "text":"Read Notes","ui":["confirm_picture"]});
         let recap = json!({"dir":"command","type":"follow_up","task":"current","text":"What next?",
@@ -1721,10 +1689,7 @@ mod handoff_tests {
         assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
         agent.cancel_cloud();
         agent.cancel_cloud();
-        assert_eq!(
-            commands.try_recv().unwrap(),
-            json!({"dir":"command","type":"stop","task":"current"})
-        );
+        assert_eq!(commands.try_recv().unwrap(), json!({"dir":"command","type":"stop","task":"current"}));
         assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
@@ -1748,11 +1713,7 @@ mod handoff_tests {
         };
         for (launch, background, runs_here) in [
             (hosted("--cloud-bar", None), false, false),
-            (
-                hosted("--cloud-bar", Some(background_drive::MULTI_EDITOR_BAR)),
-                true,
-                false,
-            ),
+            (hosted("--cloud-bar", Some(background_drive::MULTI_EDITOR_BAR)), true, false),
             (local(background_drive::MULTI_EDITOR_BAR), true, true),
         ] {
             for config in [private_bar::confine(launch.clone(), "Notes").unwrap(), launch] {
@@ -1773,10 +1734,7 @@ mod handoff_tests {
         ] {
             for config in [private_bar::confine(launch.clone(), "Notes").unwrap(), launch] {
                 let worker = Worker::Handoff(config);
-                assert_eq!(
-                    (worker.background_handoff(), worker.hosted_handoff()),
-                    (background, !runs_here)
-                );
+                assert_eq!((worker.background_handoff(), worker.hosted_handoff()), (background, !runs_here));
                 assert!(runs_here || !worker.visual_handoff());
                 let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
                 let commands = active(&agent, worker, 1);
@@ -2004,10 +1962,7 @@ mod handoff_tests {
         assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
         assert!(ask["question"].as_str().unwrap().contains("MCP client"));
         assert!(agent.running.lock().unwrap().as_ref().unwrap().worker.visual_handoff());
-        assert_eq!(
-            ask["question"].as_str().unwrap().contains("background window"),
-            background
-        );
+        assert_eq!(ask["question"].as_str().unwrap().contains("background window"), background);
         assert!(!ask.to_string().contains("Mail"));
         if cancel_planner {
             agent.cancel_planner();
@@ -2067,9 +2022,7 @@ mod handoff_tests {
                 .with_handoff(move |_| {
                     let mut worker = cloud();
                     worker.env[0].1 = "custom".into();
-                    worker
-                        .env
-                        .push(("VAYUN_API_BASE".into(), "http://127.0.0.1:9/v1".into()));
+                    worker.env.push(("VAYUN_API_BASE".into(), "http://127.0.0.1:9/v1".into()));
                     if mode != "act" {
                         worker.args.push(format!("--hosted-{mode}"));
                     }

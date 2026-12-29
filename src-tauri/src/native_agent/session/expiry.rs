@@ -53,10 +53,6 @@ impl<F: Fn(String)> Engine<F> {
             self.end_walk(&mut task);
             return;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if self.policy_image() {
-            self.close_policy();
-        }
         self.end(&mut task, EXPIRED_PROMPT);
     }
 }

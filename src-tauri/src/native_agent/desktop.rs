@@ -522,19 +522,20 @@ impl Desktop {
         Err("Local visual tasks require Windows.")
     }
 
+    /// The controls that the approved window itself reports. None if it reports none: text recognized in its picture is
+    /// something else, and this read is not for it.
     #[cfg(all(windows, feature = "native-runtime"))]
-    pub(super) fn policy_image(
-        bridge: &Path,
+    pub(super) fn controls_only(
+        &mut self,
         app: &str,
-        data: &Value,
+        action: &Value,
         cancelled: &Arc<AtomicBool>,
-    ) -> Result<WindowImage> {
-        if data["kind"] != "read" || data["view"] != "image" || !super::private_drive::allowed(app, data) {
-            return Err(super::private_drive::REFUSAL);
-        }
-        // One picture never needs a control.
-        let mut desktop = Desktop::with_door(bridge, Door::Closed);
-        desktop.private_image(app, data, cancelled).map(|(_, image)| image)
+    ) -> Result<Option<WindowList>> {
+        let list = self.window_list(action, Some(app), cancelled)?;
+        let reported = self.seen.as_ref().is_some_and(|seen| seen.controls.is_some());
+        #[cfg(test)]
+        let reported = reported || self.script.is_some();
+        Ok(Some(list).filter(|list| reported && !list.empty()))
     }
 
     // One fresh Desktop per approved lookup. Never borrow a worker with

@@ -1347,7 +1347,7 @@ fn a_task_policy_ignores_idle_settings_and_says_what_it_needs() {
     };
     let probe = pick(bar, &private, &start("act"), None, vars);
     let expected = args(probe);
-    assert_eq!(expected, ["--policy-image", "Notes"]);
+    assert_eq!(expected, ["--task-policy", "Notes"]);
     for settings in idle_voice() {
         let settings = Settings {
             mode: OverlayMode::Guide,
@@ -1363,10 +1363,6 @@ fn a_task_policy_ignores_idle_settings_and_says_what_it_needs() {
         assert_eq!(launch.args[1..], expected);
     }
     assert!(!single_use(&pick(bar, &private, &start("act"), None, &[]).unwrap()));
-    assert_eq!(
-        pick(bar, &private, &start("guide"), None, vars).err(),
-        Some(why::POLICY_REQUEST)
-    );
     for settings in [
         saved("ollama/qwen3-vl:4b"),
         saved("demo/scripted"),
@@ -1395,6 +1391,83 @@ fn a_task_policy_ignores_idle_settings_and_says_what_it_needs() {
             Some(crate::task_policy::INVALID)
         );
     }
+}
+
+/// The worker does not depend on the mode, or a follow-up in another one would lose the conversation.
+#[test]
+fn a_task_policy_has_one_worker_for_every_mode_and_for_follow_ups() {
+    let raw = r#"{"app":"Notes","actions":["tree","image"],"model_origin":"http://localhost:11434"}"#;
+    let vars: Vars<'_> = &[("VAYUN_TASK_POLICY", raw)];
+    let own = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        language: Language::Thai,
+        ..saved("ollama/qwen3-vl:4b")
+    };
+    let worded = |mut command: Value| {
+        command["language"] = json!("th");
+        command["notes"] = json!({"Notes":["Titles are red."]});
+        command["front_app"] = json!("Notes");
+        command
+    };
+    for mode in ["act", "guide", "dry"] {
+        let first = pick(bar, &own, &worded(start(mode)), None, vars);
+        let pending = set_mode(mode, false);
+        let next = pick(bar, &own, &worded(follow_up()), Some(&pending), vars);
+        for launch in [first, next] {
+            assert_eq!(
+                args(launch),
+                ["--task-policy", "Notes", "--reply-language=th"],
+                "{mode}"
+            );
+        }
+    }
+    let reason = |command: &Value, pending: Option<&str>| pick(bar, &own, command, pending, vars).err();
+    let mut background = worded(start("act"));
+    background["background"] = json!(true);
+    let mut early = worded(start("act"));
+    early["early"] = json!(true);
+    let next = worded(follow_up());
+    for (command, pending) in [
+        (&background, None),
+        (&early, None),
+        (&next, None),
+        (&next, Some(set_mode("act", true))),
+        (&next, Some(set_mode("background", false))),
+        (&start("act"), None),
+    ] {
+        assert_eq!(
+            reason(command, pending.as_deref()),
+            Some(why::POLICY_REQUEST),
+            "{command}"
+        );
+    }
+    let mut notes = worded(start("act"));
+    notes["notes"] = json!({"Notes":[1]});
+    assert_eq!(reason(&notes, None), Some(why::NOTES));
+}
+
+#[test]
+fn a_task_policy_takes_the_first_task_and_its_follow_ups_and_no_conversation() {
+    let mut first = None;
+    let command = |kind: &str, task: &str| json!({"type":kind,"task":task});
+    for (kind, task, taken) in [
+        ("follow_up", "a", false),
+        ("start", "a", true),
+        ("follow_up", "a", true),
+        ("start", "b", false),
+        ("follow_up", "b", false),
+        ("start", "a", false),
+        ("follow_up", "a", true),
+    ] {
+        assert_eq!(takes_place(&mut first, &command(kind, task)), taken, "{kind} {task}");
+    }
+    assert!(!takes_place(&mut None, &json!({"type":"start"})));
+
+    let vars: Vars<'_> = &[("VAYUN_TASK_POLICY", "{}")];
+    let voice = json!({"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"});
+    let saved = saved("ollama/qwen3-vl:4b");
+    assert_eq!(pick(bar, &saved, &voice, None, vars).err(), Some(why::POLICY_VOICE));
 }
 
 #[test]

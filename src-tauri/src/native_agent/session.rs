@@ -147,7 +147,9 @@ enum Approval {
     #[cfg(all(windows, feature = "native-runtime"))]
     Current(Option<Box<super::desktop::FirstWindow>>),
     #[cfg(all(windows, feature = "native-runtime"))]
-    Policy(String),
+    Policy {
+        read: bool,
+    },
     Model,
     /// Follow the person through the list of a guide.
     Walk,
@@ -173,6 +175,9 @@ enum Route {
     },
     PlannerConsent(String, Option<Box<Recap>>),
     Model(Box<Planner>),
+    /// `Reads` has the conversation of a task under `VAYUN_TASK_POLICY`.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Policy,
 }
 
 struct Task {
@@ -258,6 +263,10 @@ impl Task {
     }
 
     fn planning(&self) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if matches!(self.route, Route::Policy) {
+            return true;
+        }
         matches!(self.route, Route::PlannerConsent(..) | Route::Model(_))
     }
 }
@@ -321,7 +330,7 @@ pub(super) struct Engine<F> {
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
     #[cfg(all(windows, feature = "native-runtime"))]
-    policy: Option<super::policy::Session>,
+    policy: Option<Box<policy_read::Reads>>,
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
     pub(super) text_handoff: bool,
@@ -410,7 +419,9 @@ impl<F: Fn(String)> Engine<F> {
             eyes: None,
             captures: None,
             #[cfg(all(windows, feature = "native-runtime"))]
-            policy: super::policy_image::from_environment(&invocation).ok(),
+            policy: super::policy_worker::from_environment(&invocation)
+                .ok()
+                .map(policy_read::Reads::new),
             local_bar: None,
             dry_handoff: false,
             text_handoff: false,
@@ -479,6 +490,7 @@ impl<F: Fn(String)> Engine<F> {
                     || self.text_handoff
                     || self.preview_only()
                     || self.scoped_drive
+                    || self.by_policy()
                     || self.background_read)
                     // In a guide that follows along the person acts, not Vayun.
                     && !task.walking()
@@ -520,8 +532,9 @@ impl<F: Fn(String)> Engine<F> {
             && super::planner::overlay_model(&self.invocation, "--local-preview").is_some()
     }
 
-    fn policy_image(&self) -> bool {
-        self.invocation.args.iter().any(|v| v == "--policy-image")
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    fn by_policy(&self) -> bool {
+        false
     }
 
     fn text_act(&self) -> bool {
@@ -630,7 +643,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.one_app.is_some()
             || self.background_planner()
             || self.fake
-            || (super::follow_up_model(&self.invocation).is_none() && !self.cloud_bar())
+            || (super::follow_up_model(&self.invocation).is_none() && !self.cloud_bar() && !self.by_policy())
         {
             return Err(RESTRICTED);
         }
@@ -686,6 +699,10 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn consent(&mut self, task: &mut Task) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if matches!(task.route, Route::Policy) {
+            return self.policy_question(task);
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.current_request(task) {
             return self.confirmation(
@@ -905,14 +922,16 @@ impl<F: Fn(String)> Engine<F> {
 
     fn reply(&self, id: Option<&str>, outcome: &str, note: &str, content: Vec<Value>) {
         let Some(id) = id else { return };
-        (self.emit)(scrub::line(
-            json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
-          "content":content,"note":note,"is_error":outcome=="failed"}),
-        ));
+        (self.emit)(scrub::line(json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
+          "content":content,"note":note,"is_error":outcome=="failed"})));
     }
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
         self.controls.drop_question();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Some(reads) = &mut self.policy {
+            reads.rest();
+        }
         if let Route::DemoDrive(demo) = &mut task.route {
             if let Some(id) = demo.abort() {
                 self.reply(Some(&id), outcome, note, vec![]);
@@ -986,7 +1005,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.scoped_drive
             || task.locating()
             || background_drive::editor(&self.invocation)
-            || self.policy_image()
+            || self.by_policy()
             || self.visual_handoff
             || self.cloud_bar()
             || self.hosted_pictures(task)
@@ -1159,7 +1178,7 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         #[cfg(all(windows, feature = "native-runtime"))]
-        if self.policy_image() {
+        if self.by_policy() {
             let keep = self.policy_command(&mut task, &msg, cancelled);
             if keep {
                 self.task = Some(task);
@@ -1442,8 +1461,10 @@ impl<F: Fn(String)> Engine<F> {
         };
         let mut task = Task::new(id, mode, route, notes.unwrap_or_default());
         #[cfg(all(windows, feature = "native-runtime"))]
-        if self.policy_image() {
-            if self.policy_start(&mut task, msg, cancelled) {
+        if self.by_policy() {
+            task.route = Route::Policy;
+            let refused = kept.or((!language_ok).then_some(RESTRICTED));
+            if self.policy_start(&mut task, msg, refused, cancelled) {
                 self.task = Some(task);
             }
             return;
@@ -1702,12 +1723,19 @@ impl<F: Fn(String)> Engine<F> {
             // Not sent, so not counted. The control that cut it comes next.
             return true;
         }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if matches!(task.route, Route::Policy) {
+            return self.policy_turn(task, cancelled);
+        }
         if !self.controls.free() {
             let feedback = feedback.map(str::to_owned);
             return self.held_back(task, hold::Deferred::Plan { feedback, image });
         }
         if self.text_handoff
-            && (!self.text_task(task) || task.changes.needs_consent() || image.is_some() || !input_monitor::armed())
+            && (!self.text_task(task)
+                || task.changes.needs_consent()
+                || image.is_some()
+                || !input_monitor::armed())
         {
             self.end(task, INTERRUPTED);
             return false;
@@ -2534,9 +2562,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             driver.perform_directed(&op.data, profile, cancelled)
         } else if self.background_read {
-            let driver = self
-                .desktop
-                .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             if background_drive::directed(&self.invocation) {
                 let Some(profile) = background_drive::profile(&self.invocation) else {
                     return self.refuse(task, id, RESTRICTED);
@@ -2554,18 +2580,14 @@ impl<F: Fn(String)> Engine<F> {
             let Some(shared) = scope.map(str::to_owned) else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
-            let driver = self
-                .desktop
-                .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             driver.perform_private(&shared, &op.data, cancelled)
         } else if self.fake {
             Ok(vec![
                 json!({"type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{}",op.code)}),
             ])
         } else {
-            let driver = self
-                .desktop
-                .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             driver.perform(
                 &op.data,
                 op.stream.as_ref().map(|flag| (approved, flag.clone())),
@@ -2642,13 +2664,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     /// A failed read sent nothing. If the app quit or restarted, the model may ask for a new read of its own.
-    fn lost_read(
-        &mut self,
-        task: &mut Task,
-        id: Option<&str>,
-        reason: &'static str,
-        cancelled: &Arc<AtomicBool>,
-    ) -> bool {
+    fn lost_read(&mut self, task: &mut Task, id: Option<&str>, reason: &'static str, cancelled: &Arc<AtomicBool>) -> bool {
         let note = match &task.route {
             Route::Model(planner) if id.is_none() && !task.checking_plan() => planner.after_lost_window(reason),
             _ => None,

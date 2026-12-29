@@ -343,6 +343,25 @@ local model that accepts images, and every hosted one. Both belong to one read, 
 `VAYUN_WINDOW_CONTROLS=0` in the shell that starts Vayun turns this off too. This adds no destination, permission,
 key or file.
 
+#### Reads under a task policy
+
+With `VAYUN_TASK_POLICY` set, the build without Python runs [one read-only task](task-policy.md#on-windows-x64) and its
+follow-ups in the one app of Private mode.
+
+- **What goes.** Your request and its changes, the app's name, saved notes for this app, and each read you allowed: one
+  picture of the front window, or the names, values and places of its controls. The last picture, the last text and up
+  to 12 earlier requests with their answers go along with later requests of the same task.
+- **What does not.** No other app, no input, no value of a password field, and no text recognized in a picture. Your
+  saved keys and known key formats are taken out of the text of controls.
+- **Where it goes.** To the model at the address in the policy, on this PC, without a key. Redirects are not followed and
+  no proxy is used. That server may keep or forward what it gets.
+- **What you are asked.** One question before each request of yours, naming the model, the address and what goes along.
+  One for each read, in Guide and Dry run too.
+- **What stays.** The conversation is in the memory of the app until its worker ends. Nothing is in History, a log or a
+  file.
+
+This adds no permission, key or file. A server under **Custom** on this PC is a possible destination, as for other tasks.
+
 #### Text of a window for models without pictures
 
 In the build without Python a task model that takes no pictures gets a window as text. That can be a local model whose

@@ -25,6 +25,8 @@ mod options;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod pictures;
 #[cfg(all(windows, feature = "native-runtime"))]
+pub(super) mod policy;
+#[cfg(all(windows, feature = "native-runtime"))]
 mod realtime;
 mod restart;
 #[cfg(all(test, windows, feature = "native-runtime"))]
@@ -312,20 +314,6 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
         url.set_port(Some(port)).map_err(|()| LOCAL)?;
     }
     Ok((url, model.to_owned()))
-}
-
-#[cfg(all(windows, feature = "native-runtime"))]
-pub(super) fn read_only(
-    invocation: &Invocation,
-    goal: &str,
-    app: &str,
-    image: WindowImage,
-    cancelled: &AtomicBool,
-) -> Result<String, &'static str> {
-    if invocation.args.get(2).map(String::as_str) != Some(app) || !super::policy_image::requested(invocation) {
-        return Err(STOPPED);
-    }
-    answer_from_image(invocation, goal, app, image, cancelled, None)
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -1033,10 +1021,10 @@ impl Planner {
     }
 }
 
-pub(super) async fn interruptible(
+pub(super) async fn interruptible<T>(
     cancelled: &AtomicBool,
-    request: impl Future<Output = Result<Turn, &'static str>>,
-) -> Result<Turn, &'static str> {
+    request: impl Future<Output = Result<T, &'static str>>,
+) -> Result<T, &'static str> {
     // Re-poll the same future, including during connection and body reads.
     // Dropping it cancels local I/O. Do not leave a detached task or retry.
     let mut request = std::pin::pin!(request);

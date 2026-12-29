@@ -136,10 +136,12 @@ In this package the following restrictions apply.
   silent MCP connection. `VAYUN_NATIVE_BACKGROUND_READ=0` disables that
   route. [Directed input](#directed-background-input-on-windows) follows
   the same preference and can be taken out part by part.
-- A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to one approved
-  foreground image and one text reply. It must match the selected Private app
-  and the selected keyless local server. A tree, additional action, unrelated
-  model, changed scope, late approval or second task cannot extend it.
+- A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to
+  [one read-only task](task-policy.md#on-windows-x64) and its follow-ups, which share a conversation. The list in the
+  policy decides about controls, pictures or both. Each read has a question of its own, in Act, Guide and Dry run. It
+  must match the selected Private app and the selected keyless server on this PC, which can be a Custom one. No other
+  view, app, model, late approval or second task can extend it. The worker's argument is `--task-policy App`, the same
+  for each mode, so a follow-up in another mode stays with the conversation.
 - Optional [local pause words](privacy.md#native-windows-development-package)
   have a separate tray gesture and physical consent prompt. The runtime checks
   its own speech models and driver files. Doctor reports unavailable features.
@@ -1013,8 +1015,9 @@ change cannot start another worker. An MCP client cannot send one.
 
 These tasks go on as they were, and the bar says the change was not taken:
 Drive, whose next step another agent decides; Classic and the Demo, with a
-fixed set of steps; and an image search with `/locate` or a task policy, whose
-approval covers one look with the words it named.
+fixed set of steps; and an image search with `/locate`, whose approval covers
+one look with the words it named. A task policy takes a typed change, and asks
+before the model gets it. A conversation cannot change such a task.
 
 ### Pause on input switched off
 

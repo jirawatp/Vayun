@@ -10,7 +10,7 @@ use super::{
 };
 use crate::agent::{DriveCall, Route};
 use crate::backend::Invocation;
-use crate::native_agent::{self, background_drive, classic::Choice, locator, policy_image, private_drive};
+use crate::native_agent::{self, background_drive, classic::Choice, locator, policy_worker, private_drive};
 use crate::settings::{OverlayMode, Settings, TaskModel, VoiceSource};
 use std::ffi::{OsStr, OsString};
 
@@ -271,6 +271,10 @@ pub(crate) fn choose(ask: &Ask<'_>, pick: impl FnOnce(&Ask<'_>) -> Route) -> Rou
 pub(crate) fn bar(ask: &Ask<'_>) -> Route {
     if ask.command["type"] == "set_live_voice" {
         // A conversation is no task: which agent runs tasks has no say in it.
+        if ask.command["on"] != false && ask.is_set("VAYUN_TASK_POLICY") {
+            // It would send the screen or the person's words somewhere that the policy does not name.
+            return Err(why::POLICY_VOICE);
+        }
         return crate::native_voice::bar::choose(ask.dir, ask.saved, ask.command, ask.fake);
     }
     let agent = native_agent::classic::choice((ask.var)("VAYUN_AGENT").as_deref());
@@ -501,8 +505,8 @@ fn background_input(ask: &Ask<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// One picture for one task, whatever else is saved. The worker always ends on
-/// the person's input here, also when they turned the pause off.
+/// Reads for one task and its follow-ups, whatever else is saved. The person's input always pauses it here, also when
+/// they turned the pause off.
 fn policy(ask: &Ask<'_>, raw: &OsStr) -> Route {
     ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
     let settings = Settings {
@@ -510,18 +514,48 @@ fn policy(ask: &Ask<'_>, raw: &OsStr) -> Route {
         private_app: ask.saved.private_app.clone(),
         ..quiet(ask.saved, OverlayMode::Act)
     };
-    if ask.demo() || !local(&settings) || !settings.private_mode {
+    let keyless = local(&settings) || settings.model.provider == "custom";
+    if ask.demo() || !keyless || !settings.private_mode {
         return Err(why::POLICY_PROFILE);
     }
-    if ask.pending.is_some() || !native_agent::visual_start(ask.command) {
+    let (mode, background) = ask.mode().ok_or(why::POLICY_REQUEST)?;
+    let name = match mode {
+        OverlayMode::Guide => "guide",
+        OverlayMode::Dry => "dry",
+        _ => "act",
+    };
+    let plain = native_agent::app_notes::without_notes(ask.command);
+    let plain = plain
+        .as_ref()
+        .and_then(|c| native_agent::reply::request(ask.saved.language, c));
+    if background || !plain.is_some_and(|command| policy_worker::admitted(&command, name)) {
         return Err(why::POLICY_REQUEST);
     }
-    policy_image::choose(ask.dir, raw, &settings, ask.command)
+    if ask.command.get("notes").is_some() && native_agent::app_notes::select_local(ask.command).is_err() {
+        return Err(why::NOTES);
+    }
+    // The worker is the same for every mode, so a follow-up in another one goes on in the same conversation.
+    policy_worker::choose(ask.dir, raw, &settings)
 }
 
-/// Whether the launcher let this worker run one task only.
+/// Whether the launcher let this worker run one task only. Its follow-ups belong to it.
 pub(crate) fn single_use(launch: &Invocation) -> bool {
-    policy_image::requested(launch)
+    policy_worker::requested(launch)
+}
+
+/// The first task takes the policy's one place, and only its own follow-ups go on in it.
+pub(crate) fn takes_place(first: &mut Option<String>, command: &Value) -> bool {
+    let Some(task) = command["task"].as_str() else {
+        return false;
+    };
+    match first {
+        Some(first) => command["type"] == "follow_up" && first == task,
+        None if command["type"] == "start" => {
+            *first = Some(task.to_owned());
+            true
+        }
+        None => false,
+    }
 }
 
 fn classic(ask: &Ask<'_>) -> Route {

@@ -444,7 +444,12 @@ fn every_way_to_read_the_window_in_front_is_answered() {
         scene.desktop.first_image(first, &scene.cancel)
     });
     assert_eq!(size(first, &app), whole);
-    let private = scene.again(|scene| Desktop::policy_image(Path::new("not used"), &app, &picture, &scene.cancel));
+    let private = scene.again(|scene| {
+        let mut closed = Desktop::with_door(Path::new("not used"), Door::Closed);
+        closed
+            .private_image(&app, &picture, &scene.cancel)
+            .map(|(_, image)| image)
+    });
     assert_eq!(size(private, &app), whole);
     let click = scene.action("click", json!({"x": 50, "y": 60}));
     let lines = scene.again(|scene| {
@@ -622,10 +627,7 @@ fn the_driver_ends_with_an_app_that_is_killed() {
 fn text_with_a_new_line_long_text_and_rare_keys_arrive_complete() {
     let Some(mut scene) = Scene::open(false) else { return };
     let characters = |lines: Vec<String>| -> Vec<String> {
-        lines
-            .iter()
-            .filter_map(|line| line.strip_prefix("0x102 ").map(str::to_owned))
-            .collect()
+        lines.iter().filter_map(|line| line.strip_prefix("0x102 ").map(str::to_owned)).collect()
     };
     let text = scene.action("type", json!({"text": "a\nb"}));
     assert_eq!(characters(scene.send(&text)), ["0x61", "0xd", "0x62"]);
@@ -646,8 +648,5 @@ fn a_window_with_a_twin_of_another_program_still_gets_its_own_click() {
     assert_eq!(scene.send(&click), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"]);
     let cancel = scene.cancel.clone();
     let mut driver = Driver::start(&std::env::current_exe().unwrap(), &cancel).unwrap();
-    assert_eq!(
-        driver.captions(&scene.app.app, &cancel).unwrap(),
-        [scene.app.title.clone()]
-    );
+    assert_eq!(driver.captions(&scene.app.app, &cancel).unwrap(), [scene.app.title.clone()]);
 }

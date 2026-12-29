@@ -46,9 +46,10 @@ texts! {
 
     // A single confined task.
     POLICY_BAR = "VAYUN_TASK_POLICY allows one task from the bar only. Remove it and restart Vayun to take tasks from other agents.";
-    POLICY_USED = "VAYUN_TASK_POLICY covers one task. Restart Vayun for a new one.";
-    POLICY_PROFILE = "VAYUN_TASK_POLICY needs Private mode with one app picked and a local Ollama or LM Studio model. Check both in Settings.";
-    POLICY_REQUEST = "VAYUN_TASK_POLICY reads one picture for one new Act request. Choose Act and write the request as plain text.";
+    POLICY_USED = "VAYUN_TASK_POLICY covers one task and its follow-ups. Go on in that task, or restart Vayun for a new one.";
+    POLICY_PROFILE = "VAYUN_TASK_POLICY needs Private mode with one app picked and a model on this PC without a key: Ollama, LM Studio or a server of your own. Check both in Settings.";
+    POLICY_REQUEST = "VAYUN_TASK_POLICY only reads one app. Choose Act, Guide or Dry run and write the request as plain text.";
+    POLICY_VOICE = "VAYUN_TASK_POLICY turns off voice conversations. Remove it and restart Vayun to use them.";
 
     // The model.
     LOCAL_MODEL = "The saved local model cannot be used. Choose an Ollama or LM Studio model that runs on this PC in Settings → Models.";
