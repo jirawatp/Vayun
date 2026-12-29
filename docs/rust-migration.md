@@ -1893,6 +1893,9 @@ input was used. See [what is sent](privacy.md#window-pictures-for-hosted-models)
 
 ### Windows foreground Agent preview
 
+This section is about a build from source without `native-runtime`. The
+installed app runs every task in Rust. There this switch turns tasks off.
+
 The [Rust task backend](../src-tauri/src/native_agent/mod.rs) can now run
 inside the desktop app. To exercise a reviewed development build on Windows,
 exit Vayun first and set `VAYUN_NATIVE_AGENT=1` only in the environment of
@@ -1901,7 +1904,7 @@ the switch to return to the standard backend. This is not enabled by an update.
 
 - The app chooses the backend before interpreter discovery or provider key
   lookup. An unsupported request stops without switching engines or retrying
-  input. The normal desktop backend, voice, setup, and the installer still
+  input. The normal desktop backend, voice and setup of such a build still
   depend on the Python runtime.
 - For Drive, Codex or another harness plans the task. The app parses the
   existing MCP action subset as data, including literal read calls used by

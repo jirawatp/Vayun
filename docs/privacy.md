@@ -835,7 +835,8 @@ The temporary directory is removed on normal exit. The separate
 [synthetic bridge check](../qa/bench_native_agent.py) writes only counters,
 timings and runtime labels under `build/`.
 
-The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend.
+The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend in a build from source without
+`native-runtime`. In the installed Windows app it turns tasks off.
 It does not change your saved settings. Drive asks before sharing a foreground
 window image and a short caption with the requesting MCP client. Each proposed
 input has a separate question. The exact input in that question is confined
@@ -1911,4 +1912,4 @@ output. Disabling the switch drops late replies. A request already sent cannot b
     your computer, amounts and times only, in `live-voice-spend.jsonl` in Vayun's application data
     (`~/Library/Application Support/com.jirawatp.vayun/` on macOS), so a restart does not reset it.
   - If enabled, timing logs record that a sentence was heard and what was done, with text lengths and how loud it was,
-    never your words.
+    never your words. The Windows build without Python writes nothing about a sentence.
