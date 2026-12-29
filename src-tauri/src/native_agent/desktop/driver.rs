@@ -622,7 +622,7 @@ impl Driver {
     ) -> Result<Self> {
         let dir = exe.parent().ok_or(UNAVAILABLE)?;
         if !exe.is_absolute() || !exe.is_file() {
-            return Err("The Windows driver program is missing.");
+            return Err("The program file of Vayun is no longer there. Restart the app or install it again.");
         }
         let mut command = driver_command(exe, dir);
         check_cancel(cancelled)?;
