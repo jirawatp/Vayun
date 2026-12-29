@@ -679,8 +679,8 @@ mod tests {
         let open = || Vad::new(&runtime, &path("VAYUN_TEST_VAD_MODEL")).unwrap();
         // A buzz with the overtones of a voice, coming and going, with a little noise. Nobody's voice is in it.
         let mut noise = 1_u32;
-        let sound: Vec<[i16; 320]> = (0..400)
-            .map(|block| {
+        let mut buzz = |pauses: bool| -> Vec<[i16; 320]> {
+            let block = |block: usize| {
                 std::array::from_fn(|i| {
                     let t = (block * 320 + i) as f32 / RATE as f32;
                     noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -689,11 +689,19 @@ mod tests {
                     let voice: f32 = (1..20)
                         .map(|k| (t * pitch * k as f32 * std::f32::consts::TAU).sin() / k as f32)
                         .sum();
-                    let on = if (block / 40) % 2 == 1 { 1.0 } else { 0.0 };
+                    let on = if !pauses || (block / 40) % 2 == 1 {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     ((voice * on * (1.0 + (t * 25.0).sin()) * 0.2 + hiss * 0.02) * 20_000.0) as i16
                 })
-            })
-            .collect();
+            };
+            (0..400).map(block).collect()
+        };
+        let sound = buzz(true);
+        // After 5 seconds without a pause the detector looks for the end of a voice with other limits.
+        let endless = buzz(false);
         let hears = |vad: &mut Vad| -> Vec<bool> {
             sound.iter().map(|pcm| vad.voiced(pcm).unwrap()).collect()
         };
@@ -709,6 +717,10 @@ mod tests {
             assert_eq!(hears(&mut used), fresh, "after {cut} blocks");
             used.reset().unwrap();
         }
+        let heard = endless.iter().filter(|pcm| used.voiced(pcm).unwrap());
+        assert!(heard.count() > 5 * 50, "more than 5 seconds of voice");
+        used.reset().unwrap();
+        assert_eq!(hears(&mut used), fresh, "after a voice without a pause");
     }
 
     #[test]
