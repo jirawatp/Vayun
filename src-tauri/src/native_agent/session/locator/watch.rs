@@ -27,21 +27,17 @@ pub(super) struct Run<'a> {
     pub(super) until: Instant,
 }
 
-pub(super) fn repeat_question(request: &Request, limits: local::WatchLimits, candidate: &Watch) -> String {
-    let scope = if candidate.text().is_some() {
-        "this control with matching text and appearance"
-    } else {
-        "this control with matching appearance"
+fn repeat_question(request: &Request, limits: local::WatchLimits, label: &str, text: Option<&str>) -> String {
+    let (warning, there) = place(&request.description, text);
+    let scope = match text {
+        Some(_) => "this control with matching text and appearance",
+        None => "this control with matching appearance",
     };
     format!(
-        "Allow repeated local image and text reads of the same foreground window, \
-        pointer movement and up to {} left clicks within {} seconds on “{}” in {}? Only {}. \
+        "{warning}Allow repeated local image and text reads of the same foreground window, \
+        pointer movement and up to {} left clicks within {} seconds on “{}” in {label}? {there} Only {scope}. \
         The match can be wrong. Stop or take control to cancel.",
-        limits.clicks,
-        limits.seconds,
-        request.description,
-        candidate.label(),
-        scope
+        limits.clicks, limits.seconds, request.description,
     )
 }
 
@@ -78,6 +74,10 @@ impl<F: Fn(String)> Engine<F> {
         )
     }
 
+    pub(super) fn ask_repeat(&self, request: &Request, limits: local::WatchLimits, candidate: &Watch) -> String {
+        repeat_question(request, limits, &candidate.label(), self.unkeyed(candidate.text()).as_deref())
+    }
+
     fn ready_to_watch(&self, cancel: &AtomicBool, until: Instant) -> bool {
         (self.watching_allowed() || self.tools_here())
             && !interrupted(cancel)
@@ -107,6 +107,18 @@ impl<F: Fn(String)> Engine<F> {
         })
     }
 
+    /// The person may speak in the middle of a run, and be saying "stop". The
+    /// time limit goes on, so this wait ends with it.
+    pub(super) fn quiet(&self, cancel: &AtomicBool, until: Instant) -> Result<(), &'static str> {
+        while !self.controls.free() {
+            if interrupted(cancel) || !input_monitor::armed() || Instant::now() >= until {
+                return Err(INTERRUPTED);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
     /// One yes covers the clicks up to its limits, and nothing after an end.
     pub(super) fn repeat(
         &self,
@@ -134,17 +146,26 @@ impl<F: Fn(String)> Engine<F> {
             let Ok(aside) = self.borrow(task, &json!({"kind":"click"}), cancel) else {
                 return (clicks, Halt::Cut);
             };
-            let clicked = candidate.click(cancel, until, |image| search.position(request, image, cancel, until));
+            let mut spoken = false;
+            let clicked = candidate.click(cancel, until, |image| {
+                let at = search.position(request, image, cancel, until)?;
+                // The search can take seconds. The window is compared again after this wait.
+                self.quiet(cancel, until).inspect_err(|_| spoken = true)?;
+                Ok(at)
+            });
             drop(aside);
             if clicked.is_err() {
-                return (clicks, Halt::Changed);
+                let halt = match spoken {
+                    true if Instant::now() >= until => Halt::Time,
+                    true => Halt::Cut,
+                    false => Halt::Changed,
+                };
+                return (clicks, halt);
             }
             clicks += 1;
             if clicks < limits.clicks {
                 let next = until.min(Instant::now() + Duration::from_millis(200));
-                // The person may speak between two clicks. The time
-                // limit goes on, so the wait is bounded by it.
-                while Instant::now() < next || (!self.controls.free() && Instant::now() < until) {
+                while Instant::now() < next {
                     if interrupted(cancel) || !input_monitor::armed() {
                         return (clicks, Halt::Cut);
                     }
@@ -152,6 +173,9 @@ impl<F: Fn(String)> Engine<F> {
                         next.saturating_duration_since(Instant::now())
                             .clamp(Duration::from_millis(1), Duration::from_millis(20)),
                     );
+                }
+                if self.quiet(cancel, until).is_err() && Instant::now() < until {
+                    return (clicks, Halt::Cut);
                 }
             }
         }
@@ -212,7 +236,7 @@ impl<F: Fn(String)> Engine<F> {
                             return;
                         }
                     };
-                    let question = repeat_question(&request, limits, &candidate);
+                    let question = self.ask_repeat(&request, limits, &candidate);
                     (Step::Repeat(request, candidate, search), question, deadline)
                 }
             }
@@ -269,5 +293,37 @@ impl<F: Fn(String)> Engine<F> {
             task.keep_deadline(issued);
             self.task = Some(task);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_clicks_say_what_is_on_the_control_and_warn_about_it() {
+        let asked = |target: &str, text: Option<&str>| {
+            let wish = json!({"app":"Notes","target":target,"max_clicks":2,"max_seconds":10});
+            let request = local::parse_watch(&format!("/watch_and_click {wish}")).unwrap();
+            let limits = request.watch.unwrap();
+            repeat_question(&request, limits, "Notes at image (7, 8), screen (107, 208)", text)
+        };
+        let plain = asked("the plus button", Some("Add  one"));
+        assert!(plain.starts_with("Allow repeated"), "{plain}");
+        assert!(plain.contains("up to 2 left clicks within 10 seconds on “the plus button” in Notes at image (7, 8)"));
+        assert!(plain.contains("shows the text “Add one” there. Only this control with matching text"));
+        assert!(asked("the plus button", None).contains("Vayun read no text there. Only this control with matching app"));
+        // The local model found something else, or the wish itself commits.
+        for (target, text) in [
+            ("the plus button", Some("Delete account")),
+            ("the plus button", Some("ชำระเงิน")),
+            ("the plus button", Some("Tea $5")),
+            ("the plus button", Some("tea thb 25")),
+            ("the Delete button", None),
+        ] {
+            assert!(asked(target, text).starts_with(CAUTION), "{target} {text:?}");
+        }
+        let long = asked("the plus button", Some(&"wide ".repeat(100)));
+        assert!(long.contains(&format!("“{}…”", "wide ".repeat(16))), "{long}");
     }
 }

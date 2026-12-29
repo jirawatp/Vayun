@@ -102,6 +102,21 @@ describe("a spoken yes to a question that must be read first", () => {
     expect(line.sent.at(-1)).toEqual({ type: "answer", task: "t1", id: "c1", allow: true });
   });
 
+  it("asks for the text of the window too before repeated clicks in an area", () => {
+    const id = "native-private-area-1";
+    line.deliver({ type: "confirm", task: "t1", id, question: "Click in this area?", allow: "Click", preview: PNG,
+      screen_text: ["Score 12"], target: "the lit cell" });
+    controller.handle({ type: "picture", id, shown: true });
+    for (const part of ["question", "picture"] as const) {
+      see(id, part);
+      say(true, id);
+      expect(line.sent.at(-1)).toEqual(refusedAnswer("look", id));
+    }
+    see(id, "screenText");
+    say(true, id);
+    expect(line.sent.at(-1)).toEqual({ type: "answer", task: "t1", id, allow: true });
+  });
+
   it("does not say that a question whose picture is missing can be allowed", () => {
     ask("c1", ""); // sent with a picture that may not be shown
     say(true);

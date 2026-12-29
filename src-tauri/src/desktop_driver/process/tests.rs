@@ -2,7 +2,7 @@
 //! second process, also through the client's own code. It can play a window
 //! too: a small one off the screen that is never activated.
 use super::*;
-use crate::desktop_driver::{stream::win32::tests as painted, wire};
+use crate::desktop_driver::{stream::win32::tests as painted, testbed::Alone, wire};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -148,6 +148,8 @@ pub(crate) struct TestWindow {
     /// The program's name as the driver shows it.
     pub(crate) app: String,
     hwnd: u32,
+    /// Only for a window that takes the front.
+    _alone: Option<Alone>,
 }
 
 impl TestWindow {
@@ -165,13 +167,24 @@ impl TestWindow {
     }
 
     /// Queries need to know which program is in front. A bare test display
-    /// has none, so make one there. A desktop in use is left alone.
+    /// has none, so make one there. A desktop in use is left alone. A test
+    /// that sends input has a moment without one too, so this waits for its
+    /// turn and looks again.
     pub(crate) fn front() -> Option<Self> {
-        // SAFETY: no arguments.
-        let (front, desktop) = unsafe { (GetForegroundWindow(), GetDesktopWindow()) };
-        (front.is_null() || front == desktop).then(|| {
+        let none = || {
+            // SAFETY: no arguments.
+            let (front, desktop) = unsafe { (GetForegroundWindow(), GetDesktopWindow()) };
+            front.is_null() || front == desktop
+        };
+        if !none() {
+            return None;
+        }
+        let alone = Alone::wait();
+        none().then(|| {
             let own = std::env::current_exe().unwrap();
-            Self::start(own, false, "front", "Vayun test front")
+            let mut window = Self::start(own, false, "front", "Vayun test front");
+            window._alone = Some(alone);
+            window
         })
     }
 
@@ -190,6 +203,7 @@ impl TestWindow {
             app: exe.file_stem().unwrap().to_str().unwrap().to_owned(),
             copy: copied.then_some(exe),
             hwnd: 0,
+            _alone: None,
         };
         window.tell(verb, title);
         window

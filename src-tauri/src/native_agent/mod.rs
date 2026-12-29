@@ -15,12 +15,12 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
-#[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use desktop::{check_integrity, process_name};
 #[cfg(test)]
 pub(crate) use desktop::read_capture;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) use desktop::region;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use desktop::{check_integrity, process_name};
 #[cfg(all(test, windows, feature = "native-runtime"))]
 pub(crate) mod fake_model;
 pub(crate) mod hosted;
@@ -548,12 +548,15 @@ impl Backend {
         #[cfg(test)]
         let watched = crate::accessibility::record::watched();
         #[cfg(all(test, windows, feature = "native-runtime"))]
-        let port = fake_model::PORT.get();
+        let (port, eye) = (fake_model::PORT.get(), locator::eye::EYE.get());
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             #[cfg(test)]
             crate::accessibility::record::join(watched);
             #[cfg(all(test, windows, feature = "native-runtime"))]
-            fake_model::PORT.set(port);
+            {
+                fake_model::PORT.set(port);
+                locator::eye::EYE.set(eye);
+            }
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 monitor.pause_on_input(pausing);

@@ -372,6 +372,25 @@ Some apps report nothing useful, for example games and some that draw everything
 recognized text under the line `Source: text recognized in the window's picture (OCR)`, as described next.
 A `run_plan` also uses recognized text when the list of controls has a gap. The compatibility build always does.
 
+#### With Visible pixels only
+
+The person can turn on [Visible pixels only](using.md#visible-pixels-only-windows). Then no app is asked for its
+controls and every text read has recognized text, under a line that says so:
+
+```text
+Source: text recognized in the window's picture (OCR). "Visible pixels only" is on, so no app is asked for its controls.
+```
+
+What else a client notices:
+
+- A task in a background window is refused before any question. The reason names the setting.
+- Labels are visible text alone. `run_plan` refuses `button Open` or `[x] Wrap text` with the reason `element_label`
+  and a note that there are no roles and states here.
+- A step that may send, pay or delete needs `{"kind":"tree_text"}`. With `screen_change` the whole plan ends before its
+  first input, with the outcome `not_run` and the reason `needs_tree_text`. Such a step has `"risky":true`, a word like
+  Send or Pay in its title or label, or the key Return or space.
+- Changing the setting ends a running Drive task. Begin a new one.
+
 ### Windows foreground targets
 
 With recognized text, a line

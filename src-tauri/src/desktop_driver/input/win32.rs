@@ -19,6 +19,7 @@ use std::{ptr::null_mut, time::Duration};
 use windows_sys::Win32::{
     Foundation::{GetLastError, SetLastError, ERROR_TIMEOUT, HWND, POINT, RECT},
     UI::{
+        HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, GetDoubleClickTime, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
             INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
@@ -203,6 +204,11 @@ impl System for Live {
         let mut rect = RECT::default();
         // SAFETY: Windows checks the window number. One valid buffer.
         (unsafe { GetWindowRect(window.raw(), &mut rect) } != 0).then(|| area(rect))
+    }
+
+    fn dpi(&self, window: Hwnd) -> u32 {
+        // SAFETY: Windows checks the window number.
+        unsafe { GetDpiForWindow(window.raw()) }
     }
 
     fn protected(&self, window: Hwnd) -> bool {

@@ -58,6 +58,8 @@ pub(super) trait System {
     fn shown(&self, window: Hwnd) -> bool;
     fn enabled(&self, window: Hwnd) -> bool;
     fn rect(&self, window: Hwnd) -> Option<Rect>;
+    /// The scale the window is drawn with. Zero when unknown.
+    fn dpi(&self, window: Hwnd) -> u32;
     /// The app keeps this window out of pictures. Unknown is `true`.
     fn protected(&self, window: Hwnd) -> bool;
     /// This process does not run with more rights than ours. Unknown is

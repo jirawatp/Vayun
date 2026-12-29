@@ -31,10 +31,11 @@ the status of a local task as usual.
 
 The separate `/locate-click` opt-in enables a mouse-capable driver only
 for the named app. The first two questions cover the local model and
-a window capture. A third asks to check a fresh image. The last shows
-the point and asks for one final local capture followed by one left
-click if the window, image and target still match. No image or point
-goes to a provider. Any interruption or mismatch ends this attempt.
+a window capture, in which Windows also reads the text on this PC. A
+third asks to check a fresh image. The last shows the point and the
+text there, and asks for one final local capture followed by one left
+click if the window, image and target still match. No image, point or
+text goes to a provider. Any interruption or mismatch ends this attempt.
 The regular `/locate` command and planner position searches remain read-only.
 
 The [repeated click option](local-model.md#repeated-clicks-in-the-native-windows-build)
@@ -519,7 +520,8 @@ says who receives what.
 - **Typing.** Before each part of a text goes into a field, Vayun asks Windows and its
   accessibility service whether that field hides what is typed. If it does, that part
   and the rest are not typed. Only that yes or no is read. Where Windows cannot tell,
-  typing goes on and a paste is refused.
+  typing goes on and a paste is refused. With [Visible pixels only](#visible-pixels-only-on-windows)
+  the accessibility service is not asked, and the question says that you should look yourself.
 - **Pasting.** A local or cloud planner can propose to paste its text. Vayun copies the
   current clipboard into memory and puts the text there. It returns the earlier
   content once the app answers Windows again, usually after about a second and at
@@ -529,6 +531,19 @@ says who receives what.
   returned, it stays there and the paste is refused. Nothing is written to disk and
   the earlier content is not sent anywhere. If Vayun is ended by force during the
   paste, the earlier content is lost.
+
+#### Visible pixels only on Windows
+
+With **Settings → Privacy and safety → Visible pixels only (Windows)** on, Vayun asks no app for its controls or
+their text: not through UI Automation, not through older accessibility interfaces and not with window messages. What
+the reader of an observation gets is the picture of the approved window, the text that Windows recognizes in that
+picture on this PC, or both. The question names just that. The setting sends nothing new anywhere and saves nothing
+but itself in `settings.json`. It does not cover the names of running apps, window titles and Start menu entries, which
+Vayun compares on this PC to find a window. Nor does it change where an approved picture goes: with a hosted model it
+still [leaves this PC](#window-pictures-for-hosted-models). A picture can show more than a list of controls would, such
+as photos and the text around a field.
+
+#### Text and controls in an observation
 
 A named observation may include the approved window image and text of the window. In the
 build without Python the text is a list of the controls that the app reports to Windows (UI Automation):

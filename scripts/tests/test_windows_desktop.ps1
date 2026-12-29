@@ -8,12 +8,12 @@ $null = New-Item -ItemType Directory $Fixture
 $Fake = Join-Path $Fixture 'fake.ps1'
 $Summary = Join-Path $Fixture 'summary.md'
 $Source = [IO.File]::ReadAllText($Script)
-$Lists = foreach ($Name in 'Modules', 'Pictures') {
+$Lists = foreach ($Name in 'Modules', 'Pictures', 'MaySkip') {
     if ($Source -cnotmatch "(?s)\`$$Name = @\((.*?)\n\)") { throw "No list $Name." }
     , @([regex]::Matches($Matches[1], "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
 }
-$Modules, $Pictures = $Lists
-if (!$Modules -or $Pictures.Count -ne 2) { throw 'The lists of the script could not be read.' }
+$Modules, $Pictures, $MaySkip = $Lists
+if (!$Modules -or $Pictures.Count -ne 2 -or $MaySkip.Count -ne 2) { throw 'The lists of the script could not be read.' }
 
 # Behaves like libtest. What it does with a test comes from the plan.
 [IO.File]::WriteAllText($Fake, @'
@@ -45,7 +45,7 @@ switch -CaseSensitive ($How) {
 
 $Runner = [ordered]@{ GITHUB_ACTIONS = 'true'; RUNNER_ENVIRONMENT = 'github-hosted'; RUNNER_OS = 'Windows'
     VAYUN_TESTS_USE_THIS_DESKTOP = 'hosted-runner' }
-$Tests = @($Modules | ForEach-Object { "${_}one"; "${_}two" }) + 'desktop_driver::hosted::a_program_of_windows_lists_its_controls'
+$Tests = @($Modules | ForEach-Object { "${_}one"; "${_}two" }) + $MaySkip
 function Invoke-Case([hashtable]$How = @{}, [hashtable]$Change = @{}, [string[]]$Listed = $Tests, [string[]]$Hidden = $Pictures, [int]$Seconds = 30) {
     Remove-Item (Join-Path $Fixture 'ran.txt'), $Summary -ErrorAction Ignore
     @{ tests = $Listed; ignored = @($Hidden) + 'other::needs_a_microphone'; how = $How } | ConvertTo-Json -Depth 5 |
@@ -92,8 +92,8 @@ try {
     $How = @{ $Tests[0] = 'fails'; $Tests[1] = 'missing'; $Tests[2] = 'skips'; $Tests[-1] = 'skips' }
     Assert-Case (Invoke-Case $How) 1 @("$All tests: $($All - 4) ok, 3 failed, 1 skipped", 'the reason', 'FAILED: it did not run',
         'FAILED: it skipped itself: nothing here to try.', "::warning::Not checked: $($Tests[-1]), skipped: nothing here to try.") $All
-    # Only the one that may.
-    Assert-Case (Invoke-Case @{ $Tests[-1] = 'skips' }) 0 "$($All - 1) ok, 0 failed, 1 skipped" $All
+    # Only the ones that may.
+    Assert-Case (Invoke-Case @{ $Tests[-1] = 'skips'; $Tests[-2] = 'skips' }) 0 "$($All - 2) ok, 0 failed, 2 skipped" $All
 
     # A test that hangs is ended with what it started.
     Assert-Case (Invoke-Case @{ $Tests[0] = 'hangs' } -Seconds 5) 1 'FAILED: not over after 5 s' $All
@@ -106,7 +106,7 @@ try {
 
     # Every name is one of the real tests.
     $Rust = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src-tauri/src'
-    foreach ($Name in $Modules + $Pictures + $Tests[-1]) {
+    foreach ($Name in $Modules + $Pictures + $MaySkip) {
         $Parts = $Name -split '::'
         $File = Join-Path $Rust (($Parts[0..($Parts.Count - 2)] -join '/') -replace '/tests$', '')
         $Text = foreach ($Path in "$File.rs", "$File/mod.rs", "$File/tests.rs") { if (Test-Path $Path) { [IO.File]::ReadAllText($Path) } }

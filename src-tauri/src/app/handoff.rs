@@ -844,14 +844,14 @@ pub(super) fn background_request(saved: &Settings, line: &str) -> bool {
 
 /// Why a picture search cannot run, before the request gets anything else.
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(super) fn locator_refusal(dir: &Path, saved: &Settings, command: &Value) -> Option<&'static str> {
+pub(super) fn locator_refusal(dir: &Path, saved: &Settings, voiced: bool, command: &Value) -> Option<&'static str> {
     route::locate(&route::Ask {
         dir,
         saved,
         command,
         pending: None,
         fake: demo_from_env(),
-        voiced: false,
+        voiced,
         var: &|name| std::env::var_os(name),
     })
     .err()

@@ -19,14 +19,32 @@ use std::{
 const PROGRAMS: [&str; 2] = ["charmap", "winver"];
 const LONG: Duration = Duration::from_secs(30);
 
-/// Ends the program that this test started, and no other one.
-struct Started(Child);
+/// Ends the program that a test started, and no other one.
+pub(crate) struct Started(Child);
 
 impl Drop for Started {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// Starts the first of these programs of Windows that is there. Without one the
+/// test says so, and `scripts/test-windows-desktop.ps1` knows which may.
+pub(crate) fn start(names: &[&'static str]) -> Option<(&'static str, Started)> {
+    let folder = PathBuf::from(std::env::var_os("SystemRoot").expect("a Windows folder")).join("System32");
+    let file = |name: &str| folder.join(name).with_extension("exe");
+    let Some(name) = names.iter().find(|name| file(name).is_file()) else {
+        println!("SKIPPED: this Windows has none of {names:?}.");
+        return None;
+    };
+    println!("reading {name}");
+    let started = Command::new(file(name))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    Some((name, Started(started.expect("a program of Windows"))))
 }
 
 struct Session {
@@ -69,22 +87,10 @@ fn a_program_of_windows_lists_its_controls() {
         println!("SKIPPED: Wine has no complete UI Automation.");
         return;
     }
-    let folder = PathBuf::from(std::env::var_os("SystemRoot").expect("a Windows folder")).join("System32");
-    let program = PROGRAMS
-        .iter()
-        .find(|name| folder.join(name).with_extension("exe").is_file());
-    let Some(program) = program else {
-        println!("SKIPPED: this Windows has none of {PROGRAMS:?}.");
+    let _alone = Alone::wait();
+    let Some((program, _started)) = start(&PROGRAMS) else {
         return;
     };
-    println!("reading {program}");
-    let _alone = Alone::wait();
-    let started = Command::new(folder.join(program).with_extension("exe"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let _started = Started(started.expect("a program of Windows"));
 
     let mut driver = Raw::start(DRIVER);
     let hello = driver.hello();

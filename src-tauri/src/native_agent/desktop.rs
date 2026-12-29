@@ -47,9 +47,9 @@ use driver::Driver;
 pub(in crate::native_agent) use first::FirstWindow;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(in crate::native_agent) use locator::{AreaTerms, Candidate, Refused, Verified, Watch};
+pub(in crate::native_agent) use spot::Spot;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) use win32::{check_integrity, process_name};
-pub(in crate::native_agent) use spot::Spot;
 #[cfg(windows)]
 use win32::{Foreground, Guard};
 
@@ -225,6 +225,8 @@ pub(super) struct Desktop {
     #[cfg(windows)]
     lines_only: bool,
     #[cfg(windows)]
+    warned: elements::Warned,
+    #[cfg(windows)]
     door: Door,
     #[cfg(test)]
     pub(super) script: Option<reach::Script>,
@@ -233,11 +235,7 @@ pub(super) struct Desktop {
 #[cfg(windows)]
 pub(crate) fn running_applications(bridge: &Path) -> Result<Vec<String>> {
     let budget = crate::running_apps::TIMEOUT;
-    Driver::running_applications(
-        &driver_program(bridge)?,
-        budget,
-        &Arc::new(AtomicBool::new(false)),
-    )
+    Driver::running_applications(&driver_program(bridge)?, budget, &Arc::new(AtomicBool::new(false)))
 }
 
 /// The same names for a task that is about to start. It waits for a short time only, and stops with the task.
@@ -324,6 +322,8 @@ impl Desktop {
             serial: 0,
             #[cfg(windows)]
             lines_only: false,
+            #[cfg(windows)]
+            warned: Default::default(),
             #[cfg(windows)]
             door,
             #[cfg(test)]
@@ -472,6 +472,16 @@ impl Desktop {
         {
             self.driver = None;
         }
+    }
+
+    /// Ends a driver that works, because another one gets the window. The
+    /// wait before the next start is for a driver that failed.
+    #[cfg(all(windows, any(test, feature = "native-runtime")))]
+    pub(super) fn step_aside(&mut self) {
+        if self.driver.as_ref().is_some_and(|driver| !driver.retired) {
+            self.last_start = None;
+        }
+        self.retire();
     }
 
     pub(super) fn reset_background(&mut self) {
@@ -1255,6 +1265,8 @@ fn idle_retirement_preserves_window_numbers_and_launch_cooldown() {
     let prior = Instant::now();
     desktop.last_start = Some(prior);
     desktop.retire();
+    // A driver that is gone by itself did not work.
+    desktop.step_aside();
     assert_eq!(desktop.serial, 8);
     assert_eq!(desktop.last_start, Some(prior));
     assert!(!desktop.connected());

@@ -50,6 +50,8 @@ pub(super) struct Place {
     pub(super) front: Front,
     /// The displays as they were when the points were chosen.
     pub(super) layout: Layout,
+    /// The scale of the window then. Zero, which is unknown, fits nothing.
+    pub(super) dpi: u32,
 }
 
 /// Where typed input goes.
@@ -72,6 +74,16 @@ impl Eyes {
         let window = windows.identify(hwnd)?;
         let rect = self.system.rect(hwnd).ok_or(refuse("the window has no position"))?;
         Ok(Front::new(window, rect))
+    }
+
+    /// The same for a pointer input without a picture.
+    pub(super) fn place(&self, cx: &Context) -> Result<Place> {
+        let front = self.front(&cx.windows)?;
+        Ok(Place {
+            dpi: self.system.dpi(front.hwnd()),
+            front,
+            layout: self.desktop.layout()?,
+        })
     }
 
     fn free(&self, keys: impl IntoIterator<Item = u16>) -> Result<()> {
@@ -110,6 +122,10 @@ impl Eyes {
         let hwnd = place.front.hwnd();
         if self.system.rect(hwnd) != Some(place.front.rect) {
             return Err(refuse("the window moved or changed its size"));
+        }
+        // Its content can move in a frame that stays the same.
+        if place.dpi == 0 || self.system.dpi(hwnd) != place.dpi {
+            return Err(refuse("the scale of the window changed"));
         }
         if self.system.protected(hwnd) {
             return Err(refuse("the window does not allow pictures of its content"));

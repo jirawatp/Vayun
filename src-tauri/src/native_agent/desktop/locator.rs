@@ -10,7 +10,7 @@ use super::{
     check_cancel, driver_program, protocol::Frame, Desktop, Dispatch, Driver, Foreground, Guard, Image, Input, Result,
     WindowImage, STALE,
 };
-use crate::native_agent::input_monitor;
+use crate::native_agent::{input_monitor, locator, ocr};
 use serde_json::Value;
 use std::{
     path::Path,
@@ -35,6 +35,8 @@ pub(in crate::native_agent) struct Candidate {
     app: String,
     position: [i32; 2],
     physical: [i32; 2],
+    /// What was read at the found place, for the question. None: nothing.
+    text: Option<String>,
     source: Source,
 }
 
@@ -93,9 +95,12 @@ impl Desktop {
         infer: impl FnOnce(WindowImage) -> Result<[i32; 2]>,
     ) -> Result<Candidate> {
         let (live, pixels, bytes) = Live::open(self, app, cancel, deadline, Driver::start_locator)?;
-        drop(bytes);
         active(cancel, deadline)?;
         let position = infer(pixels)?;
+        active(cancel, deadline)?;
+        let lines = ocr::lines(&bytes, [live.image.width, live.image.height]).unwrap_or_default();
+        let text = locator::line_at(&lines, position).map(str::to_owned);
+        drop(bytes);
         active(cancel, deadline)?;
         live.window.check()?;
         let physical = live.image.physical(position, true)?;
@@ -103,6 +108,7 @@ impl Desktop {
             app: app.into(),
             position,
             physical,
+            text,
             source: Source::Live(Box::new(live)),
         })
     }
@@ -154,8 +160,13 @@ impl Candidate {
             app: app.into(),
             position: [7, 8],
             physical: [107, 208],
+            text: Some("Save \n as".into()),
             source: Source::Fixture,
         }
+    }
+
+    pub(in crate::native_agent) fn text(&self) -> Option<&str> {
+        self.text.as_deref()
     }
 
     pub(in crate::native_agent) fn label(&self) -> String {
@@ -195,6 +206,10 @@ impl Verified {
         self.candidate.label()
     }
 
+    pub(in crate::native_agent) fn text(&self) -> Option<&str> {
+        self.candidate.text()
+    }
+
     pub(in crate::native_agent) fn expires(&self) -> Instant {
         self.captured + Duration::from_secs(15)
     }
@@ -207,6 +222,7 @@ impl Verified {
             position,
             physical,
             source,
+            ..
         } = self.candidate;
         #[cfg(not(test))]
         let Source::Live(mut live) = source;

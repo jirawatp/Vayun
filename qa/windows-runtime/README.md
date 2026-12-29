@@ -2,7 +2,7 @@
 
 To compare the original and the end build of a phase, follow [phase-bench.md](phase-bench.md).
 
-See [the desktop driver in Rust](rust-driver.md),
+See [the desktop driver in Rust](rust-driver.md), [visible pixels only](visible-pixels.md),
 [foreground Drive with a saved early speech setting](quiet-drive.md),
 [hourly voice spending](voice-budget.md),
 [the standalone Windows speech libraries](speech-layout.md),

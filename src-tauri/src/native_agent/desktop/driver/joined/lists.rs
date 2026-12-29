@@ -6,6 +6,7 @@ use super::{
     controls::{CHANGED, PRESS, SWITCH},
     *,
 };
+use crate::desktop_driver::hosted;
 use crate::native_agent::{
     background_drive::{HANDOFF_MULTI_EDITOR, MULTI_EDITOR_BAR},
     planner::scripted::Scripted,
@@ -158,6 +159,43 @@ fn a_covered_list_belongs_to_one_window_and_takes_no_coordinates() {
     }
     let tree = scene.tree();
     assert!(scene.desktop.covered_list(&tree, PROFILE, &scene.cancel).is_err());
+}
+
+/// The number of the first checkbox in a list, and whether it is on.
+fn switch(list: &str) -> Option<(u32, bool)> {
+    list.lines().find_map(|row| {
+        let (number, rest) = row.split_once(" checkbox ")?;
+        Some((number.parse().ok()?, rest.contains("], on")))
+    })
+}
+
+/// On a hosted runner this is a program of Windows with its real controls, and
+/// nothing is planted in it.
+#[test]
+fn a_checkbox_of_a_covered_program_is_switched_by_its_number() {
+    let Some(mut scene) = Scene::planted(true, 1) else {
+        return;
+    };
+    let _program = if wine() {
+        None
+    } else {
+        let Some((name, program)) = hosted::start(&["charmap"]) else {
+            return;
+        };
+        scene.app.app = name.into();
+        Some(program)
+    };
+    let look = |scene: &mut Scene| switch(scene.brief()?.text()).ok_or("There is no checkbox yet.");
+    scene.again(|scene| {
+        let (number, before) = look(scene)?;
+        let said = scene.input("click", json!({"element": number}));
+        // A window that gets another size from it ends this driver.
+        if said.is_err() {
+            scene.reset();
+        }
+        let (_, after) = look(scene)?;
+        (before != after).then_some(()).ok_or("It was not switched.")
+    });
 }
 
 /// No test may put text into a window, so only the refusal is seen here.

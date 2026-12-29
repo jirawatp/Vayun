@@ -1,8 +1,9 @@
 //! **Visible pixels only** from the saved setting to the window: the selector,
 //! the Agent, a real worker, a real driver process and a window of another
-//! program, for the bar, for Handoff and for each kind of Drive step. An
-//! adapter writes down every accessibility call of both processes and makes
-//! it fail (`accessibility/record.rs`). The tasks finish, and there is none.
+//! program, for the bar, for Handoff, for each kind of Drive step and for the
+//! local tools. An adapter writes down every accessibility call of all these
+//! processes and makes it fail (`accessibility/record.rs`). The tasks finish,
+//! and there is none.
 //!
 //! Only on the virtual display of Wine, because the input is real. Wine has
 //! no picture and no text recognition of a window, so a painted picture and
@@ -13,10 +14,12 @@ use crate::{
     accessibility::{record::Recorder, Call},
     agent::Agent,
     desktop_driver::testbed::{wine, Alone, Program},
+    hands::{Hands, Host, Received},
     mcp_native::whole_client::Client,
     model_ref::ModelRef,
     native_agent::{
         fake_model::{says, serve, Sent, PORT},
+        locator::eye::EYE,
         painted::{FORM, OPENED, SENT, SPINS},
     },
     remote::{RemoteAction, RemoteHub, Reply},
@@ -25,8 +28,10 @@ use serde_json::json;
 use std::{
     sync::{mpsc, Arc, Mutex},
     thread::{sleep, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+mod local_tools;
 
 const SEES: &str = "ollama/qwen3-vl:4b";
 const READS: &str = "ollama/llama3.2";
@@ -36,10 +41,49 @@ const SEND: [i32; 2] = [80, 110];
 
 type Steps<T> = Result<T, String>;
 
+/// The bar as `hands.rs` sees it. It lets go of everything it is asked for.
+#[derive(Default)]
+struct Bar {
+    sent: Vec<String>,
+    /// How often it stepped aside for an agreement, and whether it is now.
+    aside: (usize, bool),
+}
+
+impl Host for Bar {
+    fn hold_esc(&mut self) -> Steps<()> {
+        Ok(())
+    }
+    fn release_esc(&mut self) -> Steps<()> {
+        Ok(())
+    }
+    fn show(&mut self, _: &str) -> Steps<()> {
+        Ok(())
+    }
+    fn click_through(&mut self, on: bool) -> Steps<()> {
+        self.aside = (self.aside.0 + usize::from(on), on);
+        Ok(())
+    }
+    fn step_through(&mut self, _: bool) -> Steps<()> {
+        Ok(())
+    }
+    fn send(&mut self, line: &str) {
+        self.sent.push(line.into());
+    }
+    fn log(&mut self, message: &str) {
+        println!("{message}");
+    }
+    fn clock_ms(&mut self) -> u64 {
+        0
+    }
+    fn put_back_at(&mut self, _: u64) {}
+}
+
 struct World {
     saved: Settings,
     agent: Agent,
     lines: mpsc::Receiver<String>,
+    hands: Hands,
+    bar: Bar,
     hub: RemoteHub,
     token: String,
     asks: mpsc::Receiver<(RemoteAction, Reply)>,
@@ -63,7 +107,8 @@ fn agent(saved: &Settings) -> (Agent, mpsc::Receiver<String>) {
             pending,
             fake: false,
             voiced: false,
-            var: &|_| None,
+            // The switch of the local tools goes with the stand-in for their model.
+            var: &|name| (EYE.get().is_some() && name == "VAYUN_NATIVE_LOCATOR").then(|| "1".into()),
         };
         super::choose(&ask, pick)
     };
@@ -74,6 +119,10 @@ fn agent(saved: &Settings) -> (Agent, mpsc::Receiver<String>) {
         .with_handoff_route(move |command| client(command, None, &handoff))
         .with_drive_route(move |call| steps(&Value::Null, None, &|ask| drive(ask, call)));
     (agent, lines)
+}
+
+fn start(text: &str) -> String {
+    json!({"dir":"command","type":"start","task":"t","mode":"act","text":text,"ui":["confirm_picture"]}).to_string()
 }
 
 impl World {
@@ -103,6 +152,8 @@ impl World {
             Self {
                 agent,
                 lines,
+                hands: Hands::new(),
+                bar: Bar::default(),
                 hub,
                 token,
                 asks,
@@ -127,6 +178,7 @@ impl World {
             self.app.seen();
             self.steps.clear();
             self.heard.clear();
+            (self.hands, self.bar) = Default::default();
             match flow(self) {
                 Ok(done) => return done,
                 Err(reason) => assert!(Instant::now() < end, "{reason}"),
@@ -141,6 +193,22 @@ impl World {
         PORT.set(Some(port));
         (self.agent, self.lines) = agent(&self.saved);
         server
+    }
+
+    /// A command of the page, which the app's side of the bar hears first.
+    fn page(&mut self, line: &str) {
+        self.hands.sent(line, &mut self.bar);
+        self.agent.send(line);
+    }
+
+    /// The app's own answers for the bar. `false`: the page never sees the line.
+    fn overlay(&mut self, line: &str) -> bool {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let received = self.hands.received(line, now.as_millis() as u64, &mut self.bar);
+        for line in std::mem::take(&mut self.bar.sent) {
+            self.agent.send(&line);
+        }
+        received == Received::Forward
     }
 
     fn act(&self, kind: &str, more: Value) -> Value {
@@ -201,6 +269,9 @@ impl World {
                 continue;
             }
             self.hub.relay(&line);
+            if !self.overlay(&line) {
+                continue;
+            }
             match event["type"].as_str().unwrap() {
                 "failed" | "stopped" | "paused" => return Err(line),
                 // The agent that drives hears the end from its own connection.
@@ -214,7 +285,7 @@ impl World {
 
     /// Says yes to each of these questions, in this order. The window looks
     /// like the number beside it from then on.
-    fn agree(&mut self, client: &mut Option<Client>, questions: &[(&str, u8)]) -> Steps<Vec<String>> {
+    fn agree(&mut self, client: &mut Option<Client>, questions: &[(&str, u32)]) -> Steps<Vec<String>> {
         let mut asked = Vec::new();
         for (part, picture) in questions {
             let event = self.event(client)?;
@@ -226,24 +297,27 @@ impl World {
             asked.push(question);
             self.app.ask(&format!("picture {picture}"));
             let yes = json!({"dir":"command","type":"answer","task":"t","id":event["id"],"allow":true});
-            self.agent.send(&yes.to_string());
+            self.page(&yes.to_string());
         }
         Ok(asked)
     }
 
     /// One whole task of the bar or of Handoff.
-    fn task(&mut self, remote: bool, questions: &[(&str, u8)]) -> Steps<Vec<String>> {
-        let start = json!({"dir":"command","type":"start","task":"t","mode":"act","text":"Open my notes",
-            "ui":["confirm_picture"]})
-        .to_string();
+    fn task(&mut self, remote: bool, questions: &[(&str, u32)]) -> Steps<Vec<String>> {
+        let start = start("Open my notes");
         if remote {
             self.agent.send_remote(&start);
         } else {
-            self.agent.send(&start);
+            self.page(&start);
         }
+        self.finished(questions).map(|(asked, _)| asked)
+    }
+
+    /// The questions until the task is done, and its last event.
+    fn finished(&mut self, questions: &[(&str, u32)]) -> Steps<(Vec<String>, Value)> {
         let asked = self.agree(&mut None, questions)?;
         match self.event(&mut None)? {
-            Some(event) if event["type"] == "done" => Ok(asked),
+            Some(event) if event["type"] == "done" => Ok((asked, event)),
             event => Err(format!("not done: {event:?}")),
         }
     }
@@ -254,7 +328,7 @@ impl World {
         client: &mut Option<Client>,
         tool: &str,
         arguments: &Value,
-        questions: &[(&str, u8)],
+        questions: &[(&str, u32)],
     ) -> Steps<(Value, Vec<String>)> {
         client.as_mut().unwrap().call(tool, arguments);
         let asked = self.agree(client, questions)?;
@@ -273,13 +347,19 @@ impl World {
         Ok(client)
     }
 
-    fn clicked(&mut self, at: [i32; 2]) -> bool {
-        let lines = self.app.seen();
-        let [x, y] = at;
+    /// Whether the window got one press and one release there since the last look.
+    fn clicked(&mut self, [x, y]: [i32; 2]) -> bool {
         let expected = [format!("0x201 0x1 {x},{y} 10"), format!("0x202 0x0 {x},{y} 00")];
-        expected
-            .iter()
-            .all(|line| lines.iter().filter(|seen| *seen == line).count() == 1)
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut lines = self.app.seen();
+        while !expected.iter().all(|line| lines.contains(line)) && Instant::now() < end {
+            sleep(Duration::from_millis(20));
+            lines.extend(self.app.seen());
+        }
+        sleep(Duration::from_millis(20));
+        lines.extend(self.app.seen());
+        let times = |line| lines.iter().filter(|seen| *seen == line).count();
+        expected.iter().all(|line| times(line) == 1)
     }
 
     /// The adapter and the window agree: nobody asked for anything.
@@ -287,6 +367,14 @@ impl World {
         assert_eq!(self.calls.calls(), []);
         // Not even a call that went around the door would be missed here.
         assert_eq!(self.app.ask("asked"), "0");
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        // The next test may run on this thread.
+        PORT.set(None);
+        EYE.set(None);
     }
 }
 

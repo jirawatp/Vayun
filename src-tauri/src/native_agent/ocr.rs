@@ -242,18 +242,23 @@ pub(crate) mod painted {
     use super::Line;
 
     /// The form, and what the picture after it has in addition.
-    pub(crate) const FORM: u8 = 101;
-    pub(crate) const OPENED: u8 = 102;
-    pub(crate) const SENT: u8 = 103;
+    pub(crate) const FORM: u32 = 101;
+    pub(crate) const OPENED: u32 = 102;
+    pub(crate) const SENT: u32 = 103;
     /// Another picture of the same text.
-    pub(crate) const SPINS: u8 = 104;
+    pub(crate) const SPINS: u32 = 104;
+    /// The only text in the game of `desktop_driver/testbed.rs`, over its area.
+    pub(crate) const SCORE: &str = "Score 12";
 
     pub(super) fn lines(png: &[u8]) -> Option<Vec<Line>> {
         let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
         let mut pixels = vec![0; reader.output_buffer_size()?];
         let frame = reader.next_frame(&mut pixels).ok()?;
-        let seed = match pixels[..frame.buffer_size()] {
-            [0, 0, seed, 1, 0, again, ..] if seed == again => seed,
+        let line = |(text, place): (&str, [u32; 4])| (text.to_owned(), place);
+        let pixels = &pixels[..frame.buffer_size()];
+        let seed = match pixels {
+            [0, 0, seed, 1, 0, again, ..] if seed == again => u32::from(*seed),
+            _ if crate::desktop_driver::testbed::is_game(pixels) => return Some(vec![line((SCORE, [20, 8, 80, 16]))]),
             _ => return None,
         };
         let more = match seed {
@@ -267,8 +272,12 @@ pub(crate) mod painted {
             ("Open", [20, 60, 60, 20]),
             ("Send message", [20, 100, 120, 20]),
         ];
-        let line = |(text, place): (&str, [u32; 4])| (text.to_owned(), place);
-        Some(form.into_iter().chain(more.map(|text| (text, [20, 260, 120, 16]))).map(line).collect())
+        Some(
+            form.into_iter()
+                .chain(more.map(|text| (text, [20, 260, 120, 16])))
+                .map(line)
+                .collect(),
+        )
     }
 }
 

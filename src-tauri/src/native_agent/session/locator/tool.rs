@@ -282,7 +282,7 @@ impl<F: Fn(String)> Engine<F> {
         self.invalidate(task);
         // Two drivers at once would be two owners of the same window.
         if let Some(desktop) = &mut self.desktop {
-            desktop.retire();
+            desktop.step_aside();
         }
         task.steps += 1;
         self.event(task, "step", json!({"title":title,"n":task.steps,"dry":false}));
@@ -356,7 +356,7 @@ impl<F: Fn(String)> Engine<F> {
         let candidate = self
             .acquire_watch(request, &mut search, cancelled, until)
             .map_err(unavailable)?;
-        let question = watch::repeat_question(request, limits, &candidate) + &told;
+        let question = self.ask_repeat(request, limits, &candidate) + &told;
         Ok((Consent::Repeat(candidate, search), question))
     }
 
