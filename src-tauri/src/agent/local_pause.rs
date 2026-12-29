@@ -24,7 +24,7 @@ fn local(running: &Running) -> Option<PathBuf> {
     };
     (running.is_up()
         && !running.worker.local_dry()
-        && crate::native_agent::follow_up_model(&super::profile(config)).is_some())
+        && crate::native_agent::follow_up_model(&crate::native_agent::without_tools(config)).is_some())
     .then(|| config.cwd.clone())
 }
 
@@ -127,7 +127,10 @@ mod tests {
             worker: Worker::UiLocal(Invocation {
                 program: Default::default(),
                 cwd: "speech".into(),
-                args: vec!["--native-agent".into(), "--local-visual".into()],
+                // As the bar starts it, with the local tools.
+                args: ["--native-agent", "--local-visual", crate::native_agent::hosted::TOOLS]
+                    .map(String::from)
+                    .into(),
                 env: vec![
                     ("VAYUN_PROVIDER".into(), "ollama".into()),
                     ("VAYUN_MODEL".into(), "example".into()),

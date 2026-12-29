@@ -50,7 +50,7 @@ mod planner;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 mod policy;
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) mod policy_image;
+pub(crate) mod policy_worker;
 pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
@@ -263,12 +263,17 @@ pub(crate) const LISTS: &str = "--window-controls";
 /// unless input goes directly to controls: then nothing else may be used.
 pub(crate) const TAKE_OVER: &str = "--may-take-over";
 
+/// A model that gets a picture of each approved window also gets the window's
+/// controls, each with a number. The questions of this worker say so. Core
+/// puts it where the one for lists stands in a worker without pictures.
+pub(crate) const NUMBERS: &str = "--picture-controls";
+
 /// **Visible pixels only**: this worker never asks a program for its controls
 /// and never works in a covered window. Core adds it last, to whatever worker
 /// a route chose, and it can only take something away.
 pub(crate) const PIXELS: &str = "--visible-pixels-only";
 
-const SWITCHES: [&str; 4] = [KEEP_ON, LISTS, TAKE_OVER, PIXELS];
+const SWITCHES: [&str; 5] = [KEEP_ON, LISTS, NUMBERS, TAKE_OVER, PIXELS];
 
 /// Where the kind of worker stands, behind the switches.
 fn kind_at(launch: &Invocation) -> usize {
@@ -287,6 +292,16 @@ pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
     std::borrow::Cow::Owned(plain)
 }
 
+/// The profile of a worker without the marker for its local tools, which says nothing about its model.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+pub(crate) fn without_tools(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
+    let mut plain = profile(launch);
+    if plain.args.last().is_some_and(|arg| arg == hosted::TOOLS) {
+        plain.to_mut().args.pop();
+    }
+    plain
+}
+
 /// The same worker with lists of controls, if it is one that can use them.
 /// The route decides whether the model needs them.
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -302,6 +317,21 @@ pub(crate) fn with_lists(mut launch: Invocation) -> Invocation {
 pub(crate) fn with_takeover(mut launch: Invocation) -> Invocation {
     if !launch.args.iter().any(|arg| arg == TAKE_OVER) && background_drive::valid_bar(&kind_of(&launch)) {
         launch.args.insert(kind_at(&launch), TAKE_OVER.into());
+    }
+    launch
+}
+
+/// Whether this kind of worker gets the pictures of windows, with the mark of local tools or without.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn gets_pictures(kind: &Invocation) -> bool {
+    planner::works_with_numbers(kind)
+}
+
+/// The same worker with numbered controls beside its pictures, if it gets any.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_numbers(mut launch: Invocation) -> Invocation {
+    if !launch.args.iter().any(|arg| arg == NUMBERS) && gets_pictures(&kind_of(&launch)) {
+        launch.args.insert(kind_at(&launch), NUMBERS.into());
     }
     launch
 }
@@ -430,6 +460,7 @@ impl Backend {
         let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
         let lists = launch.args.iter().any(|arg| arg == LISTS);
         let takes_over = launch.args.iter().any(|arg| arg == TAKE_OVER);
+        let numbers = launch.args.iter().any(|arg| arg == NUMBERS);
         let door = Door::new(launch.args.iter().any(|arg| arg == PIXELS));
         let plain = profile(launch);
         // From here on the picked app is no argument. The session holds it, and only a new worker changes it.
@@ -443,6 +474,13 @@ impl Backend {
         };
         let launch = launch.as_ref();
         if lists && (launch.args.iter().any(|arg| arg == LISTS) || !planner::works_with_lists(launch)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let numbered = planner::works_with_numbers(launch);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let numbered = false;
+        if numbers && (launch.args.iter().any(|arg| arg == NUMBERS) || !numbered) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         // Core refuses such a request with a reason before it gets here.
@@ -474,7 +512,7 @@ impl Backend {
         #[cfg(all(windows, feature = "native-runtime"))]
         let finder = locator::unpack(
             launch,
-            origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none() && picked.is_none(),
+            origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none(),
         )?;
         #[cfg(all(windows, feature = "native-runtime"))]
         let planner_locator = finder.is_some() && !locator_click && !locator_watch;
@@ -545,11 +583,11 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         #[cfg(all(windows, feature = "native-runtime"))]
-        if policy_image::requested(launch)
+        if policy_worker::requested(launch)
             && (local_bar.is_none()
                 || dry_handoff
                 || captures.is_some()
-                || policy_image::from_environment(launch).is_err())
+                || policy_worker::from_environment(launch).is_err())
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -608,6 +646,7 @@ impl Backend {
                 engine.one_app = one_app;
                 engine.lists = lists;
                 engine.takeover.allowed = takes_over;
+                engine.numbers = numbers;
                 engine.door = door;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
@@ -690,7 +729,7 @@ impl AgentBackend for Backend {
                 self.token.revoke();
             }
             // The same for a search or a run of clicks that the planner of
-            // an opt-in bar request may propose in any of its turns.
+            // a bar request may propose in any of its turns.
             self.locating = locator::marked(&command) || self.planner_locator;
         }
         if kind == Some("drive") {

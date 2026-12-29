@@ -20,12 +20,20 @@ mod listed;
 pub(super) use listed::{valid as listed_action, works_with as works_with_lists, READ as LISTED};
 #[cfg(all(windows, feature = "native-runtime"))]
 mod lookup;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod numbered;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) use numbered::works_with as works_with_numbers;
 mod options;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod pictures;
 #[cfg(all(windows, feature = "native-runtime"))]
+pub(super) mod policy;
+#[cfg(all(windows, feature = "native-runtime"))]
 mod realtime;
 mod restart;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod screen;
 #[cfg(all(test, windows, feature = "native-runtime"))]
 pub(super) mod scripted;
 mod takeover;
@@ -336,20 +344,6 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
         url.set_port(Some(port)).map_err(|()| LOCAL)?;
     }
     Ok((url, model.to_owned()))
-}
-
-#[cfg(all(windows, feature = "native-runtime"))]
-pub(super) fn read_only(
-    invocation: &Invocation,
-    goal: &str,
-    app: &str,
-    image: WindowImage,
-    cancelled: &AtomicBool,
-) -> Result<String, &'static str> {
-    if invocation.args.get(2).map(String::as_str) != Some(app) || !super::policy_image::requested(invocation) {
-        return Err(STOPPED);
-    }
-    answer_from_image(invocation, goal, app, image, cancelled, None)
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -805,10 +799,20 @@ impl Planner {
         } else {
             feedback
         };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let beside = self.conversation.pair_numbers(feedback).filter(|_| image.is_some());
         self.conversation.pair_list(feedback)?;
         let mut body = self.conversation.request(&self.model, feedback)?;
         let list = self.conversation.list.take();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let list = list.or(beside);
         self.options.apply(&mut body);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let numbered = list.as_ref().filter(|_| self.conversation.numbers);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Some(list) = numbered.filter(|_| self.visual) {
+            numbered::attach(&mut body, list)?;
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         let lookup = std::mem::take(&mut self.lookup)
             && self.lookup_eligible(remaining)
@@ -869,14 +873,28 @@ impl Planner {
             let previous = previous.map(|h| &h["action"]);
             let only = self.conversation.private_app.as_deref();
             let (wire, frame) = if let Some(app) = only.filter(|_| !self.background && !self.takeover.ahead()) {
-                visual::prepare_private(body, app, previous, image, &self.conversation)?
+                let extra = visual::Extra {
+                    // One step at a time there.
+                    capacity: 0,
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    tools: self.tools,
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    numbered: numbered.is_some(),
+                };
+                visual::prepare_private(body, app, previous, image, &self.conversation, extra)?
             } else if self.background || self.takeover.ahead() {
                 let rules = if self.background {
                     visual::background_rules(self.background_gestures, &self.background_editor)?
                 } else {
                     visual::RULES.into()
                 };
-                let (wire, frame) = visual::prepare_background(
+                #[cfg(all(windows, feature = "native-runtime"))]
+                let rules = match self.background {
+                    true => numbered::covered(rules, numbered),
+                    false => numbered::ahead(rules, numbered),
+                };
+                #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(unused_mut))]
+                let (wire, mut frame) = visual::prepare_background(
                     body,
                     previous,
                     image,
@@ -884,6 +902,10 @@ impl Planner {
                     rules + self.takeover.rules(),
                     only,
                 )?;
+                #[cfg(all(windows, feature = "native-runtime"))]
+                if let Some(frame) = &mut frame {
+                    frame.numbered = numbered.is_some();
+                }
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
             } else {
@@ -898,6 +920,8 @@ impl Planner {
                         capacity: self.batch_capacity(remaining),
                         #[cfg(all(windows, feature = "native-runtime"))]
                         tools: self.tools,
+                        #[cfg(all(windows, feature = "native-runtime"))]
+                        numbered: numbered.is_some(),
                     },
                 )?
             };
@@ -914,7 +938,7 @@ impl Planner {
         let body = if lookup {
             lookup::prepare(body)?
         } else if self.sight.on() {
-            let body = self.show(body, shown, remaining)?;
+            let body = self.show(body, shown, remaining, numbered)?;
             approved_size = self.sight.size();
             body
         } else {
@@ -991,6 +1015,8 @@ impl Planner {
             }
         } else if self.background {
             let valid = match &turn {
+                #[cfg(all(windows, feature = "native-runtime"))]
+                Turn::Action(action) if action.get("element").is_some() => self.covered_number(&turn, list.as_ref()),
                 Turn::Action(action) if visual::edit(action) => self.background_editor.reserve(
                     action,
                     &self.conversation.history,
@@ -1054,10 +1080,10 @@ impl Planner {
     }
 }
 
-pub(super) async fn interruptible(
+pub(super) async fn interruptible<T>(
     cancelled: &AtomicBool,
-    request: impl Future<Output = Result<Turn, &'static str>>,
-) -> Result<Turn, &'static str> {
+    request: impl Future<Output = Result<T, &'static str>>,
+) -> Result<T, &'static str> {
     // Re-poll the same future, including during connection and body reads.
     // Dropping it cancels local I/O. Do not leave a detached task or retry.
     let mut request = std::pin::pin!(request);
@@ -1195,8 +1221,12 @@ fn framed(mut root: Value, len: usize, frame: &visual::Frame) -> Option<Turn> {
             return Some(Turn::Batch(batch));
         }
     }
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let numbered = |action: &Value| frame.allows_number(action);
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let numbered = |_: &Value| false;
     proposal_value(root, len, |action| {
-        valid_action(action) || frame.allows_gesture(action) || takeover::explained(action)
+        valid_action(action) || frame.allows_gesture(action) || numbered(action) || takeover::explained(action)
     })
 }
 
@@ -1366,6 +1396,8 @@ struct Conversation {
     history: VecDeque<Value>,
     /// The model gets lists of controls. The next request takes this one along.
     lists: bool,
+    /// They go with each picture instead, if the app names any.
+    numbers: bool,
     list: Option<WindowList>,
 }
 
@@ -1387,6 +1419,7 @@ impl Conversation {
             goal: goal.to_owned(),
             history: VecDeque::new(),
             lists: false,
+            numbers: false,
             list: None,
         })
     }

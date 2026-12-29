@@ -232,7 +232,8 @@ pub(crate) fn in_background(launch: Invocation, flag: &'static str) -> Option<In
     let mut launch = with_pictures(launch, None);
     let at = launch.args.iter().position(|arg| arg == PICTURES || arg == CONTROLS)?;
     launch.args.insert(at + 1, flag.into());
-    worker(&launch)?.background.map(|_| launch)
+    worker(&super::profile(&launch))?.background?;
+    Some(launch)
 }
 
 /// The one model of each realtime brain. Any other name in a worker's arguments is refused.

@@ -31,6 +31,16 @@ impl Changes {
         self.consent
     }
 
+    pub(super) fn add(&mut self, text: &str) {
+        if !self.words.is_empty() {
+            self.words.push('\n');
+        }
+        self.words.push_str(text);
+        self.count += 1;
+        self.unread = true;
+        self.consent = true;
+    }
+
     pub(super) fn consented(&mut self) {
         self.consent = false;
         self.words.clear();
@@ -60,7 +70,7 @@ pub(super) fn model(launch: &Invocation) -> Option<(&str, &str)> {
         .or_else(|| visual_model(launch))
 }
 
-fn instruction<'a>(tag: Option<&str>, msg: &'a Value) -> Option<&'a str> {
+pub(super) fn instruction<'a>(tag: Option<&str>, msg: &'a Value) -> Option<&'a str> {
     if msg["dir"] != "command"
         || msg["type"] != "follow_up"
         || msg["steer"] != true
@@ -90,7 +100,7 @@ impl<F: Fn(String)> Engine<F> {
             && !self.classic
             && !self.scoped_drive
             && !self.background_read
-            && !self.policy_image()
+            && !self.by_policy()
             && if self.local_bar.is_some() {
                 model(&self.invocation).is_some() && (self.cloud.is_none() || self.direct_hosted())
             } else {
@@ -164,13 +174,7 @@ impl<F: Fn(String)> Engine<F> {
         let before = std::mem::replace(goal, revised);
         task.asked.get_or_insert(before);
         task.notes = selected;
-        if !task.changes.words.is_empty() {
-            task.changes.words.push('\n');
-        }
-        task.changes.words.push_str(text);
-        task.changes.count += 1;
-        task.changes.unread = true;
-        task.changes.consent = true;
+        task.changes.add(text);
         Some(())
     }
 

@@ -595,7 +595,7 @@ impl Agent {
                                         | "--local-visual"
                                         | "--local-dry"
                                         | "--local-act"
-                                        | "--policy-image"
+                                        | "--task-policy"
                                         | "--cloud-bar"
                                         | "--realtime-bar"
                                         | "--private-visual"

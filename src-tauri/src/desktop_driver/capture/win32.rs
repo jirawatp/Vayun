@@ -10,12 +10,14 @@ use super::{
 };
 use crate::desktop_driver::{
     directory::{identity::Window, system::Hwnd},
-    graphics::{item_size, window_item, Apartment, Capture, Device, Readback},
+    graphics::{display_item, item_size, window_item, Apartment, Capture, Device, Readback},
     request::Request,
     screen::Rect,
+    stream::win32::display_of,
     wire::{Failure, Result},
 };
 use std::{sync::Arc, time::Duration};
+use windows::Graphics::Capture::GraphicsCaptureItem;
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
@@ -112,6 +114,7 @@ impl Surface for Live {
 
 const FAILED: Failure = unavailable("Windows could not capture this window.");
 const NO_FRAME: Failure = unavailable("The window sent no picture in time.");
+const GONE: Failure = unavailable("This screen is gone or has another size now.");
 const CHANGED: Failure = unavailable("The window changed its size during the capture.");
 
 /// The device stays warm between pictures. Nothing else does: no capture runs
@@ -136,14 +139,39 @@ impl Source for Compositor {
         let hwnd = window.hwnd();
         // The item first: a window that is gone then costs no device.
         let item = window_item(hwnd).map_err(|_| FAILED)?;
-        let size = item_size(&item).map_err(|_| FAILED)?.ok_or(FAILED)?;
+        let place = self.surface.clone();
+        self.pixels(&item, request, |size| place_of(&*place, size, hwnd))
+    }
+
+    fn grab_display(&mut self, area: Rect, request: &Request) -> Result<Pixels> {
+        let (monitor, all) = display_of(area).ok_or(GONE)?;
+        let item = display_item(monitor).map_err(|_| FAILED)?;
+        // Otherwise a pixel of the picture is not a pixel of the screen.
+        self.pixels(&item, request, |size| {
+            (all == area && all.size() == Some(size)).then_some(all).ok_or(GONE)
+        })
+    }
+}
+
+fn place_of(surface: &dyn Surface, size: [u32; 2], window: Hwnd) -> Result<Rect> {
+    place(size, surface.frame(window), surface.bounds(window))
+}
+
+impl Compositor {
+    fn pixels(
+        &mut self,
+        item: &GraphicsCaptureItem,
+        request: &Request,
+        place: impl FnOnce([u32; 2]) -> Result<Rect>,
+    ) -> Result<Pixels> {
+        let size = item_size(item).map_err(|_| FAILED)?.ok_or(FAILED)?;
         super::Geometry::new([0, 0], size, 1)?;
         let device = match &mut self.device {
             Some(device) => &*device,
             none => &*none.insert(Device::new().map_err(|_| FAILED)?),
         };
         request.check()?;
-        let capture = Capture::start(device, &item, size, None).map_err(|_| FAILED)?;
+        let capture = Capture::start(device, item, size, None).map_err(|_| FAILED)?;
         let (first, pixels) = (request.within(FIRST_FRAME), request.within(PIXELS));
         let frame = loop {
             match capture.next().map_err(|_| FAILED)? {
@@ -154,7 +182,7 @@ impl Source for Compositor {
         if frame.size().map_err(|_| FAILED)? != Some(size) {
             return Err(CHANGED);
         }
-        let area = place(size, self.surface.frame(hwnd), self.surface.bounds(hwnd))?;
+        let area = place(size)?;
         let mut readback = Readback::new(device, size).map_err(|_| FAILED)?;
         readback.copy(device, &frame, [0, 0]).map_err(|_| FAILED)?;
         let mut rgb = image::room(size)?;

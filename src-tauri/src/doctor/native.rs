@@ -174,13 +174,14 @@ fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::Os
     }
     let raw = input.policy?;
     let model = &input.model;
-    let local = matches!(model.provider.as_str(), "ollama" | "lmstudio")
+    let local = matches!(model.provider.as_str(), "ollama" | "lmstudio" | "custom")
         && crate::decision::valid_model(&model.model)
         && !model.model.to_ascii_lowercase().contains("cloud");
     let why = match crate::task_policy::TaskPolicy::parse(raw) {
         Err(_) => "The launcher supplied an invalid VAYUN_TASK_POLICY.",
-        Ok(policy) if !policy.image_only() => "This build cannot run tree or mixed reads under VAYUN_TASK_POLICY.",
-        Ok(_) if !local => "VAYUN_TASK_POLICY requires a local Ollama or LM Studio model in this build.",
+        Ok(_) if !local => {
+            "VAYUN_TASK_POLICY needs a model on this PC without a key: Ollama, LM Studio or a server of your own."
+        }
         // ping::target also checks the selected origin and key, even without --ping.
         Ok(_) => return None,
     };
@@ -204,12 +205,13 @@ pub(super) fn local_capability() -> Line {
 /// clicks. It stays a warning, because nothing here looks for the files.
 fn capability([search, click, repeat]: [bool; 3]) -> Line {
     let text = if !search {
-        "off. /locate and the assistant's locate tool need VAYUN_NATIVE_LOCATOR=1 and the model's files.".into()
+        "off. VAYUN_NATIVE_LOCATOR or VAYUN_LOCATE turns off /locate and the assistant's locate tool.".into()
     } else {
         let state = |on: bool| if on { "on" } else { "off" };
         format!(
-            "locate is switched on, /locate-click is {}, watch_and_click is {}. \
-             The model's files are checked when a search starts, and every search and click is asked first.",
+            "locate is on when the model's files are on this PC, /locate-click is {}, watch_and_click is {}. \
+             Typed commands also need the microphone and Cloud voice off. \
+             Nothing here looks for the files, and every search and click is asked first.",
             state(click),
             state(repeat)
         )
@@ -593,13 +595,17 @@ mod tests {
     #[test]
     fn the_local_model_line_names_what_is_switched_on_and_never_claims_that_it_works() {
         for (on, words) in [
-            ([false; 3], &["off.", "VAYUN_NATIVE_LOCATOR=1"][..]),
+            (
+                [false; 3],
+                &["off.", "VAYUN_NATIVE_LOCATOR or VAYUN_LOCATE turns off"][..],
+            ),
             (
                 [true, false, false],
                 &[
-                    "locate is switched on",
+                    "locate is on when the model's files are on this PC",
                     "/locate-click is off",
                     "watch_and_click is off",
+                    "Typed commands also need the microphone and Cloud voice off",
                 ],
             ),
             ([true, true, false], &["/locate-click is on", "watch_and_click is off"]),
@@ -660,16 +666,15 @@ mod tests {
     }
 
     #[test]
-    fn native_task_policy_requires_a_supported_image_only_profile_before_ping() {
+    fn native_task_policy_requires_a_valid_profile_and_a_model_on_this_pc_before_ping() {
         let policy = |actions: &str| {
             format!(r#"{{"app":"OfflineWindow","actions":[{actions}],"model_origin":"http://localhost:11434"}}"#)
         };
         let image = policy(r#""image""#);
         for (model, raw) in [
-            ("ollama/local", policy(r#""tree""#)),
-            ("ollama/local", policy(r#""image","tree""#)),
+            ("ollama/local", policy(r#""both""#)),
             ("ollama/local", String::new()),
-            ("custom/local", image.clone()),
+            ("openai/local", image.clone()),
             ("ollama/local-Cloud", image.clone()),
         ] {
             let (rows, calls) = standalone(model, None, false, Some(&raw));
@@ -681,9 +686,11 @@ mod tests {
             assert!(!healthy);
             assert!(!json.contains("OfflineWindow"));
         }
-        let (rows, calls) = standalone("ollama/local", None, false, Some(&image));
-        assert_eq!(calls, 1);
-        assert!(super::super::json_report(&rows).1);
+        for raw in [&image, &policy(r#""tree""#), &policy(r#""image","tree""#)] {
+            let (rows, calls) = standalone("ollama/local", None, false, Some(raw));
+            assert_eq!(calls, 1);
+            assert!(super::super::json_report(&rows).1);
+        }
         let (rows, calls) = standalone("lmstudio/local", None, false, Some(&image));
         assert_eq!(calls, 0, "the launcher chose a different origin");
         assert!(!super::super::json_report(&rows).1);

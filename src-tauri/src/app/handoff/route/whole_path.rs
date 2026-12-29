@@ -13,7 +13,7 @@ use super::*;
 use crate::{
     accessibility::{record::Recorder, Call},
     agent::Agent,
-    desktop_driver::testbed::{wine, Alone, Program},
+    desktop_driver::testbed::{wine, Alone, Program, AT},
     hands::{Hands, Host, Received},
     mcp_native::whole_client::Client,
     model_ref::ModelRef,
@@ -497,6 +497,59 @@ fn a_model_without_pictures_gets_recognized_text_and_no_app_is_asked() {
         assert!(sent[2].body.to_string().contains("Notes opened"));
         world.nobody_asked();
     }
+}
+
+/// Without the name of an app: the picture of the screen, and the window that Windows has under each point.
+#[test]
+fn the_whole_screen_makes_no_accessibility_call_for_a_model_or_an_agent_that_drives() {
+    const SCREEN: &str = "*whole screen*";
+    let Some(mut world) = World::open(SEES, true) else {
+        return;
+    };
+    // Where the picture that the model gets has it. It is made smaller for a wide display.
+    let displays = crate::desktop_driver::displays();
+    let [(_, [0, 0, width, height])] = displays[..] else {
+        panic!("one display was expected: {displays:?}");
+    };
+    let (long, small) = (width.max(height), width.max(height).min(1280));
+    let [x, y] = [0, 1].map(|axis| ((AT[axis] + OPEN[axis]) * small + long - 1) / long);
+    let there = [x * long / small - AT[0], y * long / small - AT[1]];
+    let answers = [
+        json!({"action":{"version":1,"kind":"read","app":SCREEN}}),
+        json!({"action":{"version":1,"kind":"click","app":SCREEN,"x":x,"y":y}}),
+        json!({"done":"Your notes are open."}),
+    ];
+    world.again(|world| {
+        let server = world.model(&answers);
+        let questions = [
+            ("plan", FORM),
+            ("everything visible", FORM),
+            ("goes to", FORM),
+            ("everything visible", OPENED),
+        ];
+        world.task(false, &questions)?;
+        assert!(world.clicked(there));
+        assert_eq!(server.join().unwrap().len(), 3);
+        Ok(())
+    });
+    world.nobody_asked();
+    let look = json!({"title":"Look","action":{"version":1,"kind":"read"}});
+    world.again(|world| {
+        let mut client = world.drives()?;
+        let client = &mut client;
+        world.call(client, "act", &look, &[("everything visible", FORM)])?;
+        // An agent that drives names a point of the desktop.
+        let [x, y] = [AT[0] + OPEN[0], AT[1] + OPEN[1]];
+        let click = json!({"title":"Go on","code":format!("computer.click(at=({x}, {y}))")});
+        world.call(client, "act", &click, &[("goes to", FORM)])?;
+        assert!(world.clicked(OPEN));
+        world.call(client, "act", &look, &[("everything visible", OPENED)])?;
+        let typing = json!({"title":"Go on","code":"computer.type_text(\"hi\")"});
+        let (_, asked) = world.call(client, "act", &typing, &[("goes to", OPENED)])?;
+        assert!(asked[0].contains(FIELD), "{}", asked[0]);
+        Ok(())
+    });
+    world.nobody_asked();
 }
 
 /// Reads and single steps of an agent on this PC.

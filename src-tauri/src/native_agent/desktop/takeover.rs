@@ -200,7 +200,7 @@ mod system {
             let window = pin.identity();
             let agent = activate::windows()
                 .into_iter()
-                .find(|found| (found.hwnd, found.pid) == window)
+                .find(|found| (found.hwnd, found.pid) == window && pin.same_app())
                 .ok_or(GONE)?;
             let person = used(&Live).filter(|window| !ours(&agent, window.hwnd, window.pid));
             // Input there can change its title and size.

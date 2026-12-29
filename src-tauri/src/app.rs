@@ -720,9 +720,14 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
-    let line = if locator_query || (cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some()) {
-        // One-shot policy and locator requests cannot acquire saved window context.
+    let policy = cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some();
+    let picked = admission.private_app.as_deref().filter(|_| policy);
+    let line = if locator_query {
+        // A search cannot acquire saved window context.
         command.line
+    } else if let Some(app) = picked {
+        // A task policy reads one app, so only that app's notes belong to it.
+        crate::language::with_language(with_notes_of(&core, command.line, app), language)
     } else {
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
@@ -788,6 +793,14 @@ fn with_app_notes(core: &Core, line: String) -> String {
             line
         }
     }
+}
+
+/// The same with the notes of this one app.
+fn with_notes_of(core: &Core, line: String, app: &str) -> String {
+    notes::line_for_app(&line, &core.notes, app).unwrap_or_else(|error| {
+        diagnostic!("Vayun: {error}");
+        line
+    })
 }
 
 #[tauri::command]

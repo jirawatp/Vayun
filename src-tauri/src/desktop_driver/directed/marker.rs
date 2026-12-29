@@ -92,8 +92,8 @@ mod tests {
     use super::{super::fake::Fake, *};
     use crate::desktop_driver::directory::{
         binding::{Binding, Target},
-        identity::Window,
         system::fake::Fake as Directory,
+        whole::Whole,
         Windows,
     };
     use serde_json::json;
@@ -101,7 +101,7 @@ mod tests {
 
     const APP: Hwnd = Hwnd(40);
 
-    fn window(directory: &Directory, request: &Request) -> Window {
+    fn window(directory: &Directory, request: &Request) -> Whole {
         let mut windows = Windows::new("s".into(), Arc::new(directory.clone()), directory.registry.clone());
         let row = windows.catalogue("notes", request).unwrap()["windows"][0]["window"].clone();
         let target = json!({"session": "s", "instance": row["instance"], "rootWindow": row["window"],
@@ -110,7 +110,7 @@ mod tests {
             Ok(Target::Window(binding)) => binding,
             _ => panic!("a bound window"),
         };
-        windows.resolve(&binding).unwrap()
+        windows.whole(windows.resolve(&binding).unwrap()).unwrap()
     }
 
     #[test]

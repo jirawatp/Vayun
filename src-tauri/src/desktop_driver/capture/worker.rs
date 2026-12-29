@@ -48,13 +48,23 @@ pub(super) trait Source {
     /// One complete picture of exactly this window. Nothing that was started
     /// for it may outlive the call.
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels>;
+
+    /// The same for everything that is visible on the display at this place.
+    fn grab_display(&mut self, _area: Rect, _request: &Request) -> Result<Pixels> {
+        Err(BROKEN)
+    }
+}
+
+pub(super) enum Subject {
+    Window(Window),
+    Display(Rect),
 }
 
 /// Makes a source on the thread, again after each failure.
 pub(super) type Make = Box<dyn Fn() -> Result<Box<dyn Source>> + Send>;
 
 pub(super) struct Job {
-    pub(super) window: Window,
+    pub(super) of: Subject,
     /// We sent input just now, so wait until its effect is on the screen.
     pub(super) settle: bool,
     pub(super) max: u32,
@@ -175,12 +185,17 @@ fn take(
         surface.composed();
     }
     request.check()?;
-    job.window.validate()?;
+    if let Subject::Window(window) = &job.of {
+        window.validate()?;
+    }
     let source = match source {
         Some(source) => source,
         None => source.insert(make()?),
     };
-    let Pixels { area, rgb } = source.grab(&job.window, request)?;
+    let Pixels { area, rgb } = match &job.of {
+        Subject::Window(window) => source.grab(window, request),
+        Subject::Display(area) => source.grab_display(*area, request),
+    }?;
     request.check()?;
     let native = area.size().ok_or(BROKEN)?;
     let geometry = Geometry::new([area.left, area.top], native, job.max)?;

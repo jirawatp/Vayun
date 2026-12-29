@@ -194,7 +194,8 @@ pub(super) trait Tree {
 
 /// What has to be true around a window, besides its tree.
 pub(super) trait Host: Send + Sync {
-    /// It does not want to be seen in pictures.
+    /// It does not want to be seen in pictures. Only a yes refuses, see
+    /// `capture::Surface`.
     fn protected(&self, window: Hwnd) -> Option<bool>;
     /// Visible, not minimised, and no dialog blocks it.
     fn usable(&self, window: Hwnd) -> bool;

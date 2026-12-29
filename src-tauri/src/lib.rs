@@ -72,6 +72,8 @@ pub mod settings;
 pub mod shortcuts;
 #[cfg(any(test, windows))]
 mod speech_resources;
+#[cfg(windows)]
+mod store_app;
 #[cfg(any(test, windows))]
 mod task_policy;
 pub mod tracker;

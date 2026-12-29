@@ -54,8 +54,11 @@ impl<F: Fn(String)> Engine<F> {
         };
         let kind = data["kind"].as_str().unwrap_or("");
         let app = data["app"].as_str().filter(|_| known && !self.private);
+        let screen = !behind && self.on_screen(data);
         let title = match (kind, app) {
             (LIST, _) => format!("{LOOKING}the running apps"),
+            (READ, _) if screen => format!("{LOOKING}the whole screen"),
+            (kind, _) if screen => format!("Whole screen · {}", kind.replace('_', " ")),
             (READ, Some(app)) if behind => format!("{LOOKING}{app} in the background"),
             (READ, Some(app)) => format!("{LOOKING}{app}"),
             (READ, None) if behind => format!("{LOOKING}a background window"),
@@ -66,6 +69,17 @@ impl<F: Fn(String)> Engine<F> {
             (kind, None) => format!("Foreground window · {}", kind.replace('_', " ")),
         };
         self.scrubber.text(&beside(title, words))
+    }
+
+    /// The picture of one whole screen, or a click by it.
+    pub(super) fn on_screen(&self, data: &Value) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        return !self.fake && crate::native_agent::desktop::whole(data);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        {
+            let _ = data;
+            false
+        }
     }
 
     /// The question ends with the words, so all that Vayun knows of the step comes before them. A question that has no

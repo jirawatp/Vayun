@@ -145,7 +145,7 @@ impl<F: Fn(String)> Engine<F> {
             && data["kind"] == READ
             && data["app"]
                 .as_str()
-                .is_some_and(|app| private_drive::valid_name(app) && !app.contains(['/', '\\', ':']))
+                .is_some_and(|app| private_drive::valid_name(app) && !app.contains(['/', '\\', ':', '*']))
             && self.within_scope(data)
     }
 
@@ -206,13 +206,15 @@ impl<F: Fn(String)> Engine<F> {
         } else if self.hosted_pictures(task) {
             let to = self.recipient()?;
             format!(
-                "send this one picture and its title to {}{}, which may keep it",
+                "send this one picture and its title{} to {}{}, which may keep it",
+                self.beside().0,
                 to.name,
                 to.link()
             )
         } else if self.visual() {
             let (provider, model) = super::super::visual_model(&self.invocation)?;
-            format!("send this one image to {provider}/{model} on this PC, which may retain or forward it")
+            let controls = self.beside().0;
+            format!("send this one image{controls} to {provider}/{model} on this PC, which may retain or forward it")
         } else if self.text_handoff {
             let (provider, model) = planner::keyless_model(&self.invocation)?;
             format!("send only a short caption to {provider}/{model} on this PC")

@@ -121,6 +121,22 @@ fn presses(app: &mut Program) -> Vec<[i32; 2]> {
     found
 }
 
+/// The ends that a window of another test can bring about on this display. The
+/// run is then made again, like the look before it. What was clicked until
+/// then is checked all the same.
+fn disturbed(end: &End) -> bool {
+    matches!(
+        end.why,
+        Why::ClickFailed
+            | Why::Covered
+            | Why::FrontChanged
+            | Why::FrontUnknown
+            | Why::NoPicture
+            | Why::TooSlow
+            | Why::UserInput
+    )
+}
+
 fn middle(turn: u32) -> [i32; 2] {
     place_of(turn).map(|side| (side + BLOCK / 2) as i32)
 }
@@ -129,31 +145,44 @@ fn middle(turn: u32) -> [i32; 2] {
 fn the_block_is_clicked_in_each_new_place_up_to_the_agreed_number() {
     let Some(mut game) = Game::open() else { return };
     for (tools, streamed) in [(DRIVER_ONLY, false), (PAINTED, true), (SHIPPED, !wine())] {
-        game.app.ask("picture 1000");
-        let mut offer = offer(&mut game.app, tools, 4, &game.cancel);
-        assert!(offer.preview.starts_with("data:image/jpeg;base64,"));
-        assert!(offer.question.contains("#2f6bff") && !offer.question.contains("Score 12"));
-        assert_eq!(
-            (offer.target.as_str(), offer.area()),
-            ("the lit cell", (REGION, [400, 300]))
-        );
-        assert_eq!(presses(&mut game.app), [[0; 2]; 0], "a question clicks nothing");
-        let driver = pid(&offer.scene.live.driver);
-        // The loop opens the frames itself. This only tells that they are there.
-        assert_eq!(offer.scene.open(), streamed);
-        offer.scene.close();
+        let end = Instant::now() + LONG;
+        loop {
+            game.app.ask("picture 1000");
+            let mut offer = offer(&mut game.app, Tools { ..tools }, 4, &game.cancel);
+            assert!(offer.preview.starts_with("data:image/jpeg;base64,"));
+            assert!(offer.question.contains("#2f6bff") && !offer.question.contains("Score 12"));
+            assert_eq!(
+                (offer.target.as_str(), offer.area()),
+                ("the lit cell", (REGION, [400, 300]))
+            );
+            assert_eq!(presses(&mut game.app), [[0; 2]; 0], "a question clicks nothing");
+            let driver = pid(&offer.scene.live.driver);
+            // The loop opens the frames itself. This only tells that they are there.
+            assert_eq!(offer.scene.open(), streamed);
+            offer.scene.close();
 
-        let report = offer.run(&mut find, &game.cancel);
-        assert_eq!(
-            (report.clicks, report.end.why),
-            (4, Why::LimitClicks),
-            "{:?}",
-            report.end
-        );
-        // The last press can still be on its way to the window.
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(presses(&mut game.app), [0, 1, 2, 3].map(middle));
-        assert!(ended(driver), "the driver outlived the run");
+            let report = offer.run(&mut find, &game.cancel);
+            // The last press can still be on its way to the window.
+            thread::sleep(Duration::from_millis(100));
+            let clicked = presses(&mut game.app);
+            let places = [0, 1, 2, 3].map(middle);
+            assert!(ended(driver), "the driver outlived the run");
+            assert!(
+                places.starts_with(&clicked) && clicked.len() >= report.clicks as usize,
+                "{clicked:?} {:?}",
+                report.end
+            );
+            if disturbed(&report.end) && Instant::now() < end {
+                continue;
+            }
+            assert_eq!(
+                (report.clicks, clicked.len(), report.end.why),
+                (4, 4, Why::LimitClicks),
+                "{:?}",
+                report.end
+            );
+            break;
+        }
     }
 }
 
@@ -163,27 +192,35 @@ fn whatever_changes_ends_the_run_and_nothing_more_is_clicked() {
     let Some(mut game) = Game::open() else { return };
     let mut other = Program::start("front");
     for tools in [DRIVER_ONLY, PAINTED] {
-        for (what, why) in [
+        let mut end = Instant::now() + LONG;
+        let mut changes = [
             ("title Another page", Why::WindowChanged),
             ("move 230,190", Why::WindowChanged),
             ("front", Why::FrontChanged),
             ("pointer", Why::UserInput),
             ("cancel", Why::Paused),
             ("over", Why::Absent),
-        ] {
+        ]
+        .into_iter()
+        .peekable();
+        while let Some((what, why)) = changes.peek().copied() {
             game.app.ask("picture 1000");
             game.app.ask(&format!("title {}", game.app.title.clone()));
             game.app.ask(&format!("move {},{}", AT[0], AT[1]));
             game.cancel = Arc::default();
             let offer = offer(&mut game.app, Tools { ..tools }, 500, &game.cancel);
             let cancel = game.cancel.clone();
-            let (report, clicked) = thread::scope(|threads| {
+            let over = AtomicBool::new(false);
+            let (report, clicked, changed) = thread::scope(|threads| {
                 let (app, other) = (&mut game.app, &mut other);
+                let over = &over;
                 let change = threads.spawn(move || {
                     // Some clicks first, so that this is in the middle.
                     let mut clicked = 0;
-                    let end = Instant::now() + LONG;
-                    while clicked < 2 && Instant::now() < end {
+                    while clicked < 2 {
+                        if over.load(Ordering::Acquire) {
+                            return (clicked, false);
+                        }
                         clicked += presses(app).len();
                     }
                     match what {
@@ -199,18 +236,18 @@ fn whatever_changes_ends_the_run_and_nothing_more_is_clicked() {
                         "over" => drop(app.ask(&format!("picture {OVER}"))),
                         change => drop(app.ask(change)),
                     }
-                    clicked
+                    (clicked, true)
                 });
                 let report = offer.run(&mut find, &game.cancel);
-                (report, change.join().unwrap())
+                over.store(true, Ordering::Release);
+                let (clicked, changed) = change.join().unwrap();
+                (report, clicked, changed)
             });
             thread::sleep(Duration::from_millis(100));
             let clicked = (clicked + presses(&mut game.app).len()) as u32;
-            assert!(clicked >= 2, "{what} {:?}", report.end);
             // A change between the last look and a click is found by the check right before the click.
             let held = report.end.why == Why::ClickFailed
                 && format!("{:?}", report.end).contains("before dispatch. No input was sent.");
-            assert!(report.end.why == why || held, "{what} {:?}", report.end);
             // A press that could not be confirmed is not counted as sent, and is the last one.
             let unsure = u32::from(!held);
             assert!(
@@ -218,6 +255,13 @@ fn whatever_changes_ends_the_run_and_nothing_more_is_clicked() {
                 "{what} {clicked} {}",
                 report.clicks
             );
+            let right = changed && (report.end.why == why || held);
+            if !right && disturbed(&report.end) && Instant::now() < end {
+                continue;
+            }
+            assert!(right && clicked >= 2, "{what} {:?}", report.end);
+            changes.next();
+            end = Instant::now() + LONG;
         }
     }
 }

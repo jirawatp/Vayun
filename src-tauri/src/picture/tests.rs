@@ -796,3 +796,31 @@ fn pictures_can_be_made_at_the_same_time() {
         }
     });
 }
+
+#[test]
+fn only_the_pixels_around_a_point_are_compared() {
+    // `[x, y]` is white, everything else black.
+    let picture = |size: [u32; 2], white: Option<[u32; 2]>| {
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, size[0], size[1]);
+        encoder.set_color(png::ColorType::Rgb);
+        let at = |n: u32| [n % size[0], n / size[0]];
+        let rows: Vec<u8> = (0..size[0] * size[1])
+            .flat_map(|n| [if Some(at(n)) == white { 255 } else { 0 }; 3])
+            .collect();
+        encoder.write_header().unwrap().write_image_data(&rows).unwrap();
+        file
+    };
+    let plain = picture([40, 30], None);
+    let same = |white: [u32; 2], at: [u32; 2]| same_around(&plain, &picture([40, 30], Some(white)), at, 4);
+    for white in [[20, 10], [16, 6], [24, 14], [16, 14], [24, 6]] {
+        assert!(!same(white, [20, 10]), "{white:?}");
+    }
+    for white in [[15, 10], [25, 10], [20, 5], [20, 15], [0, 0]] {
+        assert!(same(white, [20, 10]), "{white:?}");
+    }
+    assert!(!same([0, 0], [2, 2]) && !same([39, 29], [39, 29]) && same([5, 0], [0, 0]));
+    // Nothing to compare is no proof.
+    assert!(!same_around(&plain, &picture([30, 40], None), [5, 5], 4));
+    assert!(!same_around(&plain, &plain, [40, 5], 4) && !same_around(&plain, b"none", [5, 5], 4));
+}

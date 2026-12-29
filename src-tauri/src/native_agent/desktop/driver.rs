@@ -27,6 +27,8 @@ mod directed;
 mod elements;
 #[cfg(all(test, feature = "native-runtime"))]
 pub(super) mod joined;
+#[cfg(feature = "native-runtime")]
+mod screen;
 pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
@@ -104,7 +106,9 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
 }
 
 enum WriteGuard {
-    Foreground(Guard),
+    Foreground(Box<Guard>),
+    #[cfg(feature = "native-runtime")]
+    Over(super::win32::OverGuard),
     Directed(directed::Submission),
     Control(directed::control::Submission),
 }
@@ -389,6 +393,8 @@ fn write_loop(
             if let Some(guard) = packet.guard {
                 match guard {
                     WriteGuard::Foreground(g) => g.check(),
+                    #[cfg(feature = "native-runtime")]
+                    WriteGuard::Over(g) => g.check(),
                     WriteGuard::Directed(g) => g.check(),
                     WriteGuard::Control(g) => g.check(),
                 }
@@ -779,6 +785,7 @@ impl Driver {
             "inspect" if params["query"]["kind"] == "inputContext" => "The driver could not verify directed input.",
             "inspect" => "The driver rejected the window catalogue query.",
             "capture" if self.access.window_only() => "The driver could not capture the approved window.",
+            "capture" if params["kind"] == "display" => "The driver could not capture the screen.",
             "capture" => "The driver could not capture the approved foreground window.",
             "finish" => "The driver could not close the current operation.",
             _ => INVALID,
@@ -835,6 +842,11 @@ impl Driver {
         {
             return Err(INVALID);
         }
+        // Only the window named in a question about the whole screen.
+        #[cfg(feature = "native-runtime")]
+        let over = self.access == Access::Foreground && matches!(guard, Some(WriteGuard::Over(_)));
+        #[cfg(not(feature = "native-runtime"))]
+        let over = false;
         if !matches!(
             (self.access, &guard),
             (_, None)
@@ -843,7 +855,8 @@ impl Driver {
                     Some(WriteGuard::Foreground(_))
                 )
                 | (Access::Directed, Some(WriteGuard::Directed(_) | WriteGuard::Control(_)))
-        ) {
+        ) && !over
+        {
             return Err(INVALID);
         }
         if self.retired || hello != self.session.is_empty() || (method == "execute") != guard.is_some() {
@@ -1217,6 +1230,10 @@ impl Driver {
     fn dispatch_checked(&mut self, intent: Value, mut guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
         guard.bind_intent(&intent)?;
         guard.check()?;
+        self.send_global(intent, WriteGuard::Foreground(Box::new(guard)), cancel)
+    }
+
+    fn send_global(&mut self, intent: Value, guard: WriteGuard, cancel: &Arc<AtomicBool>) -> Result<()> {
         let pointer = matches!(intent["kind"].as_str(), Some("click" | "scroll" | "drag"));
         let target = json!({"session":self.session, "global":true});
         let operation = self.begin(&target, Some(intent), cancel)?;
@@ -1229,9 +1246,7 @@ impl Driver {
             self.retired = true;
             return Err(reason);
         }
-        let reply = self
-            .call("execute", params, Some(WriteGuard::Foreground(guard)), cancel)
-            .map_err(outcome)?;
+        let reply = self.call("execute", params, Some(guard), cancel).map_err(outcome)?;
         // An RPC can succeed even if the driver declined or only partially
         // dispatched the input. Never absorb user input during cleanup.
         let dispatched = confirmed(&reply, &target);

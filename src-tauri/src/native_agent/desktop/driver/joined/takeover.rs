@@ -84,3 +84,40 @@ fn a_window_that_is_gone_does_not_come_forward() {
     let refused = scene.desktop.step_forward(&app, &scene.cancel);
     assert!(refused.is_err_and(|reason| reason.ends_with("No input was sent.")));
 }
+
+/// A store app ends, and another one is in the same frame.
+#[test]
+fn another_app_in_the_frame_is_not_the_window_of_the_task() {
+    let Some(mut scene) = Scene::with("frame", true) else {
+        return;
+    };
+    let _free = Free::new();
+    let content = format!("content {}", scene.app.number());
+    let mut inner = Program::start(&content);
+    let (picture, bar) = (scene.picture(), DirectedProfile::Bar);
+    scene.again(|scene| {
+        let behind_again = |scene: &mut Scene, change: &mut dyn FnMut()| {
+            scene.desktop.background_image(&picture, bar, &scene.cancel)?;
+            scene.settled();
+            may_change_the_front();
+            scene.desktop.step_forward(&scene.app.app, &scene.cancel)?;
+            change();
+            scene.cover.as_mut().unwrap().ask("front");
+            scene.settled();
+            Result::Ok(scene.desktop.background_image(&picture, bar, &scene.cancel))
+        };
+        behind_again(scene, &mut || ())??;
+        scene.settled();
+        let other = behind_again(scene, &mut || inner = Program::start(&content))?;
+        assert!(other.is_err(), "the other app was read");
+        // Nor does it come forward in its place.
+        scene.reset();
+        scene.desktop.background_image(&picture, bar, &scene.cancel)?;
+        scene.settled();
+        inner = Program::start(&content);
+        may_change_the_front();
+        let refused = scene.desktop.step_forward(&scene.app.app, &scene.cancel);
+        assert!(refused.is_err_and(|reason| reason.ends_with("is gone. No input was sent.")));
+        Ok(())
+    });
+}

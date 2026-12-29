@@ -41,6 +41,11 @@ impl Source for Lens {
         self.glass.note("grab");
         self.step.lock().unwrap_or_else(PoisonError::into_inner)(&self.glass, request)
     }
+
+    fn grab_display(&mut self, _: Rect, request: &Request) -> Result<Pixels> {
+        self.glass.note("grab display");
+        self.step.lock().unwrap_or_else(PoisonError::into_inner)(&self.glass, request)
+    }
 }
 
 impl Drop for Lens {
@@ -168,6 +173,26 @@ fn soon(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
+fn a_picture_of_a_store_app_remembers_which_app_it_shows() {
+    let mut scene = Scene::new();
+    scene.fake.process(6, "CalculatorApp");
+    scene.fake.inside(41, WINDOW.0, 6);
+    scene.fake.desk().apps.insert(WINDOW, Hwnd(41));
+    let id = scene.take(1280).unwrap()["image"]["id"].as_str().unwrap().to_owned();
+    let known = scene.cx.captures.find(&scene.binding.with_capture(&id)).unwrap();
+    let whole = scene.cx.windows.resolve(&scene.binding).unwrap();
+    let whole = scene.cx.windows.whole(whole).unwrap();
+    assert!(known.inner.is_some() && known.inner == whole.inner());
+    // Another app came into the frame while the picture was taken.
+    let fake = scene.fake.clone();
+    scene.on_grab(move |_, _| {
+        fake.desk().apps.clear();
+        Ok(pixels(AREA))
+    });
+    assert_eq!(scene.take(1280).unwrap_err().code, Code::StaleTarget);
+}
+
+#[test]
 fn a_picture_names_its_window_its_size_and_its_place() {
     let mut scene = Scene::new();
     let mut reply = scene.take(1280).unwrap();
@@ -251,22 +276,23 @@ fn a_window_that_cannot_be_pictured_gives_a_reply_and_no_pixels() {
         reasons.insert(scene.miss());
     }
     scene.fake.change(WINDOW, |window| window.cloaked = Some(false));
-    for unclear in [Some(true), None] {
-        scene.glass.facts().protected = unclear;
-        reasons.insert(scene.miss());
-    }
+    scene.glass.facts().protected = Some(true);
+    reasons.insert(scene.miss());
     scene.glass.facts().protected = Some(false);
     assert_eq!(reasons.len(), 3, "hidden, elsewhere and protected: {reasons:?}");
     assert!(scene.log().is_empty(), "the graphics driver was never asked");
+    assert!(scene.take(1280).is_ok_and(|reply| reply["image"]["png"].is_string()));
+    // Windows says nothing about it. What a program protects is not in the
+    // pixels, so this is no reason to refuse.
+    scene.glass.facts().protected = None;
     assert!(scene.take(1280).is_ok_and(|reply| reply["image"]["png"].is_string()));
 }
 
 #[test]
 fn a_window_that_closes_itself_off_during_the_capture_gives_no_pixels() {
     type Change = fn(&Glass, &Fake);
-    let changes: [Change; 5] = [
+    let changes: [Change; 4] = [
         |glass, _| glass.facts().protected = Some(true),
-        |glass, _| glass.facts().protected = None,
         |_, fake| fake.change(WINDOW, |window| window.cloaked = Some(true)),
         |_, fake| fake.change(WINDOW, |window| window.cloaked = None),
         |_, fake| fake.change(WINDOW, |window| window.visible = false),
@@ -526,4 +552,86 @@ fn the_client_reads_both_replies() {
     let miss = scene.take(1280).unwrap();
     let refusal = "The driver could not confirm a complete compositor window capture.";
     assert_eq!(read_capture(miss, &target), Err(refusal));
+}
+
+/// Two displays, and the pixels of the second one.
+fn two_displays() -> (Scene, Rect) {
+    let scene = Scene::new();
+    let first = Rect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let second = Rect {
+        left: -300,
+        right: 0,
+        bottom: 200,
+        ..first
+    };
+    let canvas = Rect { left: -300, ..first };
+    let displays = vec![("A".into(), first), ("B".into(), second)];
+    scene.screen.0.borrow_mut().layout = Layout::new(canvas, displays).ok();
+    scene.on_grab(move |_, _| Ok(pixels(second)));
+    (scene, second)
+}
+
+fn show(scene: &mut Scene, name: &str) -> Result<Value> {
+    let request = scene.clock.request(Duration::from_secs(6)).0;
+    display::whole(&mut scene.cx, name, 1280, &request)
+}
+
+#[test]
+fn a_picture_of_a_display_names_the_display_and_no_window() {
+    let (mut scene, area) = two_displays();
+    let mut reply = show(&mut scene, "B").unwrap();
+    assert_eq!(unpacked(&reply).1, pixels(area).rgb.as_flattened());
+    assert_eq!(scene.log(), ["make", "grab display"], "no window is asked for");
+    let id = reply["image"]["id"].as_str().unwrap().to_owned();
+    reply["image"]["png"] = Value::Null;
+    assert_eq!(
+        reply,
+        json!({"kind": "displayCapture",
+            "image": {"id": id, "kind": "display", "scope": "B", "width": 300, "height": 200, "png": null},
+            "coordinates": {"space": "window-pixels", "origin": "top-left", "nativeSpace": "screen-pixels",
+                "toNative": [1.0, 0, 0, 1.0, -300, 0]}})
+    );
+    // A click may name only a point that this picture shows.
+    assert!(scene.cx.screens.layout_at(&id, [-300, 199]).is_ok());
+    for (id, point, code) in [
+        (id.as_str(), [0, 0], Code::InvalidRequest),
+        (id.as_str(), [-300, 200], Code::InvalidRequest),
+        ("display:0", [-300, 0], Code::SnapshotExpired),
+    ] {
+        assert_eq!(scene.cx.screens.layout_at(id, point).unwrap_err().code, code);
+    }
+    // It never counts as a picture of a window.
+    assert!(scene.cx.captures.find(&scene.binding.with_capture(&id)).is_err());
+    for _ in 0..8 {
+        show(&mut scene, "B").unwrap();
+    }
+    let old = scene.cx.screens.layout_at(&id, [-300, 0]);
+    assert_eq!(old.unwrap_err().code, Code::SnapshotExpired);
+}
+
+#[test]
+fn an_unknown_missed_or_changed_display_gives_no_pixels() {
+    let (mut scene, _) = two_displays();
+    let reply = show(&mut scene, "C").unwrap();
+    assert_eq!(reply["image"]["stopReasons"], json!(["There is no such screen."]));
+    assert!(scene.log().is_empty(), "the graphics driver was never asked");
+    scene.on_grab(|_, _| Err(unavailable("missed")));
+    let reply = show(&mut scene, "B").unwrap();
+    assert_eq!(
+        reply["image"],
+        json!({"kind": "display", "scope": "B", "stopReasons": ["missed"]})
+    );
+    scene.on_grab(|_, _| Ok(pixels(AREA)));
+    assert_eq!(
+        show(&mut scene, "B").unwrap_err().code,
+        Code::StaleTarget,
+        "another place"
+    );
+    scene.screen.0.borrow_mut().interactive = false;
+    assert_eq!(show(&mut scene, "B").unwrap_err().code, Code::DesktopUnavailable);
 }

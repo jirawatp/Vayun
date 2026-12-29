@@ -35,14 +35,14 @@ impl<F: Fn(String)> Engine<F> {
             && !self.background_worker()
             && !self.classic
             && !self.dry_handoff
-            && !self.policy_image()
+            && !self.by_policy()
             && (self.direct_hosted() || native_agent::follow_up_model(&self.invocation).is_some())
     }
 
     pub(super) fn did(&self, task: &mut Task, title: &str, app: &str) {
         if task.planning() {
-            // The title of a step of the bar names the app already.
-            let line = if title.contains(app) {
+            // The title of a step of the bar names the app already, and the whole screen is no app.
+            let line = if title.contains(app) || app.starts_with('*') {
                 title.to_owned()
             } else {
                 format!("{title} · {app}")

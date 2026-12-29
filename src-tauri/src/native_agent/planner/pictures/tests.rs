@@ -34,7 +34,7 @@ pub(in crate::native_agent::planner) fn after_read(planner: &mut Planner, png: S
         .request(&model, Some("Notes, short caption"))
         .unwrap();
     let image = WindowImage::fixture("Notes", png).unwrap();
-    planner.show(Request::Json(body), Some(image), 20).unwrap()
+    planner.show(Request::Json(body), Some(image), 20, None).unwrap()
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn a_background_task_gets_its_own_rules_in_the_points_its_model_gives() {
             planner.conversation.check(&Turn::Action(look("Notes")), 20).unwrap();
             let body = planner.conversation.request("m", Some("Untitled")).unwrap();
             let image = WindowImage::fixture("Notes", window([90, 60])).unwrap();
-            let Ok(Request::Picture(shown)) = planner.show(Request::Json(body), Some(image), 20) else {
+            let Ok(Request::Picture(shown)) = planner.show(Request::Json(body), Some(image), 20, None) else {
                 panic!("expected a picture")
             };
             let rules = system(&shown.body);

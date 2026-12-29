@@ -3,9 +3,9 @@
 # The local model (`locate`, `watch_and_click`)
 
 The Windows app and the other systems use different programs for this. The sections before
-[Compatibility runtime](#compatibility-runtime) are about the Windows app: a Rust implementation on the CPU, off by
-default, with both tools and both modes. That section and the rest are about the Python
-bridge that the macOS and Linux apps use.
+[Compatibility runtime](#compatibility-runtime) are about the Windows app: a Rust implementation on the CPU. `locate`
+is on when you put the reviewed model files on this PC. `watch_and_click` with both its modes has a switch of its own.
+That section and the rest are about the Python bridge that the macOS and Linux apps use.
 
 ## Which task models see the window in the Windows app
 
@@ -19,9 +19,12 @@ each after its own question:
   on this PC if your server runs here. `VAYUN_HOSTED_PICTURES=0` keeps it to short captions.
   See [what goes there](privacy.md#window-pictures-for-hosted-models).
 
+With each picture goes a list of the [controls in that window](privacy.md#controls-that-go-with-a-picture), and the
+model can name one by its number.
+
 Both work in one background window and with the one app of [Private mode](private-mode.md) as well, with pictures
-or with that text. With `VAYUN_WINDOW_CONTROLS=0` a model gets no such text. Then background work needs one that
-accepts images.
+or with that text. With `VAYUN_WINDOW_CONTROLS=0` a model gets neither that text nor the controls beside a picture.
+Then background work needs one that accepts images.
 
 The search below is another thing. Its model runs inside Vayun and sends no picture anywhere. The search and its
 clicks look at pictures alone and never ask an app for its controls, so they work the same with
@@ -48,16 +51,20 @@ completion within the 240-second search deadline remain unverified.
 - Use Act with Ollama or LM Studio selected, without a task policy, Private
   mode or **Send input directly to controls**. The microphone and any voice
   conversation have to be off, because these requests take typed words only.
-  Use a new task with no follow-up context. Set
-  `VAYUN_NATIVE_LOCATOR=1` and leave `VAYUN_LOCAL_VISUAL_AGENT` unset or at `1`.
+  Use a new task with no follow-up context, and leave
+  `VAYUN_LOCAL_VISUAL_AGENT` unset or at `1`. No other variable is needed.
+  `VAYUN_NATIVE_LOCATOR=0` turns the search off.
 - Point `VAYUN_LOCATE_WEIGHTS` at an existing folder of the 11 pinned files
   on a fixed disk. Without it the search checks the pinned snapshot path
   under `HF_HUB_CACHE`, `HF_HOME/hub` or the default user cache. Symlinks,
   other reparse points, placeholders, network paths and device aliases
   are rejected. A cache using file links needs a folder of regular files.
-  There is no automatic download. `VAYUN_LOCATE=off` disables the search.
-- The same opt-in allows a fresh, typed local visual Act task to ask for a
-  position in ordinary language, for example “Where is Save as in Notes?”.
+  There is no automatic download. Without the files the command says so and ends.
+  `VAYUN_LOCATE=off` disables the search too.
+- With `VAYUN_NATIVE_LOCATOR=1` a fresh local visual Act task may ask for a
+  position before it saw any window, for example for “Where is Save as in Notes?”.
+  Without the variable a task begins with a look at its app, and the model has the
+  [tool](#the-tools-in-the-middle-of-a-task-in-the-native-windows-build) from then on.
   This path starts with the usual approval to send the task text to the
   selected local service. Its first answer may propose one search. Both
   the application and the description must be separate literal parts of
@@ -127,7 +134,7 @@ clicks. Every click needs fresh matching and a final unchanged capture.
 Vayun waits at least 200 ms between clicks. Take over the mouse or
 keyboard, or use Stop, to cancel. An uncertain outcome is never retried.
 
-The opted-in local visual planner can propose the same bounded run
+With `VAYUN_NATIVE_LOCATOR=1` as well, the local visual planner can propose the same bounded run
 on the first turn for a literal instruction such as
 `Repeatedly click "Save" in "Notes" up to 2 times for 10 seconds` or
 `คลิก "Save" ซ้ำใน "Notes" ไม่เกิน 2 ครั้ง ภายใน 10 วินาที`.
@@ -159,9 +166,10 @@ and about the same size, wherever they show inside the area. The rules are those
 
 ### The tools in the middle of a task in the native Windows build
 
-With `VAYUN_NATIVE_LOCATOR=1` and the pinned files, the task model can also propose `locate` while a task runs, and with
+With the pinned files on this PC the task model can propose `locate` while a task runs, and with
 `VAYUN_NATIVE_WATCH_AND_CLICK=1` also `watch_and_click` in both modes. The model that hears of them is the one of
-the bar, here or hosted, in Act mode, when it gets pictures of the window in front.
+the bar, here or hosted, in Act mode, when it gets pictures of the window in front. The task may be typed or spoken.
+In [Private mode](private-mode.md) both tools stay with the app you picked.
 It may name only the app of the picture it just saw. The answer goes back to it, and the task goes on.
 
 | Question | What it covers |
@@ -178,10 +186,14 @@ model goes on from the answer and that read.
 "No" to any of these questions ends the task, as with any other step. A pause or your own input
 during the run ends the run. After **Resume** the task model hears what was sent, and the run is not repeated.
 
-The tools are not offered in Private mode, for a Background task, with **Send input directly to controls**, in Guide, Dry
-run or Demo, with the classic agent, under a task policy, to MCP clients, and for a task that voice started
-or that runs with the microphone on. The Python bridge did offer them to a voice task. It also had no opt-in: both came with the files and
-a backend, but `watch_and_click` never with a model on the CPU.
+With **Approve confirmations by voice** a spoken yes counts for these questions as for any other. The questions name
+what is on your screen, so each has to be read in the panel first, and the one about an area counts only after
+its picture was shown there.
+
+The tools are not offered for a Background task, with **Send input directly to controls**, in Guide, Dry
+run or Demo, with the classic agent, under a task policy and to MCP clients. The Python bridge offered `locate` the
+same way, with the files and a backend and no switch. It never offered `watch_and_click` with a model on the CPU,
+which is why that has one here.
 
 ## Compatibility runtime
 

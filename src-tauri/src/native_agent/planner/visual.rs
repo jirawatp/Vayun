@@ -59,6 +59,9 @@ pub(super) struct Frame {
     /// How the model counts points, if not in the window picture's pixels.
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) points: super::pictures::Points,
+    /// Its controls came with it, each with a number.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) numbered: bool,
 }
 
 /// What an answer to a picture may be besides one step.
@@ -67,13 +70,18 @@ pub(super) struct Extra {
     pub(super) capacity: usize,
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) tools: super::tools::Offer,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) numbered: bool,
 }
 
 impl Extra {
     fn rules(self) -> String {
         let plan = (self.capacity != 0).then(|| format!("\n{}", super::batch::rules(self.capacity)));
         #[cfg(all(windows, feature = "native-runtime"))]
-        let plan = plan.unwrap_or_default() + &self.tools.rules();
+        let plan = match self.numbered {
+            true => super::numbered::front() + &plan.unwrap_or_default(),
+            false => plan.unwrap_or_default(),
+        } + &self.tools.rules();
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let plan = plan.unwrap_or_default();
         plan
@@ -95,6 +103,8 @@ impl Frame {
             tools: Default::default(),
             #[cfg(all(windows, feature = "native-runtime"))]
             points: super::pictures::Points::Pixels,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            numbered: false,
             width: u32::from_be_bytes(header[16..20].try_into().unwrap()),
             height: u32::from_be_bytes(header[20..24].try_into().unwrap()),
         })
@@ -107,6 +117,12 @@ impl Frame {
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn there(&self, at: u64, axis: usize) -> Option<u64> {
         self.points.there(at, axis)
+    }
+
+    /// An input to a control that came with this very picture.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn allows_number(&self, action: &Value) -> bool {
+        self.numbered && action["app"].as_str() == Some(self.app.as_str()) && super::listed::by_number(action)
     }
 
     pub(super) fn allows_gesture(&self, action: &Value) -> bool {
@@ -189,8 +205,16 @@ pub(super) fn prepare(
     reply: Option<&'static str>,
     extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
-    let rules = format!("{RULES}{}", super::TITLES);
+    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(unused_mut))]
+    let mut rules = format!("{RULES}{}", super::TITLES);
+    #[cfg(all(windows, feature = "native-runtime"))]
+    rules.push_str(&super::screen::rule());
     body["messages"][0]["content"] = super::instructions(&rules, recap, notes, reply);
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let extra = match previous.and_then(|step| step["app"].as_str()) {
+        Some(app) if super::screen::alone(app) => Extra::default(),
+        _ => extra,
+    };
     prepare_image(body, previous, image, extra)
 }
 
@@ -211,6 +235,7 @@ pub(super) fn prepare_private(
     previous: Option<&Value>,
     image: Option<WindowImage>,
     c: &super::Conversation,
+    extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     if previous.is_some_and(|p| !named(p) || p["kind"] != "read" || p["app"] != app) {
         return Err(READ_FIRST);
@@ -218,7 +243,7 @@ pub(super) fn prepare_private(
     let rules = format!("{RULES}{}{}", super::TITLES, super::PRIVATE);
     body["messages"][0]["content"] =
         super::instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
-    prepare_image(body, previous, image, Extra::default())
+    prepare_image(body, previous, image, extra)
 }
 
 pub(super) fn prepare_background(
@@ -351,6 +376,7 @@ fn prepare_image(
         #[cfg(all(windows, feature = "native-runtime"))]
         {
             frame.tools = extra.tools;
+            frame.numbered = extra.numbered;
         }
         let prompt = &mut body["messages"][0]["content"];
         *prompt = Value::String(format!("{}{rules}", prompt.as_str().ok_or(LOCAL)?));

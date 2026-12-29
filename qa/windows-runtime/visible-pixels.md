@@ -45,6 +45,7 @@ anybody asked it for its accessibility object.
 | Bar and Handoff, a model without pictures | Read, click on a line of text | 0 |
 | Bar, a local plan | Read, two clicks, each proven by new text | 0 |
 | Drive, `observe` and `act` | App names, reads, click, type | 0 |
+| Bar and Drive, a step without an app | [One whole display](rust-driver.md#one-whole-display), a click on the window at that point, in Drive also type | 0 |
 | Drive, `run_plan` | Read, click, proof by new text after a picture that only changed | 0 |
 | Drive, a visual choice | Picture, choice, the same picture again, click, proof | 0 |
 | Drive, a window that changes while the question is open | Another picture, title or place, or another window on top | 0, and no input |
@@ -74,6 +75,7 @@ anyway: `a_session_for_pixels_only_is_offered_less_and_says_so`,
 | No list of controls, no action on one | [`accessibility.rs`](../../src-tauri/src/accessibility.rs), [`session.rs`](../../src-tauri/src/desktop_driver/session.rs) | `no_other_file_can_make_such_a_call`, the whole path, the three above |
 | No background input, no direct input, refused before any question | [`route.rs`](../../src-tauri/src/app/handoff/route.rs), [`refusal.rs`](../../src-tauri/src/app/handoff/refusal.rs) | `a_covered_window_is_refused_before_any_question`, `a_background_task_gets_a_reason_and_no_question_with_pixels_only` |
 | No question speaks of controls | [`session/lists.rs`](../../src-tauri/src/native_agent/session/lists.rs), [`session/reach.rs`](../../src-tauri/src/native_agent/session/reach.rs) | `no_question_speaks_of_controls_with_visible_pixels_only`, `a_read_of_text_names_the_controls_that_can_be_in_it` |
+| No app named: the picture of one display and the handle of the window at the point, nothing else | [`desktop/screen.rs`](../../src-tauri/src/native_agent/desktop/screen.rs) | `the_whole_screen_makes_no_accessibility_call_for_a_model_or_an_agent_that_drives` |
 | Only the approved window, and still the same one after the picture | [`capture/mod.rs`](../../src-tauri/src/desktop_driver/capture/mod.rs) | `a_changed_window_or_desktop_is_an_error_and_nothing_is_remembered`, `every_way_to_read_the_window_in_front_is_answered` |
 | A point belongs to one picture, and a new one is compared before the input | [`registry.rs`](../../src-tauri/src/desktop_driver/capture/registry.rs), [`protocol.rs`](../../src-tauri/src/native_agent/desktop/protocol.rs) | `a_click_needs_a_known_picture_of_exactly_that_window`, `clicks_remain_bound_to_the_capture_and_exact_image_pixel`, `a_changed_window_gets_nothing` |
 | A step that needs a role or a state is refused with its reason | [`plan.rs`](../../src-tauri/src/mcp_native/plan.rs) | `a_step_for_a_control_or_a_state_is_refused_with_its_reason` |

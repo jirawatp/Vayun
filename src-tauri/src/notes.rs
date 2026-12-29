@@ -140,6 +140,23 @@ pub fn line_for_bridge(line: &str, file: &NotesFile, front_app: impl FnOnce() ->
     Ok(with_notes(line, &notes, front_app().as_deref()))
 }
 
+/// The same for a task that may see one app: the notes of that app and of no other. It counts as the app in front,
+/// because the task is for it whatever the request names.
+pub fn line_for_app(line: &str, file: &NotesFile, app: &str) -> Result<String, String> {
+    if !is_request(line) {
+        return Ok(line.into());
+    }
+    let mut notes = file.load()?;
+    notes
+        .apps
+        .retain(|entry| entry.app.to_lowercase() == app.to_lowercase());
+    Ok(with_notes(
+        line,
+        &notes,
+        notes.apps.first().map(|entry| entry.app.as_str()),
+    ))
+}
+
 /// Whether this command line asks the model for something, so notes may go with it.
 fn is_request(line: &str) -> bool {
     serde_json::from_str::<Value>(line)
@@ -417,6 +434,25 @@ mod tests {
         let line = line_for_bridge(START, &file, || Some("Mail".into())).unwrap();
         assert_eq!(parsed(&line)["front_app"], "Mail");
         assert_eq!(parsed(&line)["notes"]["Mail"][0], "Sign emails with 'Best, Sam'");
+    }
+
+    #[test]
+    fn a_task_for_one_app_gets_the_notes_of_that_app_alone() {
+        let (_dir, file) = file();
+        let mut notes = mail();
+        notes.add("Slack", "Answer in threads").unwrap();
+        file.save(&notes).unwrap();
+        let line = parsed(&line_for_app(START, &file, "slack").unwrap());
+        assert_eq!(line["notes"], json!({"Slack":["Answer in threads"]}));
+        assert_eq!(line["front_app"], "Slack");
+        assert_eq!(line_for_app(START, &file, "Notepad").unwrap(), START);
+        notes.never_send = true;
+        file.save(&notes).unwrap();
+        assert_eq!(line_for_app(START, &file, "Slack").unwrap(), START);
+        fs::write(&file.path, "{ not json").unwrap();
+        assert!(line_for_app(START, &file, "Slack").is_err());
+        let stop = r#"{"dir":"command","type":"stop","task":"t1"}"#;
+        assert_eq!(line_for_app(stop, &file, "Slack").unwrap(), stop);
     }
 
     #[test]

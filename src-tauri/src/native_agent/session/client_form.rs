@@ -37,7 +37,7 @@ impl<F: Fn(String)> Engine<F> {
                 // One yes to a guide covers many looks.
                 Approval::Operation(op) => wordless(&op.data) && !self.local_guide(task),
                 #[cfg(all(windows, feature = "native-runtime"))]
-                Approval::Locator(_) | Approval::Current(_) | Approval::Policy(_) => false,
+                Approval::Locator(_) | Approval::Current(_) | Approval::Policy { .. } => false,
             }
     }
 

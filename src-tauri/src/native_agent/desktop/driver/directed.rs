@@ -71,6 +71,10 @@ impl Pin {
         self.window.identity()
     }
 
+    pub(in crate::native_agent::desktop) fn same_app(&self) -> bool {
+        self.window.same_app()
+    }
+
     pub(in crate::native_agent::desktop) fn changed(&self) -> bool {
         self.changed
     }

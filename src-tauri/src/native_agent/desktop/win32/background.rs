@@ -13,6 +13,7 @@ pub(in crate::native_agent::desktop) use receiver::Receiver;
 use super::{
     bounds, check_integrity, frame, process_name, uncloaked, GetForegroundWindow, Image, IsWindowEnabled, Result, STALE,
 };
+use crate::store_app::{content, Content};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetAncestor, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GA_ROOT,
@@ -22,6 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub(in crate::native_agent::desktop) struct BackgroundWindow {
     hwnd: usize,
     pid: u32,
+    /// The store app in this window, if it is the frame of one.
+    app: Option<Content>,
     title: String,
     process: String,
     rect: [i32; 4],
@@ -83,9 +86,14 @@ impl BackgroundWindow {
             return Err(STALE);
         }
         check_integrity(pid)?;
+        let app = content(hwnd as usize);
+        if let Some(app) = app {
+            check_integrity(app.pid)?;
+        }
         Ok(Self {
             hwnd: hwnd as usize,
             pid,
+            app,
             title: title.to_owned(),
             process: process.to_owned(),
             rect: bounds(hwnd)?,
@@ -97,9 +105,15 @@ impl BackgroundWindow {
         (self.hwnd, self.pid)
     }
 
-    /// The very same window, which may have another title or size by now.
+    /// The very same window, which may have another title or size by now. The
+    /// frame of a store app is another one with another app in it.
     pub(in crate::native_agent::desktop) fn same(&self, other: &Self) -> bool {
-        self.identity() == other.identity() && self.process == other.process
+        self.identity() == other.identity() && self.process == other.process && self.app == other.app
+    }
+
+    /// Whether the store app in this frame is still the one of the read.
+    pub(in crate::native_agent::desktop) fn same_app(&self) -> bool {
+        content(self.hwnd) == self.app
     }
 
     pub(in crate::native_agent::desktop) fn check(&self, image: &Image) -> Result<()> {

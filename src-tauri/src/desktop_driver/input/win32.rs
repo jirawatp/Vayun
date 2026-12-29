@@ -215,7 +215,7 @@ impl System for Live {
         let mut affinity = WDA_NONE;
         // SAFETY: Windows checks the window number. One valid buffer.
         let known = unsafe { GetWindowDisplayAffinity(window.raw(), &mut affinity) } != 0;
-        !known || affinity != WDA_NONE
+        known && affinity != WDA_NONE
     }
 
     fn drivable(&self, pid: u32) -> bool {
@@ -285,6 +285,12 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Windows gives no answer for this one, as it may for an ordinary window.
+    #[test]
+    fn a_window_that_windows_says_nothing_about_is_not_called_protected() {
+        assert!(!Live.protected(Hwnd(0)));
     }
 
     #[test]

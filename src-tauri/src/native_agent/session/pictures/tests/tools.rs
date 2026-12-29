@@ -507,12 +507,15 @@ fn speaking_during_a_run_only_puts_off_what_follows_and_a_spoken_pause_ends_it()
 
 #[test]
 fn no_other_worker_hears_of_a_tool_or_may_use_one() {
-    let private = |case: &mut Case| case.engine.one_app = Some("Notes".into());
     let remote = |case: &mut Case| case.engine.local_bar = None;
     type Change<'a> = &'a dyn Fn(&mut Case);
     let nothing: Change = &|_| {};
     let kinds: [(&[&str], &str, Change); 8] = [
-        (&["--cloud-bar", PICTURES], CHAT, &private),
+        // Another agent's task has none in Private mode either.
+        (&["--cloud-handoff", PICTURES], CHAT, &|case| {
+            case.engine.local_bar = None;
+            case.engine.one_app = Some("Notes".into());
+        }),
         (&["--cloud-handoff", PICTURES], CHAT, &remote),
         (&[REALTIME_HANDOFF, PICTURES], REALTIME, &remote),
         (&["--cloud-bar", PICTURES, BAR], CHAT, nothing),
@@ -556,6 +559,72 @@ fn no_other_worker_hears_of_a_tool_or_may_use_one() {
         let (ask, _) = asked(&case.yes(&ask));
         assert_eq!(case.yes(&ask).last().unwrap()["type"], "failed");
         assert_eq!(case.engine.scripted.take().unwrap().sent[1].to, To::ThisPc);
+    }
+}
+
+/// As in the bridge, where the gate kept every tool to the picked app.
+#[test]
+fn in_private_mode_a_tool_stays_with_the_picked_app() {
+    let workers: [(&[&str], &str); 2] = [
+        (&["--private-visual", "Notes"], LOCAL),
+        (&["--cloud-bar", PICTURES], CHAT),
+    ];
+    for (args, model) in workers {
+        let private = |answers, reads| {
+            let mut case = case(args, model, answers, reads);
+            if model != LOCAL {
+                case.engine.one_app = Some("Notes".into());
+            }
+            case
+        };
+        let mut one = private(vec![read(), locate(), finish()], 2);
+        one.engine.tool_fixture = Some(ToolFixture { found, ..TOOLS });
+        let (mut ask, question) = proposed(&mut one);
+        assert!(
+            question.contains("GUI-Actor") && question.contains(" in Notes"),
+            "{question}"
+        );
+        // Nothing of it is for a conversation to say aloud.
+        assert!(!one.engine.words_may_leave());
+        for part in ["Capture the foreground window of Notes", "Send this answer", "Notes"] {
+            let question;
+            (ask, question) = asked(&one.yes(&ask));
+            assert!(question.contains(part), "{part}: {question}");
+        }
+        let sent = ends(&mut one, &ask);
+        assert!(sent[1].contains("local model on the user's PC") && sent[2].contains("Options"));
+        assert_eq!(SEARCHES.get(), 1);
+
+        // An area run asks with its picture here too.
+        let mut run = private(vec![read(), cells(), finish()], 2);
+        run.engine.tool_fixture = Some(ToolFixture { area: seven, ..TOOLS });
+        let (ask, _) = proposed(&mut run);
+        let (ask, _) = asked(&run.yes(&ask));
+        let (ask, _) = asked(&run.yes(&ask));
+        assert_eq!(ask["preview"], "the picture of the area");
+        assert_eq!(RUNS.get(), 0);
+        let (ask, _) = asked(&run.yes(&ask));
+        assert_eq!(RUNS.get(), 1);
+        ends(&mut run, &ask);
+
+        // Another app is no answer to this picture.
+        let elsewhere = json!({"locate":{"app":"Mail","description":TARGET}});
+        let mut other = private(vec![read(), elsewhere], 1);
+        let (ask, _) = start(&mut other);
+        let (ask, _) = asked(&other.yes(&ask));
+        assert_eq!(other.yes(&ask).last().unwrap()["type"], "failed");
+        // The session checks the picked app for itself.
+        let mut moved = private(vec![read(), locate()], 1);
+        let (ask, _) = start(&mut moved);
+        let (ask, _) = asked(&moved.yes(&ask));
+        if model == LOCAL {
+            moved.engine.invocation.args[2] = "Mail".into();
+        } else {
+            moved.engine.one_app = Some("Mail".into());
+        }
+        let trace = moved.yes(&ask);
+        assert_eq!(trace.last().unwrap()["type"], "failed", "{trace:?}");
+        assert_eq!(SEARCHES.get(), 0);
     }
 }
 

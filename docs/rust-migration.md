@@ -135,10 +135,12 @@ In this package the following restrictions apply.
   silent MCP connection. `VAYUN_NATIVE_BACKGROUND_READ=0` disables that
   route. [Directed input](#directed-background-input-on-windows) follows
   the same preference and can be taken out part by part.
-- A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to one approved
-  foreground image and one text reply. It must match the selected Private app
-  and the selected keyless local server. A tree, additional action, unrelated
-  model, changed scope, late approval or second task cannot extend it.
+- A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to
+  [one read-only task](task-policy.md#on-windows-x64) and its follow-ups, which share a conversation. The list in the
+  policy decides about controls, pictures or both. Each read has a question of its own, in Act, Guide and Dry run. It
+  must match the selected Private app and the selected keyless server on this PC, which can be a Custom one. No other
+  view, app, model, late approval or second task can extend it. The worker's argument is `--task-policy App`, the same
+  for each mode, so a follow-up in another mode stays with the conversation.
 - Optional [local pause words](privacy.md#native-windows-development-package)
   have a separate tray gesture and physical consent prompt. The runtime checks
   its own speech models and driver files. Doctor reports unavailable features.
@@ -258,9 +260,25 @@ Guide reads a list before each step it names. Checked plans and drags are not pa
 - `VAYUN_LOCAL_VISUAL_AGENT=0`, `VAYUN_NATIVE_HANDOFF_VISUAL=0` and `VAYUN_HOSTED_PICTURES=0` keep the model to short
   captions, as before. In the background, where a caption is not enough, such a task does not start.
 - `VAYUN_WINDOW_CONTROLS=1` gives the controls to such a model after all. It never replaces the pictures of a
-  model that gets some. Any other value turns the lists off for every model.
+  model that gets some. Any other value turns the lists off for every model, also the ones beside a picture.
 - A hosted model that refuses a picture gets the controls from its next task on, until Vayun restarts. The first
   question of that task says so.
+
+### Controls beside a picture
+
+A model that takes pictures gets the same list with each picture, up to 6,000 characters, as one read of the bridge
+gave both. [`planner/numbered.rs`](../src-tauri/src/native_agent/planner/numbered.rs) puts it into the request that has
+the picture, with the places counted as that model counts points. `--picture-controls` in front of the kind of worker
+turns it on, and Core sets it for every worker with pictures.
+
+- The question of each read names the picture and the controls. One yes covers that read and nothing else.
+- An input names a point of the picture or a number of its list. All rules for a number in the table above hold, also
+  the warning by the control's name.
+- In a covered window a number stands for a click or a scroll. Text still goes only into the box that has the focus.
+- If the app reports no controls, or the read of them fails, the picture goes alone. Recognized text does not
+  take their place.
+- **Visible pixels only** and `VAYUN_WINDOW_CONTROLS=0` turn it off. A Guide reads the list but names no number.
+  A Dry run reads nothing.
 
 Wine has no UI Automation, so the tests run the real client and driver with a
 [planted list](../src-tauri/src/desktop_driver/elements/planted.rs). No test types into a background window.
@@ -291,9 +309,10 @@ has a separate two-confirmation session. A single `ForegroundRead` driver
 verifies the foreground app and frame without negotiating global input.
 This route excludes Handoff, Private, Classic, dictation, live sessions,
 notes, recent context and edits. The result cannot be reused as a mouse
-command. The feature remains off by default.
+command. It works when the model's files are on the PC, and
+`VAYUN_NATIVE_LOCATOR=0` turns it off.
 
-With the same opt-in, the local Act [planner](../src-tauri/src/native_agent/planner/lookup.rs)
+With `VAYUN_NATIVE_LOCATOR=1`, the local Act [planner](../src-tauri/src/native_agent/planner/lookup.rs)
 can propose one search on its first text-only turn. Core tags the eligible
 local worker. A model cannot change that tag, supply a screenshot or add an
 action. A separate prompt names the target before the capture prompt.
@@ -308,9 +327,9 @@ same time and turn limits. Only a final answer or a read proposal for
 that same application can follow it. Any later input needs a new approved
 read and the normal action review. No watch or click uses this path.
 
-The same opt-ins offer `locate` and `watch_and_click` as
+`locate`, with the model's files alone, and `watch_and_click`, with its switch, are
 [tools in the middle of a task](local-model.md#the-tools-in-the-middle-of-a-task-in-the-native-windows-build),
-to the local visual bar and to a hosted model of the bar. The
+for the local visual bar and for a hosted model of the bar, also in Private mode and for a spoken task. The
 [session](../src-tauri/src/native_agent/session/locator/tool.rs) asks the same questions as for the command,
 keeps the planner and its clock waiting, and gives it the answer. A new
 approved read follows. The [loop](../src-tauri/src/native_agent/area.rs) of the area mode holds no window code,
@@ -1007,8 +1026,9 @@ change cannot start another worker. An MCP client cannot send one.
 
 These tasks go on as they were, and the bar says the change was not taken:
 Drive, whose next step another agent decides; Classic and the Demo, with a
-fixed set of steps; and an image search with `/locate` or a task policy, whose
-approval covers one look with the words it named.
+fixed set of steps; and an image search with `/locate`, whose approval covers
+one look with the words it named. A task policy takes a typed change, and asks
+before the model gets it. A conversation cannot change such a task.
 
 ### Pause on input switched off
 
@@ -1518,6 +1538,16 @@ for the exact PNG and window that supplied its numbered targets. Verification
 uses new text or a changed image digest. The short verification budget
 excludes time spent awaiting explicit read consent. Plan, provider and
 observation deadlines still apply. See [usage and limits](mcp.md#sending-several-checked-steps-with-run_plan).
+
+A step without an app reads one whole display and can click what is at a
+point of it ([`desktop/screen.rs`](../src-tauri/src/native_agent/desktop/screen.rs),
+[`session/screen.rs`](../src-tauri/src/native_agent/session/screen.rs)). The
+question chooses the display and says that everything visible there is shared.
+The question of a click names the program of the window under the point. The app
+and the driver prove that window again before the click. A planner with
+pictures names it `*whole screen*`, which no app can be called. Text, keys,
+scrolls and drags without an app still go to the window in front. The default
+Windows build still reads only the window in front.
 
 The earlier [foreground check](../qa/foreground/README.md) exercised real
 input on an earlier build. These new measurements use synthetic observations.

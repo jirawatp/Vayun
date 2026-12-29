@@ -53,10 +53,6 @@ impl<F: Fn(String)> Engine<F> {
             self.end_walk(&mut task);
             return;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if self.policy_image() {
-            self.close_policy();
-        }
         self.end(&mut task, EXPIRED_PROMPT);
     }
 }
@@ -127,7 +123,7 @@ mod tests {
         let token = Arc::new(AtomicBool::new(false));
         engine.begin(json!({"type":"drive","task":"d","mode":"act"}), &token);
         engine.accept(
-            json!({"type":"step","task":"d","id":"r","code":"computer.read()"}),
+            json!({"type":"step","task":"d","id":"r","code":"computer.app(\"Notes\").read()"}),
             &token,
         );
         let ask = events.take().pop().unwrap();

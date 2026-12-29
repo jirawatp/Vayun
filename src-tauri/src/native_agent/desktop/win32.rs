@@ -2,16 +2,21 @@
 //! owns capture, pointer gestures and foreground keyboard input. The
 //! opt-in background editor never activates a window or sends global keys.
 mod background;
+#[cfg(feature = "native-runtime")]
+mod screen;
 #[cfg(test)]
 pub(super) use background::press_for_test;
 pub(super) use background::{BackgroundWindow, Editor, Live, Press, Receiver, Windows};
+
+#[cfg(feature = "native-runtime")]
+pub(super) use screen::{front, Over, OverGuard};
 
 use super::{
     check_cancel,
     protocol::{normalized_pointer, Image, STALE},
     Result,
 };
-use crate::accessibility::Pass;
+use crate::{accessibility::Pass, store_app::Content};
 use std::{
     mem::size_of,
     os::windows::io::{FromRawHandle, OwnedHandle},
@@ -134,11 +139,19 @@ fn desktop_bounds() -> Result<[i32; 4]> {
 pub(super) struct Foreground {
     hwnd: usize,
     pid: u32,
+    /// The store app in this window, if it is the frame of one.
+    content: Option<Content>,
     focus: usize,
     rect: [i32; 4],
     frame: [i32; 4],
     pub(super) app: String,
     pub(super) title: String,
+}
+
+/// Whether a window inside the approved one belongs to it: to the program `own`
+/// of that window, or to the store app in it. The driver uses the same rule.
+fn part(own: u32, content: Option<Content>, hit: HWND, pid: u32) -> bool {
+    pid != 0 && (pid == own || content.is_some_and(|app| app.holds(hit as usize, pid)))
 }
 
 /// The driver uses the same rule: both sides compare this name.
@@ -311,6 +324,7 @@ impl Foreground {
             }
         }
         let app = process_name(pid)?;
+        let content = crate::store_app::content(hwnd as usize);
         let rect = bounds(hwnd)?;
         let frame = frame(hwnd)?;
         unobscured(hwnd, frame)?;
@@ -321,6 +335,7 @@ impl Foreground {
         Ok(Self {
             hwnd: hwnd as usize,
             pid,
+            content,
             focus: gui.hwndFocus as usize,
             rect,
             frame,
@@ -348,6 +363,7 @@ impl Foreground {
     fn same_field(&self, other: &Self) -> bool {
         self.hwnd == other.hwnd
             && self.pid == other.pid
+            && self.content == other.content
             && self.focus == other.focus
             && self.app == other.app
             && self.rect == other.rect
@@ -359,6 +375,7 @@ impl Foreground {
     pub(super) fn same_document(&self, other: &Self) -> bool {
         self.hwnd == other.hwnd
             && self.pid == other.pid
+            && self.content == other.content
             && self.app == other.app
             && self.title == other.title
             && self.rect == other.rect
@@ -443,6 +460,28 @@ pub(super) fn input_tick() -> Result<u32> {
         }
     }
     Ok(input.dwTime)
+}
+
+/// The hand may still be on its way off the button that allowed this.
+fn hand_at_rest(cancel: &AtomicBool) -> Result<()> {
+    use crate::native_agent::input_monitor::{settle, SPOKEN};
+    settle(cancel).map_err(|reason| if reason == SPOKEN { SPOKEN } else { BUSY })
+}
+
+/// Waits until nobody has touched the mouse or keyboard for a moment. `tick`
+/// is the last input known. Refuses if the person speaks by then.
+fn still(tick: u32, cancel: &AtomicBool) -> Result<()> {
+    let start = Instant::now();
+    // SAFETY: GetTickCount is a value-only query. LASTINPUTINFO uses
+    // the same wrapping counter; never assume a future sample is idle.
+    while unsafe { GetTickCount() }.wrapping_sub(tick) < 400 {
+        check_cancel(cancel)?;
+        if start.elapsed() > Duration::from_millis(600) || input_tick()? != tick {
+            return Err(BUSY);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    crate::native_agent::input_monitor::quiet()
 }
 
 // OCR provides a position, not a keyboard recipient. Only a distinct native
@@ -581,6 +620,7 @@ pub(super) fn cursor() -> Result<[i32; 2]> {
 pub(super) struct Motion {
     hwnd: usize,
     pid: u32,
+    content: Option<Content>,
     rect: [i32; 4],
     frame: [i32; 4],
     screen: [i32; 4],
@@ -595,6 +635,7 @@ impl Motion {
         Ok(Self {
             hwnd: window.hwnd,
             pid: window.pid,
+            content: window.content,
             rect: window.rect,
             frame: window.frame,
             screen: desktop_bounds()?,
@@ -631,7 +672,7 @@ impl Motion {
                     || IsWindowEnabled(hit) == 0
                     || GetAncestor(hit, GA_ROOT) as usize != self.hwnd
                     || GetWindowThreadProcessId(hit, &mut pid) == 0
-                    || pid != self.pid
+                    || !part(self.pid, self.content, hit, pid)
                 {
                     return Err(STALE);
                 }
@@ -706,24 +747,14 @@ pub(super) struct Guard {
 
 impl Guard {
     pub(super) fn arm(window: Foreground, captured: Instant, cancel: &AtomicBool) -> Result<Self> {
-        // The hand may still be on its way off the button that allowed this.
-        use crate::native_agent::input_monitor::{quiet, settle, SPOKEN};
-        let spoken = |reason| if reason == SPOKEN { SPOKEN } else { BUSY };
-        settle(cancel).map_err(spoken)?;
+        hand_at_rest(cancel)?;
         let tick = input_tick()?;
         window.check()?;
         check_integrity(window.pid)?;
-        let start = Instant::now();
-        // SAFETY: GetTickCount is a value-only query. LASTINPUTINFO uses
-        // the same wrapping counter; never assume a future sample is idle.
-        while unsafe { GetTickCount() }.wrapping_sub(tick) < 400 {
-            check_cancel(cancel)?;
-            if start.elapsed() > Duration::from_millis(600) || input_tick()? != tick {
-                return Err(BUSY);
-            }
-            std::thread::sleep(Duration::from_millis(15));
+        if let Some(app) = window.content {
+            check_integrity(app.pid)?;
         }
-        quiet()?;
+        still(tick, cancel)?;
         let guard = Self {
             window,
             captured,
@@ -851,7 +882,7 @@ impl Guard {
                 || IsWindowEnabled(recipient) == 0
                 || GetAncestor(recipient, GA_ROOT) as usize != self.window.hwnd
                 || GetWindowThreadProcessId(recipient, &mut pid) == 0
-                || pid != self.window.pid
+                || !part(self.window.pid, self.window.content, recipient, pid)
             {
                 return Err("The input recipient is unavailable or outside the approved window.");
             }
@@ -914,6 +945,7 @@ mod tests {
         let before = Foreground {
             hwnd: 1,
             pid: 2,
+            content: None,
             focus: 3,
             rect: [0, 0, 100, 100],
             frame: [0, 0, 100, 100],
@@ -929,6 +961,20 @@ mod tests {
         after.title.clone_from(&before.title);
         after.frame[0] = 1;
         assert!(!before.same_document(&after));
+        after.frame[0] = 0;
+        assert!(before.same_document(&after));
+        after.content = Some(Content { window: 5, pid: 6 });
+        assert!(!before.same_document(&after), "another app came into the frame");
+    }
+
+    #[test]
+    fn a_store_app_belongs_to_its_frame_and_no_other_program_does() {
+        let app = Some(Content { window: 5, pid: 6 });
+        let hit = |window: usize| window as HWND;
+        assert!(part(2, None, hit(1), 2) && part(2, app, hit(1), 2) && part(2, app, hit(5), 6));
+        for (content, window, pid) in [(None, 5, 6), (app, 5, 7), (app, 9, 6), (app, 9, 7), (app, 5, 0)] {
+            assert!(!part(2, content, hit(window), pid), "{window} {pid}");
+        }
     }
 
     #[test]
@@ -958,6 +1004,7 @@ mod tests {
         let before = Foreground {
             hwnd: 1,
             pid: 2,
+            content: None,
             focus: 3,
             rect: [0, 0, 100, 100],
             frame: [0, 0, 100, 100],
@@ -967,7 +1014,7 @@ mod tests {
         let mut after = before.clone();
         after.title = "*Document".into();
         assert!(before.same_field(&after));
-        for change in 0..6 {
+        for change in 0..7 {
             let mut other = after.clone();
             match change {
                 0 => other.hwnd = 9,
@@ -975,6 +1022,7 @@ mod tests {
                 2 => other.focus = 9,
                 3 => other.rect[0] = 9,
                 4 => other.frame[0] = 9,
+                5 => other.content = Some(Content { window: 5, pid: 6 }),
                 _ => other.app = "Mail".into(),
             }
             assert!(!before.same_field(&other));
@@ -994,6 +1042,7 @@ mod tests {
         let mut path = Motion {
             hwnd: 1,
             pid: 2,
+            content: None,
             rect: [0, 0, 100, 100],
             frame: [0, 0, 100, 100],
             screen: [-100, -100, 100, 100],

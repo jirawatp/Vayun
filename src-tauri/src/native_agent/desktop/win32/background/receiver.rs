@@ -73,10 +73,16 @@ fn resolve(
             return Err(STALE);
         }
         let (entry, child) = read(current)?;
+        // The store app begins at its own window. From there on everything on
+        // the way is the app's.
+        let app = window
+            .app
+            .filter(|app| entry.hwnd == app.window || chain.last().is_some_and(|above| above.pid == app.pid));
+        let program = app.map_or(window.pid, |app| app.pid);
         if entry.hwnd != current
             || entry.root != window.hwnd
             || entry.pid == 0
-            || entry.pid != window.pid
+            || entry.pid != program
             || entry.thread == 0
             || !entry.available
             || entry.class.is_empty()
@@ -181,6 +187,7 @@ impl BackgroundWindow {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::store_app::Content;
 
     const POINT_ON_SCREEN: [i32; 2] = [-12, 21];
 
@@ -188,6 +195,7 @@ pub(super) mod tests {
         BackgroundWindow {
             hwnd: 1,
             pid: 7,
+            app: None,
             title: "Offline".into(),
             process: "example".into(),
             rect: [-50, 0, 50, 100],
@@ -267,6 +275,29 @@ pub(super) mod tests {
         ] {
             assert!(valid != path(changed).unwrap());
         }
+    }
+
+    #[test]
+    fn a_store_app_is_reached_through_its_frame_and_only_there() {
+        let mut frame = window();
+        frame.app = Some(Content { window: 2, pid: 8 });
+        // The program of each window on the way: the frame, the app, its field.
+        let path = |window: &BackgroundWindow, pids: [u32; 3]| {
+            let entry = |id: usize| Layer {
+                pid: pids[id - 1],
+                ..layer(id)
+            };
+            resolve(window, POINT_ON_SCREEN, |id| Ok((entry(id), (id + 1).min(3))))
+        };
+        assert!(path(&frame, [7, 8, 8]).is_ok());
+        for pids in [[7, 8, 9], [7, 8, 7], [7, 7, 8], [7, 7, 7], [8, 8, 8], [7, 9, 9]] {
+            assert!(path(&frame, pids).is_err(), "{pids:?}");
+        }
+        assert!(path(&window(), [7, 8, 8]).is_err(), "no store app");
+        // Not every part of the frame is the app.
+        frame.app = Some(Content { window: 5, pid: 8 });
+        assert!(path(&frame, [7, 7, 7]).is_ok());
+        assert!(path(&frame, [7, 8, 8]).is_err());
     }
 
     #[test]

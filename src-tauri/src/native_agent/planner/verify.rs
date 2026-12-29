@@ -37,7 +37,7 @@ impl Planner {
         } else if edit {
             self.background_editor.verify(action)
         } else {
-            valid_action(action) || visual::gesture(action)
+            valid_action(action) || visual::gesture(action) || (self.conversation.numbers && listed::by_number(action))
         };
         if action["kind"] == "read" || !supported {
             return Err(READ_FIRST);

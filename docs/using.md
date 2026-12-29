@@ -111,8 +111,9 @@ message instead of taking your mouse.
 
 Vayun normally asks Windows for the buttons, fields and text that an app reports about itself, as a screen reader
 does. Turn on **Settings → Privacy and safety → Visible pixels only (Windows)** to stop that. Vayun then works from a
-picture of the window in front, with the text that Windows recognizes in it on this PC. The switch is off by default and
-is shown only in the Windows build without Python. Changing it ends a running task.
+picture of the window in front, with the text that Windows recognizes in it on this PC. A step that names no app uses
+[a picture of the whole screen](privacy.md#one-whole-screen-on-windows), with a question of its own. The switch is off
+by default and is shown only in the Windows build without Python. Changing it ends a running task.
 
 While it is on:
 

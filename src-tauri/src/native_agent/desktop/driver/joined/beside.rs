@@ -49,6 +49,7 @@ fn drag_beside(scene: &mut Scene) -> Result<Vec<String>> {
     let result = thread::scope(|threads| {
         threads.spawn(|| {
             while !over.load(Ordering::Acquire) {
+                pointer_away();
                 mouse(MOUSEEVENTF_MOVE, [1, 0]);
                 thread::sleep(Duration::from_millis(20));
                 mouse(MOUSEEVENTF_MOVE, [-1, 0]);
@@ -126,8 +127,7 @@ fn a_window_that_the_person_uses_gets_nothing_and_can_be_read_again() {
             let sent = scene.settled();
             undo(scene);
             scene.settled();
-            // SAFETY: plain values.
-            unsafe { SetCursorPos(5, 5) };
+            pointer_away();
             assert_eq!(count(&sent, "0x201 0x1 70,60"), 0, "{what}: {sent:?}");
             match result {
                 Err(reason) if reason == BESIDE => {}
@@ -153,6 +153,40 @@ fn a_window_that_the_person_uses_gets_nothing_and_can_be_read_again() {
         let refused = scene.desktop.perform_directed(&click, bar, &scene.cancel).is_err();
         assert!(refused && !input_monitor::may_have_sent());
         assert_eq!(count(&scene.settled(), DOWN), 0);
+        Ok(())
+    });
+}
+
+/// Calculator and Settings: the focus is in the window of the app, not in its frame.
+#[test]
+fn a_store_app_that_the_person_uses_gets_nothing() {
+    let Some(mut scene) = Scene::with("frame", true) else {
+        return;
+    };
+    let _free = Free::new();
+    let mut inner = Program::start(&format!("content {}", scene.app.number()));
+    let (picture, click) = (scene.picture(), scene.action("click", json!({"x": 50, "y": 100})));
+    let bar = DirectedProfile::Bar;
+    scene.again(|scene| {
+        inner.seen();
+        scene.desktop.background_image(&picture, bar, &scene.cancel)?;
+        scene.settled();
+        assert_eq!(inner.ask("focus"), "1");
+        input_monitor::begin_step();
+        let result = scene.desktop.perform_directed(&click, bar, &scene.cancel);
+        scene.settled();
+        assert_eq!(count(&inner.seen(), DOWN), 0);
+        match result {
+            Err(reason) if reason == BESIDE => {}
+            Err(reason) => return Err(reason),
+            Ok(_) => panic!("sent although the person was in the app"),
+        }
+        assert!(!input_monitor::may_have_sent());
+        scene.desktop.background_image(&picture, bar, &scene.cancel)?;
+        scene.settled();
+        scene.desktop.perform_directed(&click, bar, &scene.cancel)?;
+        scene.settled();
+        assert_eq!(inner.seen(), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"]);
         Ok(())
     });
 }
