@@ -170,6 +170,23 @@ mod tests {
         assert_eq!(desktop.unwrap().connect(&Arc::default()).err(), Some(RESTARTING));
     }
 
+    /// Nobody asks it for anything while the model thinks, so nobody hears that it is gone.
+    #[test]
+    fn one_that_crashed_between_two_steps_did_not_end_well() {
+        let ends: [fn(&mut Desktop); 2] = [Desktop::rest, Desktop::step_aside];
+        for end in ends {
+            let counted = Counted::begin();
+            let mut desktop = warm(Side::Front);
+            assert!(desktop.connect(&Arc::default()).is_ok());
+            let driver = counted.up();
+            joined::end(driver);
+            assert!(joined::ended(driver));
+            end(&mut desktop);
+            assert_eq!(desktop.connect(&Arc::default()).err(), Some(RESTARTING));
+            assert_eq!(counted.starts(), 1);
+        }
+    }
+
     /// The wait after a failure counts from the first start, as if one driver had done all the tasks.
     #[test]
     fn the_end_of_a_task_neither_adds_a_wait_nor_takes_one_away() {

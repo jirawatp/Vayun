@@ -393,7 +393,7 @@ impl Desktop {
             if driver::tally::here().is_none() && self.driver.as_ref().is_some_and(|driver| driver.looked) {
                 return;
             }
-            self.ended_well |= self.driver.as_ref().is_some_and(Driver::works);
+            self.ended_well |= self.driver.as_mut().is_some_and(Driver::lives);
             if self.driver.is_some() || self.spare.is_some() {
                 self.retire();
             }
@@ -546,7 +546,7 @@ impl Desktop {
     /// wait before the next start is for a driver that failed.
     #[cfg(windows)]
     pub(super) fn step_aside(&mut self) {
-        if self.driver.as_ref().is_some_and(Driver::works) {
+        if self.driver.as_mut().is_some_and(Driver::lives) {
             self.last_start = None;
         }
         self.retire();
