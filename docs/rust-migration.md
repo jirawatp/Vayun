@@ -1830,6 +1830,7 @@ at yet, it asks before the model is asked again. The fourth such answer or
 refused step in a row ends the task, and each request counts. A guide looks
 again within the yes for its looks. A dry run ends. A text that is too long to
 show in one question goes back to the model with the reason in the same way.
+In a background window the model then gets the new look without the reason.
 The driver requires
 a fresh read of the named app for input. A later read is mandatory before
 another input or a final answer. Changing providers or the active task
