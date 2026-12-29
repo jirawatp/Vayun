@@ -470,6 +470,31 @@ fn the_timing_log_counts_the_window_that_comes_back() {
         ("away", false),
     ] {
         let folder = tempfile::tempdir().unwrap();
+/// The picture of the window in front brings its numbers too, and the planner offers them there.
+#[test]
+fn a_model_with_pictures_may_name_a_control_in_front_by_its_number() {
+    for (args, model) in WORKERS {
+        if model != SEES && !args.contains(&PICTURES) {
+            continue;
+        }
+        for only in [None, Some("Notes")] {
+            let answers = vec![read_notes(), forward(WHY), click(1), finish()];
+            let acts = vec![Ok(FORM), Ok(FORM), Ok("Clicked"), Ok(LATER)];
+            let mut case = worker(args, model, only, answers, acts);
+            case.engine.numbers = true;
+            let script = case.engine.desktop.as_mut().unwrap().script.as_mut().unwrap();
+            script.beside = vec![FORM, FORM, LATER].into();
+            let ask = begin(&mut case);
+            let ask = agreed(&mut case, ask, 4);
+            assert_eq!(ask["allow"], ALLOW, "{args:?} {ask}");
+            assert!(question(&ask).contains("button \"Save\" [20,20,80,30]"), "{ask}");
+            let all = agree(&mut case, vec![ask]);
+            assert_eq!(all.last().unwrap()["type"], "done", "{args:?} {all:?}");
+            assert_eq!((count(&case, "click"), count(&case, "give back")), (1, 1), "{args:?}");
+        }
+    }
+}
+
         let (answers, acts) = (vec![read_notes(), forward(WHY), finish()], vec![Ok(FORM), Ok(LATER)]);
         let mut case = worker(&[BAR], LOCAL, None, answers, acts);
         case.engine.run_logs = Some(folder.path().into());

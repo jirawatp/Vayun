@@ -99,7 +99,10 @@ impl<F: Fn(String)> Engine<F> {
             Some("open" | LIST) => false,
             _ if self.gives_lists() && self.ahead() => self.listed_scope(data),
             Some(READ) => data["view"] == "image" && data.get("full").is_none() && data.get("element").is_none(),
-            _ => ["view", "full", "element"].iter().all(|key| data.get(*key).is_none()),
+            _ => {
+                ["view", "full", "element"].iter().all(|key| data.get(*key).is_none())
+                    || (self.ahead() && self.numbered_input(data))
+            }
         };
         let app = data["app"].as_str().unwrap_or_default();
         Some(
