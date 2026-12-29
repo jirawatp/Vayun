@@ -1,6 +1,6 @@
 # Vayun · คู่มือทำต่อบน Windows
 
-เขียนเมื่อ 28 ธันวาคม 2026 หลังรอบ 20 ใช้ตอนย้ายงานจากคลาวด์กลับมาที่เครื่อง Windows
+ปรับเมื่อ 29 ธันวาคม 2026 หลังรอบ 21 ใช้ตอนย้ายงานจากคลาวด์กลับมาที่เครื่อง Windows
 เป้าหมายคือ **จบ Phase 2** ไม่มี Python และ C# ในแอปกับแพ็กเกจ Windows x64 แล้วจึงปรับประสิทธิภาพ
 macOS และ Linux ยังใช้ bridge Python ตามเดิม อย่าลบ `bridge/openskydive_bridge`
 
@@ -10,7 +10,7 @@ macOS และ Linux ยังใช้ bridge Python ตามเดิม อ
 - แพ็กเกจ Windows ไม่มี Python และไม่มี C# แล้ว แต่ **ยังไม่เคยสร้างหรือรันบน Windows จริง**
   ผลเทสต์ทั้งหมดมาจาก Linux และ Wine
 - ความก้าวหน้าเทียบทั้ง Phase อยู่หัวข้อแรกของ [HANDOFF.md](HANDOFF.md)
-  ผลตรวจล่าสุดอยู่ใน [รอบ 20](qa/windows-runtime/migration-20.md)
+  ผลตรวจล่าสุดอยู่ใน [รอบ 21](qa/windows-runtime/migration-21.md)
 - แผนของงานที่เหลืออยู่ใน [qa/windows-runtime/next](qa/windows-runtime/next/README.md)
 
 ## ก่อนเริ่ม
@@ -30,16 +30,13 @@ npm ci
 
 ## ใครทำส่วนไหน
 
-รอบ 21 เขียนเสร็จแล้วแต่คลาวด์ยังรวมและรีวิวอยู่ โค้ดส่วนนั้นยังไม่อยู่ใน GitHub
-
-| งาน | แผน |
-|---|---|
-| คืนพฤติกรรมที่ Python ทำได้แต่ Rust ยังขาด และเริ่มงานระหว่างพูด | [round-21.md](qa/windows-runtime/next/round-21.md), [parity.md](qa/windows-runtime/next/parity.md) |
+รอบ 21 รวม รีวิว และ push แล้ว ตอนนี้คลาวด์ทำ[บิลด์ Windows แบบเดียว](qa/windows-runtime/next/one-build.md)
+แล้วจะต่อด้วย[การปรับประสิทธิภาพ](qa/windows-runtime/next/optimize.md)
 
 - **ถ้าคลาวด์ยังทำอยู่** บน Windows ทำเฉพาะหัวข้อ "ลำดับงานบน Windows" ในสาขา `vayun/windows-verify`
-  แก้บั๊กที่เจอเฉพาะบน Windows ได้ แต่ไม่เริ่มงานในตารางนี้ และไม่ push ทับสาขาของคลาวด์
-- **ถ้าผู้ใช้บอกว่าหยุดคลาวด์แล้ว** fetch อีกครั้ง ดูว่า HANDOFF.md มีรอบ 21 หรือยัง
-  ส่วนที่ยังไม่มีให้ทำเองจากแผน
+  แก้บั๊กที่เจอเฉพาะบน Windows ได้ แต่ไม่เริ่มสองงานนี้ และไม่ push ทับสาขาของคลาวด์
+- **ถ้าผู้ใช้บอกว่าหยุดคลาวด์แล้ว** fetch อีกครั้ง ดูว่า HANDOFF.md บอกว่างานไหนเสร็จแล้ว
+  ส่วนที่ยังไม่เสร็จให้ทำเองจากแผน
 
 ## ลำดับงานบน Windows
 
@@ -87,9 +84,10 @@ npm ci
    5. จอสองจอที่ขนาดตัวอักษรไม่เท่ากัน และหน้าจอล็อก
    6. เสียงบนคลาวด์กับผู้ให้บริการจริง เฉพาะเมื่อผู้ใช้อนุญาตให้ใช้คีย์ ไมค์ และค่าใช้จ่าย
 
-   รายการเต็มอยู่ใน [rust-driver.md](qa/windows-runtime/rust-driver.md#what-needs-real-windows)
+   ขั้นตอนของรอบ 21 อยู่ใน [windows-checks.md](qa/windows-runtime/next/windows-checks.md)
+   รายการของไดรเวอร์อยู่ใน [rust-driver.md](qa/windows-runtime/rust-driver.md#what-needs-real-windows)
    และ [driver-cases.md](qa/windows-runtime/driver-cases.md)
-7. **หลังรอบ 21 รวมแล้ว** ทำ [บิลด์ Windows แบบเดียว](qa/windows-runtime/next/one-build.md)
+7. **งานถัดไปถ้าหยุดคลาวด์แล้ว** ทำ [บิลด์ Windows แบบเดียว](qa/windows-runtime/next/one-build.md)
    แล้ว[ปรับประสิทธิภาพ](qa/windows-runtime/next/optimize.md) แล้ววัดเต็มทั้งสองเฟส
 
 ## เรื่องแรมตอนคอมไพล์

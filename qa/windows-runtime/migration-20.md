@@ -65,7 +65,8 @@ display. Alone it passed three times out of three. The cause is still open.
 - What an audit of the Python version found missing: Background mode pauses
   when you touch the mouse, has no step that takes over the mouse, and Guide
   does not use the model's own words. Twenty smaller points follow.
-- Start of a task while you still speak.
+  Done in [round 21](migration-21.md).
+- Start of a task while you still speak. Done in round 21.
 - The start of the Python worker and of the C# driver in a plain Cargo build.
 - Speed and resource use. That work follows the migration.
 
