@@ -576,6 +576,7 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
     if demo {
         // A scripted task never needs the selected provider, address or credentials.
         launch.env.clear();
+        launch.args.push(crate::native_agent::DEMO_PACE.into());
         return Some(launch);
     }
     if preview && command["mode"] != "act" {
@@ -755,7 +756,7 @@ fn overlay_settings(core: &Core, fake: bool) -> Settings {
 
 // The previously deferred profiles ran the same timed Python script on
 // either side of the bar. Keep its prompts and hold times for both routes.
-// The ordinary native Handoff still uses its own immediate script.
+// The ordinary native Handoff keeps its own questions, at the same pace.
 #[cfg(not(all(windows, feature = "native-runtime")))]
 fn saved_demo(settings: &Settings, fake: bool, core: &Core) -> Option<Settings> {
     super::inactive_demo_profile(settings, fake, std::env::var_os("VAYUN_TASK_POLICY").is_some(), || {

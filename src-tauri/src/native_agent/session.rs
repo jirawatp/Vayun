@@ -111,8 +111,8 @@ const SCRIPT: [&str; 4] = [
     "Checking the saved file",
 ];
 // A one-second overlay beat includes the render turn after the step event.
-// Leave one frame for that turn. Only the fixed, input-free UI demo uses it.
-const UI_DEMO_HOLD: Duration = Duration::from_millis(984);
+// Leave one frame for that turn. Only the fixed, input-free script uses it.
+const DEMO_HOLD: Duration = Duration::from_millis(984);
 const READ: &str = "read";
 const LIST: &str = "list_apps";
 const LIMIT: usize = 4096;
@@ -341,6 +341,8 @@ pub(super) struct Engine<F> {
     running_apps: fn(&std::path::Path, &Arc<AtomicBool>) -> Result<Vec<String>, &'static str>,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
+    /// The script holds each step it runs. One it only previews is not held.
+    paced: bool,
     demo_policy: demo_drive::Policy,
     // Consume a mode only once, even on malformed follow-ups.
     follow_mode: bool,
@@ -382,6 +384,7 @@ impl<F: Fn(String)> Engine<F> {
             || (scoped_drive && private_drive::scope(&invocation).is_none());
         let ui_demo_confirm_all = (fake && invocation.args.iter().any(|v| v == "--ui-demo"))
             .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
+        let paced = ui_demo_confirm_all.is_some() || (fake && invocation.args.iter().any(|v| v == super::DEMO_PACE));
         Self {
             #[cfg(all(test, windows, feature = "native-runtime"))]
             current_fixture: None,
@@ -426,6 +429,7 @@ impl<F: Fn(String)> Engine<F> {
             invocation,
             fake,
             ui_demo_confirm_all,
+            paced,
             follow_mode: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             completed: None,
@@ -2417,11 +2421,11 @@ impl<F: Fn(String)> Engine<F> {
         if matches!(task.route, Route::DemoDrive(_)) {
             return self.simulate(task, op, cancelled);
         }
-        // A UI Demo step only paints the overlay. Once visible it counts
+        // A paced step only paints the overlay. Once visible it counts
         // as shown, even if the user immediately presses Pause or Stop.
-        if let (Some(_), Route::Script { completed, delay, .. }) = (self.ui_demo_confirm_all, &mut task.route) {
+        if let (true, Route::Script { completed, delay, .. }) = (self.paced, &mut task.route) {
             *completed += 1;
-            *delay = Some((Instant::now() + UI_DEMO_HOLD, cancelled.clone()));
+            *delay = Some((Instant::now() + DEMO_HOLD, cancelled.clone()));
             return true;
         }
         if interrupted(cancelled) {

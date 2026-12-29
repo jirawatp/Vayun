@@ -625,7 +625,9 @@ checks the selected name when admitting each operation.
 Eligible overlay Demo tasks and follow-ups use a keyless Rust worker even
 with MCP off. They keep a roughly one-second delay per simulated operation and the
 live confirmation setting. Pausing, changing settings or stopping a task
-interrupts the timer. The separate MCP Handoff Demo retains its own timing.
+interrupts the timer. The separate MCP Handoff Demo has the same delay.
+In Act it asks before its two simulated clicks whatever that setting says,
+except in the two profiles described next.
 The scripted Demo selector cannot start a real local or hosted planner.
 
 Background input for a real driver and early start for live speech are
@@ -636,8 +638,12 @@ Demo model or explicit fake mode, with no private scope, task policy,
 microphone, voice approvals, live voice session or realtime brain.
 A request for background execution, early execution or steering still
 fails the timed script selector. The newly admitted Handoff profiles use
-the timed script with its own prompts. Existing immediate Handoff profiles
-retain their original timing. See the [worker comparison](../qa/windows-runtime/saved-demo.md).
+the timed script with its own prompts, which follow the confirmation setting.
+The other Handoff profiles ran their script without a delay at first, so a
+Dry run or Guide was over before anyone could stop it. They now hold each
+step that runs as well and keep their own questions. A step that Dry run or
+Guide only previews is not held in either script.
+See the [worker comparison](../qa/windows-runtime/saved-demo.md).
 
 The [Windows speech setup](../src-tauri/src/voice_setup/packaged.rs) now
 checks the worker's paths and dependencies in Rust. The Download button

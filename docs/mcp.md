@@ -221,7 +221,8 @@ See [privacy](privacy.md#optional-rust-agent-on-windows) and
 
 On Windows, `run_task` with the Demo model can run in Rust in Act, Dry and
 Guide. Demo always uses scripted steps. A dry run lists all four steps and
-counts the two simulated reads as completed. No model or real input is used.
+counts the two simulated reads as completed. Each step it runs is shown for
+about a second, so you can pause or stop the task. No model or real input is used.
 
 In the build without Python, `run_task` works in Act, Guide and Dry run with every task model that you can save in
 Settings, with Private mode, with **Send input directly to controls (Windows)** and with voice on. It needs no

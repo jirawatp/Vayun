@@ -597,7 +597,8 @@ pub(crate) fn handoff(ask: &Ask<'_>) -> Route {
     };
     let settings = quiet(ask.saved, mode);
     if ask.demo() {
-        // The two scripts differ in pace only. These profiles had the timed one.
+        // Both scripts hold each step they run. These profiles had the one of the bar, which asks before the pretended
+        // clicks only while the person wants every step confirmed. The other one always asks.
         return if ask.saved.background_input || ask.saved.early_start {
             timed_handoff(&settings, true, ask.command)
         } else {

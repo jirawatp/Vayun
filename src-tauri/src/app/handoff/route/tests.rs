@@ -833,6 +833,87 @@ fn notes_that_cannot_go_along_are_named_and_not_the_request() {
     }
 }
 
+/// The steps last long enough to be seen and stopped, as in the bar. Nothing else about the Demo is saved here.
+#[test]
+fn a_demo_from_another_agent_can_be_stopped_between_its_steps() {
+    use crate::agent::Agent;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    for (background_input, early_start) in [(false, false), (true, false), (false, true)] {
+        for mode in ["act", "guide", "dry"] {
+            let settings = Settings {
+                background_input,
+                early_start,
+                ..saved("demo/scripted")
+            };
+            let (tx, rx) = mpsc::channel::<Value>();
+            let agent = Agent::new(
+                || panic!("unexpected process"),
+                Arc::new(move |line: String| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
+            )
+            .with_capture_source(Arc::new(|_, _| panic!("unexpected capture")))
+            .with_handoff(move |request| pick(handoff, &settings, request, None, &[]).ok());
+            let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            agent.send_remote(&start(mode).to_string());
+            assert_eq!(next()["type"], "thinking");
+            let step = next();
+            assert_eq!((&step["type"], &step["n"]), (&json!("step"), &json!(1)));
+            assert!(agent.is_busy(), "{mode} was over at once");
+            agent.send(r#"{"dir":"command","type":"stop","task":"t"}"#);
+            assert_eq!(next()["type"], "stopped", "{mode}");
+            assert!(!agent.is_busy());
+        }
+    }
+}
+
+/// Its two pretended clicks need a yes, also when the person's own tasks ask nothing. With background input or
+/// early start saved it plays the script of the bar instead, which follows that setting.
+#[test]
+fn a_demo_from_another_agent_asks_before_its_clicks() {
+    use crate::agent::Agent;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    let settings = Settings {
+        confirm_all: false,
+        confirm_risky: false,
+        ..saved("demo/scripted")
+    };
+    let (tx, rx) = mpsc::channel::<Value>();
+    let agent = Agent::new(
+        || panic!("unexpected process"),
+        Arc::new(move |line: String| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
+    )
+    .with_capture_source(Arc::new(|_, _| panic!("unexpected capture")))
+    .with_handoff(move |request| pick(handoff, &settings, request, None, &[]).ok());
+    agent.send_remote(&start("act").to_string());
+    let (mut asked, mut shown) = (Vec::new(), Vec::new());
+    let end = loop {
+        let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        match event["type"].as_str().unwrap() {
+            "thinking" => {}
+            "step" => shown.push(event["title"].clone()),
+            "confirm" => {
+                // The click it asks about has not been shown as done.
+                asked.push((event["question"].clone(), shown.len()));
+                let yes = json!({"dir":"command","type":"answer","task":"t","id":event["id"],"allow":true});
+                agent.send(&yes.to_string());
+            }
+            _ => break event,
+        }
+    };
+    let questions = [
+        (json!("Demo: Opening the File menu?"), 1),
+        (json!("Demo: Clicking Export?"), 2),
+    ];
+    assert_eq!(asked, questions);
+    assert_eq!(
+        (&end["type"], &end["summary"]),
+        (&json!("done"), &json!("Finished all 4 steps"))
+    );
+}
+
 #[test]
 fn a_demo_plays_whatever_else_is_saved_and_reaches_nothing() {
     for mut settings in idle_voice() {

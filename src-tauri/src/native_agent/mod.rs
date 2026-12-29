@@ -261,6 +261,11 @@ pub(crate) const LISTS: &str = "--window-controls";
 /// a route chose, and it can only take something away.
 pub(crate) const PIXELS: &str = "--visible-pixels-only";
 
+/// The scripted task of another agent shows each step it runs for about a
+/// second, so it can be paused and stopped. This sets the pace and nothing else:
+/// its questions stay those of a script without `--ui-demo`.
+pub(crate) const DEMO_PACE: &str = "--demo-pace";
+
 const SWITCHES: [&str; 3] = [KEEP_ON, LISTS, PIXELS];
 
 /// Where the kind of worker stands, behind the switches.

@@ -846,6 +846,90 @@ fn local_demo_counts_completed_reads_separately_from_the_steps_shown() {
 }
 
 #[test]
+fn a_paced_demo_holds_each_step_and_keeps_its_own_questions() {
+    for flags in [
+        &["--fake", "--demo-pace"][..],
+        &["--fake", "--demo-pace", "--confirm-all"],
+    ] {
+        let (mut engine, out) = harness(flags);
+        let monitor = input_monitor::Monitor::new(&Invocation::bridge(std::path::Path::new(""), true, cfg!(windows)));
+        // Just under the second that a person gets to see a step and stop it.
+        let almost = || std::time::Instant::now() + std::time::Duration::from_millis(900);
+        let early = almost();
+        engine.accept(overlay_start("act"), &token());
+        let first = take(&out);
+        assert_eq!(first.last().unwrap()["title"], "Reading the window");
+        assert!(monitor.timeout(&engine).is_some());
+        engine.advance_demo(early);
+        assert!(take(&out).is_empty());
+        for title in ["Opening the File menu", "Clicking Export"] {
+            engine.advance_demo(after_demo_step());
+            let prompt = take(&out).pop().unwrap();
+            assert_eq!(prompt["type"], "confirm");
+            assert_eq!(prompt["question"], format!("Demo: {title}?"));
+            assert_eq!(prompt["allow"], "Allow");
+            // Only the question's own deadline runs now.
+            assert!(engine.demo_timeout().is_none());
+            let early = almost();
+            engine.accept(answer(&prompt["id"], true), &token());
+            let shown = take(&out);
+            assert_eq!(shown.last().unwrap()["title"], title);
+            assert!(engine.demo_timeout().is_some());
+            engine.advance_demo(early);
+            assert!(take(&out).is_empty());
+        }
+        engine.advance_demo(after_demo_step());
+        assert_eq!(take(&out).last().unwrap()["title"], "Checking the saved file");
+        engine.advance_demo(after_demo_step());
+        let end = take(&out).pop().unwrap();
+        assert_eq!(
+            (&end["type"], &end["summary"]),
+            (&json!("done"), &json!("Finished all 4 steps"))
+        );
+        assert!(monitor.timeout(&engine).is_none() && !engine.has_driver());
+    }
+}
+
+#[test]
+fn a_changed_setting_never_takes_the_questions_from_a_paced_demo() {
+    let (mut engine, out) = harness(&["--fake", "--demo-pace"]);
+    engine.accept(overlay_start("act"), &token());
+    assert_eq!(take(&out).last().unwrap()["type"], "step");
+    engine.accept(
+        json!({"dir":"command","type":"input_settings","confirm_all":false,"confirm_risky":false}),
+        &token(),
+    );
+    assert_eq!(take(&out).last().unwrap()["type"], "paused");
+    for _ in 0..2 {
+        engine.accept(json!({"dir":"command","type":"resume","task":"t"}), &token());
+        let prompt = take(&out).pop().unwrap();
+        assert_eq!(prompt["question"], "Demo: Opening the File menu?");
+        // A pause withdraws the question. The next one is new.
+        engine.accept(json!({"dir":"command","type":"pause","task":"t"}), &token());
+        assert_eq!(take(&out).last().unwrap()["type"], "paused");
+        engine.accept(answer(&prompt["id"], true), &token());
+        assert!(take(&out).is_empty());
+    }
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn a_paced_demo_stops_between_its_steps_in_each_mode() {
+    for mode in ["act", "dry", "guide"] {
+        let (mut engine, out) = harness(&["--fake", "--demo-pace"]);
+        engine.accept(overlay_start(mode), &token());
+        let events = take(&out);
+        let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["thinking", "step"]);
+        engine.accept(json!({"dir":"command","type":"stop","task":"t"}), &token());
+        assert_eq!(take(&out).last().unwrap()["type"], "stopped");
+        engine.advance_demo(after_demo_step());
+        assert!(take(&out).is_empty());
+        assert!(engine.demo_timeout().is_none() && !engine.has_driver());
+    }
+}
+
+#[test]
 fn scripted_agent_requires_two_distinct_approvals_and_never_performs_input() {
     let (mut engine, out) = harness(&["--fake", "--confirm-all"]);
     let t = token();
