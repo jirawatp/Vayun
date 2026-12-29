@@ -2,12 +2,13 @@
 //! and the turns of session.py. The model asks for a read that the policy lists, or it answers. Its requests go to
 //! the address that the policy names and never carry a key. The session asks the person before anything new is sent.
 use super::{
-    client, connection_budget, content, instructions, interrupted, interruptible,
+    content, instructions, interrupted, interruptible,
     limits::{Clock, HISTORY, HISTORY_BYTES, MAX_TURNS},
+    link::Link,
     local, options, parse_json,
     pictures::with_png,
-    plain, preview_goal, runtime, timeout, Client, Destination, Duration, Instant, Invocation, Url, VecDeque,
-    WindowImage, WindowList, INVALID, LIMIT, LOCAL, STOPPED, UNAVAILABLE,
+    plain, preview_goal, runtime, timeout, Destination, Duration, Instant, Invocation, Url, VecDeque, WindowImage,
+    WindowList, INVALID, LIMIT, LOCAL, STOPPED,
 };
 use crate::native_agent::{input_monitor, policy::Session, policy_worker, reply};
 use crate::task_policy::ReadView;
@@ -49,8 +50,7 @@ struct Seen {
 }
 
 pub(in crate::native_agent) struct Talk {
-    client: Client,
-    runtime: runtime::Runtime,
+    link: Link,
     url: Url,
     model: String,
     options: options::Options,
@@ -81,20 +81,11 @@ impl Talk {
             return Err(LOCAL);
         }
         let url = Url::parse(&format!("{base}/chat/completions")).map_err(|_| LOCAL)?;
-        let runtime = runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| UNAVAILABLE)?;
-        let client = {
-            let _context = runtime.enter();
-            client(connection_budget(&Destination::Local(url.clone())))?
-        };
         let call = |view: &ReadView| {
             json!({"action":{"version":1,"kind":"read","app":policy.app(),"view":view.name()}}).to_string()
         };
         Ok(Self {
-            client,
-            runtime,
+            link: Link::new(&Destination::Local(url.clone())),
             url,
             options: options::Options::new("custom", model, &crate::login_env::lookup),
             model: model.to_owned(),
@@ -267,17 +258,16 @@ impl Talk {
     pub(in crate::native_agent) fn next(&mut self, cancelled: &AtomicBool) -> Result<Reply, &'static str> {
         let (wire, budget, late) = self.turn(cancelled)?;
         // No header but the type of the body: this server needs no key, and none is looked up.
-        let post = self
-            .client
-            .post(self.url.clone())
-            .header("content-type", "application/json")
-            .body(wire);
-        let send = async { answer(&content(&local(post, cancelled).await?).ok_or(INVALID)?).ok_or(INVALID) };
-        self.runtime.block_on(async {
+        let send = async {
+            let post = self.link.client()?.post(self.url.clone());
+            let post = post.header("content-type", "application/json").body(wire);
+            answer(&content(&local(post, cancelled).await?).ok_or(INVALID)?).ok_or(INVALID)
+        };
+        self.link.run(async {
             timeout(budget, interruptible(cancelled, send))
                 .await
                 .map_err(|_| late)?
-        })
+        })?
     }
 
     #[cfg(test)]

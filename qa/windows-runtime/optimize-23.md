@@ -101,6 +101,8 @@ The same for both phases: voice ran in Rust in both. Real speech files, a releas
   ([table](../../docs/performance.md#size-of-the-windows-programs)).
 - **A kept connection and the reader of text.** The reader was let go only in a wait without an end. A connection that waits
   for a follow-up made that wait 55 s long. The reader now goes as soon as nothing runs.
+- **A kept connection and a server that hangs up first.** Some model servers close a quiet connection after 5 s. Nothing here
+  read that before the follow-up went out, so that request was lost and failed. The connection is now looked at first.
 - **A stop while text is read.** The reader can end its wait of up to two seconds early, but only the local search told it
   of a stop. A read in front and in the background, the search under a click, the marks of Guide and the clicking area do
   too now.

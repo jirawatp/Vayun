@@ -229,13 +229,19 @@ fn a_new_conversation_a_stop_and_a_failure_begin_with_a_new_connection() {
 fn a_connection_that_the_server_closed_is_replaced_and_no_request_goes_out_twice() {
     let six = || stay(json!({"done":"Six"}));
     for (model, args) in [LOCAL, HOSTED] {
-        // The request never left on the closed one, so it arrives once.
-        let (port, server) = keep(vec![Then::Leave(says("custom", &json!({"done":"Four"})).1), six()]);
-        let mut bar = Bar::new(&launch(model, args, port));
-        bar.told(ONE, None);
-        assert_eq!(bar.told(TWO, Some((ONE, "Four")))["summary"], "Six");
-        drop(bar);
-        assert_eq!(server.join().unwrap().used(), [0, 1]);
+        // The request never left on the closed one, so it arrives once. The server hangs up at once, or while nothing
+        // here looks at the connection.
+        for quiet in [0, 300] {
+            let four = says("custom", &json!({"done":"Four"})).1;
+            let quiet = Duration::from_millis(quiet);
+            let (port, server) = keep(vec![Then::Leave(four, quiet), six()]);
+            let mut bar = Bar::new(&launch(model, args, port));
+            bar.told(ONE, None);
+            std::thread::sleep(quiet * 2);
+            assert_eq!(bar.told(TWO, Some((ONE, "Four")))["summary"], "Six", "{quiet:?}");
+            drop(bar);
+            assert_eq!(server.join().unwrap().used(), [0, 1]);
+        }
 
         // This one arrived. Only the person can send it again.
         let (port, server) = keep(vec![stay(json!({"done":"Four"})), Then::Drop]);
@@ -254,14 +260,14 @@ fn another_key_or_proxy_gets_another_client() {
     let link = Link::new(&to);
     let go = AtomicBool::new(false);
     let send = |key: Option<&str>| {
-        let runtime = link.runtime().unwrap();
-        runtime.block_on(async {
+        let sent = link.run(async {
             let post = link
                 .client_for(key)
                 .unwrap()
                 .post(format!("http://127.0.0.1:{port}/v1"));
-            local(post.json(&json!({})), &go).await.unwrap();
+            local(post.json(&json!({})), &go).await
         });
+        sent.unwrap().unwrap();
     };
     send(Some("made up phrase"));
     send(Some("made up phrase"));
@@ -280,6 +286,19 @@ fn another_key_or_proxy_gets_another_client() {
     send(None);
     drop(link);
     assert_eq!(server.join().unwrap().used(), [0, 0, 1, 2, 3, 4]);
+}
+
+/// Windows looks a name up for as long as it wants, and nothing can end that.
+#[test]
+fn a_link_that_goes_does_not_wait_for_a_name_that_is_looked_up() {
+    let link = Link::new(&Destination::Local("http://127.0.0.1:9/v1".parse().unwrap()));
+    link.run(async {
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(5)));
+    })
+    .unwrap();
+    let began = Instant::now();
+    drop(link);
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
 }
 
 fn lease(launch: &Invocation) -> Lease {

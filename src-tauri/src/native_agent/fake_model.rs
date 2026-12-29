@@ -24,8 +24,8 @@ pub(crate) struct Sent {
 pub(super) enum Then {
     /// Answers, and the connection stays.
     Stay(String),
-    /// Answers, and hangs up later without a word, as servers do with a quiet connection.
-    Leave(String),
+    /// Answers, and hangs up without a word once the connection was quiet for this long, as servers do.
+    Leave(String, Duration),
     /// Reads all of it and hangs up without an answer.
     Drop,
 }
@@ -144,7 +144,7 @@ pub(super) fn keep(replies: Vec<Then>) -> (u16, JoinHandle<Line>) {
                 seen.clear();
                 line.sent.push((number, Sent { head, body }));
                 let then = replies.next().expect("one request too many");
-                if let Then::Stay(reply) | Then::Leave(reply) = &then {
+                if let Then::Stay(reply) | Then::Leave(reply, _) = &then {
                     let size = reply.len();
                     let answer = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {size}\r\n\r\n{reply}"
@@ -153,6 +153,9 @@ pub(super) fn keep(replies: Vec<Then>) -> (u16, JoinHandle<Line>) {
                     stream.write_all(answer.as_bytes()).unwrap();
                     stream.set_nonblocking(true).unwrap();
                     line.bytes[1] += answer.len();
+                }
+                if let Then::Leave(_, quiet) = &then {
+                    sleep(*quiet);
                 }
                 if !matches!(then, Then::Stay(_)) {
                     // A driver that starts now inherits this socket, so to drop it would not hang up.
