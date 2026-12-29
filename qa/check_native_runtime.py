@@ -12,7 +12,6 @@ from tempfile import TemporaryDirectory
 PACKAGE = {
     "vayun.exe", "vayun-mcp.exe", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt",
     "bridge/openskydive_bridge/providers.json",
-    "bridge/openskydive_bridge/vayun_speech.dll", "bridge/openskydive_bridge/vayun_vision.dll",
     "bridge/windows-speech/lib/onnxruntime.dll", "bridge/windows-speech/lib/sherpa-onnx-c-api.dll",
 }
 

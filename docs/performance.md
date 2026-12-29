@@ -14,7 +14,7 @@ decision.
 | Phase | Original version | End version |
 |---|---|---|
 | 1 · Python | [`70aabdfa`](https://github.com/jirawatp/Vayun/commit/70aabdfafb1513f54b5112568661c4c000f26b0c), immediately before the first Rust Handoff port | Fully functional build with no Python runtime, extensions or fallback. Pending. |
-| 2 · C# | Version immediately before the first C# removal. Its commit and executable hash are not recorded here yet. | Fully functional build with the Windows helpers migrated to Rust. Pending. |
+| 2 · C# | [`1914c1e5`](https://github.com/jirawatp/Vayun/commit/1914c1e5168b2acd054f0b2a4dd48a9870348100), immediately before the first C# removal | Fully functional build with the Windows helpers migrated to Rust. Pending. |
 | 3 · TypeScript and WebView | Version immediately before replacing the UI | Fully functional native Rust UI and runtime |
 
 Freeze the actual source revision, executable and dependency identities,
@@ -65,8 +65,8 @@ starts are at least 31 seconds apart.
 | `worker` | the scripted Agent and Drive on the worker's own pipe | the packaged `python.exe -m openskydive_bridge`, which became `vayun.exe --native-bridge` |
 | `driver-pipe` | empty transactions with the packaged driver | no counterpart, so for Phase 2 only |
 
-The end build's other test commands (`qa/bench_ui_demo.py`, `bench_local_visual.py`, `bench_region_reader.py` and
-`bench_windows_vision.py`) need a test binary that no installation of `70aabdfa` has. They stay diagnostics.
+Other test commands, such as `qa/bench_ui_demo.py` and `bench_local_visual.py`, need a test binary of the core that no
+installation of `70aabdfa` has. They measure one build and stay diagnostics.
 
 **The verdicts.** Every end run is paired with every original run of the same workload, and the kit looks at all those
 differences. It takes the range that holds the real difference with at least 95% confidence. The range comes from

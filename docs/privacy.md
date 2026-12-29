@@ -890,11 +890,11 @@ installations retain the full runtime probe. The offline
 images and a staged runtime. They retain timings, counters and an
 output comparison digest, without capturing a user's desktop.
 
-The optional [developer benchmarks](../qa/native-agent/README.md) write
-`build/native-{python,rust}[-drive].json` and `build/driver-pipe-{python,rust,standalone}.json`.
-They contain synthetic timings, counts and process resource samples. Temporary
-profiles under `build/` keep the runs separate from desktop settings. Neither
-benchmark reads window contents, types or connects to a model.
+The optional [developer benchmark](../qa/native-agent/README.md) of the worker's pipe writes
+`build/native-{python,rust}[-drive].json`.
+It contains synthetic timings, counts and process resource samples. Temporary
+profiles under `build/` keep the runs separate from desktop settings. It
+reads no window contents, types nothing and connects to no model.
 
 The [single-client performance check](../qa/visual-drive/README.md)
 writes `build/session-single-{before,after,combined}.json` with the
@@ -1203,9 +1203,6 @@ The [Windows runtime checks](../qa/windows-runtime/README.md) use generated
 application names and a fixed Demo task. Reports under `build/` and
 `qa/windows-runtime/` contain synthetic timings and aggregate process counters.
 The checks use a disposable profile and do not enumerate the user's windows.
-The [offline diagnostic comparison](../qa/windows-runtime/diagnostics.md)
-stages the candidate's listed Python modules and provider catalogue under a
-temporary directory in `build/` and removes it after the worker exits.
 
 ## Windows pixel library
 

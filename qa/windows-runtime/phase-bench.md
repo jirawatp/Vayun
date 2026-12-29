@@ -74,8 +74,9 @@ worktree: an older `target` folder can still hold files of another version.
 
 The [native package](../../docs/rust-migration.md#isolated-native-windows-development-package) is a folder already.
 Build it at the commit that ends the phase, with an unused number, through the [job runner](../../native/guard/README.md)
-that you built before. `build\native-deps-01` is the reviewed set of driver and speech files. If it is missing, the
-migration guide says how to stage it from an earlier package.
+that you built before. `build\native-deps-01` holds the two pinned speech libraries. If it is missing,
+[`scripts\provision-windows-native-deps.ps1`](../../scripts/provision-windows-native-deps.ps1) `-Name native-deps-01`
+makes it.
 
 ```powershell
 $PowerShellPath = (Get-Command pwsh.exe).Source
@@ -91,7 +92,7 @@ Both sides are native packages. The original is the commit immediately before th
 same through every fix: `1914c1e5168b2acd054f0b2a4dd48a9870348100`. It has every Phase 1 route in Rust, no Python in its native
 package, and the C# driver. Build it in its own worktree with the command above (run `npm ci` and stage
 `native-deps-01` there first), and copy its `build\native-runtime-N` to `$Work\reference`. The end build comes from the commit that ends
-the phase. If the standard installer uses the native package by then, the folder it is made from is still the right one.
+the phase. The standard installer holds the same files, but take the folder and not the setup file.
 
 ## 3. Try one block
 

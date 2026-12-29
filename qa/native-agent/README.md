@@ -4,7 +4,7 @@
 
 The installed Windows build is `96c6b044`. Its stdio MCP server runs in Rust,
 and the standard desktop backend starts Python on demand. The candidate is a
-separate optimized build of `dfe2bb4b` with the [native preview](../../docs/rust-migration.md#windows-foreground-agent-preview).
+separate optimized build of `dfe2bb4b` with the native preview (`VAYUN_NATIVE_AGENT=1`).
 The desktop installation and Codex configuration were left on the first build.
 
 | Local artifact | SHA-256 |
@@ -40,7 +40,7 @@ client transport does not reconnect just because the application reopened.
   launch, task start and the first simulated step result. Thirty subsequent
   reads use the same connection. These figures measure the bridge and event
   loop. They do not measure the native screenshot or input pipeline.
-- [Driver](../bench_driver_pipe.py) compares the Python SDK connection and
+- Driver (`qa/bench_driver_pipe.py`, only in the history now) compares the Python SDK connection and
   Rust adapter with the same staged Windows driver. Both negotiate protocol
   6 with global input **disabled**. Cold ends at the ready handshake. One
   empty read transaction precedes 30 timed pairs of begin/finish. No window

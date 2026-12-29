@@ -88,7 +88,7 @@ settings, signing settings or caches were changed. Repeated Vayun launches
 were spaced by at least 31 seconds.
 
 The synthetic probes use [bench_native_agent.py](../bench_native_agent.py)
-and [bench_driver_pipe.py](../bench_driver_pipe.py) with
+and `qa/bench_driver_pipe.py`, which is only in the history now, with
 `--rust src-tauri/target/release/vayun.exe`. Run Agent first on the newly
 built binary, then the independent `--cold-drive` variant, then the pipe
 probe. Each measurement uses one process and a persistent connection.
