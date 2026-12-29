@@ -135,7 +135,7 @@ In the Windows app the following restrictions apply.
   must match the selected Private app and the selected keyless server on this PC, which can be a Custom one. No other
   view, app, model, late approval or second task can extend it. The worker's argument is `--task-policy App`, the same
   for each mode, so a follow-up in another mode stays with the conversation.
-- Optional [local pause words](privacy.md#native-windows-development-package)
+- Optional [local pause words](privacy.md#tasks-and-voice-on-windows)
   have a separate tray gesture and physical consent prompt. The app checks
   its own speech models. Doctor reports unavailable features.
 - [Cloud voice](live-voice.md) runs beside a bar task and beside MCP work. By speaking you can start, change,
@@ -462,7 +462,7 @@ Each worker checks cancellation again before using a result.
   approvals each need their own choice on the page and in the saved settings. The task planner is
   outside this worker. With early start on, a task [waits ready](../src-tauri/src/native_agent/session/sentence.rs) for the
   end of its sentence, and its model gets nothing before. All of this ran against scripted services only.
-  See [privacy](privacy.md#native-windows-development-package)
+  See [privacy](privacy.md#tasks-and-voice-on-windows)
   for consent, data transmission and costs.
 
 ### Local speech on Windows
@@ -568,7 +568,7 @@ bounded regular files into a temporary folder. See [cache handling](privacy.md#w
 Cloud voice, local dictation and pause words need the same two models.
 
 Doctor checks the task provider and model, compares the installed provider list with
-the one inside the app, checks the driver mode of the app and the speech files, and handles an explicit `--ping`.
+the one inside the app, checks the speech files, and handles an explicit `--ping`. It does not test the driver.
 Nothing is started in another program for that. See [the setup check](setup-check.md).
 
 ### Windows pixel checks in the packaged agent

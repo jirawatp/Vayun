@@ -18,7 +18,8 @@ of the temporary profile on exit.
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
-## Native Windows development package
+<a id="native-windows-development-package"></a>
+## Tasks and voice on Windows
 
 The [experimental local search](local-model.md#read-only-search-in-the-native-windows-build)
 uses two local confirmations for one explicit `/locate` query. They cover processing and
@@ -85,26 +86,25 @@ written. The explicit CLI check `VAYUN_VERIFY_LOCATOR=metadata` inspects
 file sizes only. `sha256` also reads the contents. Neither runs inference.
 Settings and ordinary Doctor runs skip that file inspection.
 
-The isolated Windows build writes its dependency notices and a SHA-256
+The [package for tests in a virtual machine](rust-migration.md#isolated-native-windows-development-package) writes its
+dependency notices and a SHA-256
 receipt to the local build work folder. It uses the checked-in licence
 texts, offline dependency metadata and file hashes from the build.
 These checks need no network, credentials or personal app content.
 The optional `-BuildInputs` rebuilds generated files in `dist/` and
-`build/` (launcher, speech, vision and the native Cargo target). It uses existing local toolchains and caches.
+`build/` (launcher and the native Cargo target). It uses existing local toolchains and caches.
 The separate clean-machine installer preparation writes a Tauri
 configuration and verified desktop copy to
 `build/<Name>-work/installer-target`. The optional bundle step uses
 the local CLI and its NSIS tools. It writes installer artifacts under
 that target. This build script does not run the installer.
 
-The `native-runtime` development package uses the same desktop driver inside
-`vayun.exe`, provider catalogue, and existing local model origins. What its read-only launcher
+What a read-only launcher
 policy shares, and with which server on this PC, is under
-[Reads under a task policy](#reads-under-a-task-policy). A text-only local Act request can share recent actions, including
-typed text, and short window captions with the selected local server. Visual
-Act requires a separate opt-in and approval for each image.
+[Reads under a task policy](#reads-under-a-task-policy). A local Act request can share recent actions, including
+typed text, with the selected local server, besides [what it gets of a window](#text-of-a-window-for-models-without-pictures).
 
-In that isolated build, a direct local request such as “Read this window”
+On Windows a direct local request such as “Read this window”
 can use two approvals. The first allows Vayun to identify the foreground
 window on this PC, including its process, title, focus and bounds. The
 next shows the process name and local model. Only after approval can
@@ -115,8 +115,8 @@ forward this data. No separate caption, saved notes, earlier request,
 window list or identifier goes to the model. The reply cannot trigger
 another capture or an input. A pause discards the selection.
 
-In the native development build, selecting Qwen Omni as the task model
-permits a new typed Act, Guide or Dry run request to use Alibaba Cloud
+On Windows, selecting Qwen Omni as the task model
+permits a new Act, Guide or Dry run request to use Alibaba Cloud
 after the local approval. WinHTTP connects over TLS directly to
 `wss://<workspace>.<region>.maas.aliyuncs.com/api-ws/v1/realtime`
 for the configured Beijing or Singapore workspace. Vayun resolves
@@ -127,7 +127,7 @@ of the reads you approve go there too. OCR text and voice are excluded. A fresh 
 does not include earlier requests. A task that another agent hands over through MCP can use this model as well,
 after the same approval. It sends no saved notes and no language of yours, and never goes on from another task.
 
-With **Streaming** as the task model and no voice on, a typed request in Act, Guide or Dry
+With **Streaming** as the task model a request in Act, Guide or Dry
 run goes the same way to Google's Gemini Live, after the same approval. WinHTTP
 connects over TLS to the Gemini Live address below. `GEMINI_API_KEY`
 goes in the `x-goog-api-key` header only. Google gets the same text and
@@ -140,7 +140,7 @@ Private mode uses neither. The saved chat model then runs the task, and the ques
 A background window and MCP tasks work as with Qwen Omni.
 Every desktop read and input still needs separate approval.
 
-On Windows x64 the native OpenAI voice worker connects to
+On Windows x64 the OpenAI voice worker connects to
 `wss://api.openai.com/v1/realtime` using the OpenAI key from the app's
 usual environment or key store. The Decision Model key is separate.
 The Qwen voice option uses the same regional DashScope workspace
@@ -150,7 +150,7 @@ when it reconnects. Switching the selected voice clears the saved switch.
 Gemini Live connects directly to
 `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`.
 The `GEMINI_API_KEY` credential goes in the upgrade's `x-goog-api-key`
-header. The native voice worker checks the price table before connecting
+header. The voice worker checks the price table before connecting
 and accepts only the configured default `gemini-4-live` for this provider.
 Google receives the conversation instructions, audio for detected speech
 and replies from the conversation tools. The service can return
@@ -232,7 +232,7 @@ A change to the sharing scope ends the task. The optional Classic
 bar also excludes saved notes and prior tasks. It uses the same local
 model endpoints and approval requirements as the ordinary bar.
 
-In the native Windows build, once you approve the model for an Act or Guide
+In the Windows app, once you approve the model for an Act or Guide
 task, Vayun compares the names of the running apps with the request on this PC.
 If the request names exactly one, Vayun asks to read that app before the first
 model request, with the usual question. The model, the MCP client, the logs and the
@@ -241,7 +241,8 @@ one look.
 If an app that the task has read quits or restarts before a later read, the
 model gets a fixed sentence that says so and may ask for a new read.
 
-### Hosted task models in the native Windows build
+<a id="hosted-task-models-in-the-native-windows-build"></a>
+### Hosted task models on Windows
 
 With OpenAI, OpenRouter, DeepSeek, Google, Anthropic or a server of your own
 as the task model, a request you type in the bar and an approved MCP task can
@@ -254,7 +255,7 @@ names the provider and model, how the request travels, and what may be sent:
 | Guide | Up to 40 requests. Each can hold the task, the last 12 steps it showed, short app captions, and one picture of the window you approved with its controls, or its text, the latest one only. | One approval covers up to 16 reads of one app window within five minutes, one after each step you do. The question says so. No input. |
 | Dry run | Up to 3 requests with the task. After one read that you approve they also hold a picture of that window with a short caption, [its text](#text-of-a-window-for-models-without-pictures), or the caption alone. The question says which. | One read at most, with its own approval. Without it the plan is made from the request alone. No input. |
 
-No mode sends the whole screen by itself. In Act the build without Python can
+No mode sends the whole screen by itself. In Act the model can
 ask for [one whole screen](#one-whole-screen-on-windows). The instructions and the chosen reply
 language go with each request. `VAYUN_MAX_TOKENS` limits a reply, and on
 OpenRouter `VAYUN_REASONING` and `VAYUN_HOSTS` are sent as the effort and the
@@ -276,14 +277,14 @@ Decision Model key is never used for a task.
 
 #### Window pictures for hosted models
 
-As in the Python worker, a hosted model sees the window it works in. This is on for Act,
+As in the bridge on macOS and Linux, a hosted model sees the window it works in. This is on for Act,
 Guide and Dry run with every hosted model, a server of your own, Qwen Omni and Streaming, from the bar and for an
 approved MCP task. The first question names the provider and model and says that
 a picture of each window you approve goes there. Then each read asks again, with the name
 of the app and of the provider. Nothing is captured before that second yes.
 
 - **What goes.** One picture of the one named window in front, at most 1280 pixels a side, with the
-  next request only. It shows whatever is in that window, also private text. In the build without Python the window's
+  next request only. It shows whatever is in that window, also private text. The window's
   [controls](#controls-that-go-with-a-picture) go with it. No picture stays in
   the history of the task, in an event or in a file, and the MCP client never gets it.
 - **Background windows.** In Background mode, or with **Send input directly to controls** on, the picture is of
@@ -329,7 +330,7 @@ This adds no destination, permission, key or file.
 
 #### Controls that go with a picture
 
-As in the Python worker, a task model that sees a window also gets what its app reports to Windows (UI Automation): a
+As in the bridge on macOS and Linux, a task model that sees a window also gets what its app reports to Windows (UI Automation): a
 local model that accepts images, and every hosted one. Both belong to one read, with one question.
 
 - **What goes.** The app's name, the size of the window, and for each control in view its number, kind, name, state,
@@ -350,7 +351,7 @@ key or file.
 
 #### One whole screen on Windows
 
-In the Windows build without Python, a step that names no app can read one whole screen, as the Python worker could.
+A step that names no app can read one whole screen, as in the bridge on macOS and Linux.
 The agent of an MCP client can ask for it, and a task model that sees pictures in Act.
 
 - **What goes.** One picture of one screen, at most 1280 pixels a side: every window there, the taskbar with
@@ -372,7 +373,7 @@ This adds no destination, permission, key or file.
 
 #### Reads under a task policy
 
-With `VAYUN_TASK_POLICY` set, the build without Python runs [one read-only task](task-policy.md#on-windows-x64) and its
+With `VAYUN_TASK_POLICY` set, the Windows app runs [one read-only task](task-policy.md#on-windows-x64) and its
 follow-ups in the one app of Private mode.
 
 - **What goes.** Your request and its changes, the app's name, saved notes for this app, and each read you allowed: one
@@ -391,7 +392,7 @@ This adds no permission, key or file. A server under **Custom** on this PC is a 
 
 #### Text of a window for models without pictures
 
-In the build without Python a task model that takes no pictures gets a window as text. That can be a local model whose
+On Windows a task model that takes no pictures gets a window as text. That can be a local model whose
 name is not known to accept images, any local model in Guide or Dry run, or a hosted model that refused a picture. It
 applies to the bar and to an approved MCP task, in front, in one background window and in Private mode.
 
@@ -425,8 +426,8 @@ be used over plain http on another computer. Redirects are off. A new address, m
 
 #### A proxy between this PC and a hosted service
 
-If your network uses a proxy, the native Windows build sends its hosted connections through it, as the Python version
-did. That covers task models, realtime voices and models, the transcription of OpenRouter, the Decision Model,
+If your network uses a proxy, the Windows app sends its hosted connections through it, as the bridge does on macOS and
+Linux. That covers task models, realtime voices and models, the transcription of OpenRouter, the Decision Model,
 `--doctor --ping` and the speech download from GitHub.
 
 - **Which proxy.** `HTTPS_PROXY`, else `ALL_PROXY`, in the environment Vayun was started with. If that names no proxy, the
@@ -482,8 +483,8 @@ The bar and Handoff allow up to three different edits per task, each with its ow
 It keeps temporary fingerprints of proposed edits in task memory to
 prevent repeats. Images may reveal what was typed.
 
-The separate [background Handoff](rust-migration.md#background-handoff-on-windows)
-experiment lets a keyless Ollama or LM Studio model, or the hosted model you saved, plan a new MCP task.
+A [background Handoff](rust-migration.md#background-handoff-on-windows)
+lets a keyless Ollama or LM Studio model, or the hosted model you saved, plan a new MCP task.
 That service can receive the goal, recent actions and the latest
 approved image, including text in a covered window. It may retain or
 forward them. The editor removes the input value, key and raw
@@ -516,8 +517,8 @@ raw delivery receipt. Vayun checks the focused control locally. The
 read, prompt and dispatch must share the same worker profile and
 window binding. No additional file or network destination is used.
 
-The isolated Windows package picks what a local model gets from your saved
-settings, [without a launcher variable](rust-migration.md#choosing-a-worker-in-the-isolated-build).
+The Windows app picks what a local model gets from your saved
+settings, [without a launcher variable](rust-migration.md#choosing-a-worker-on-windows).
 For Act, a model whose name is known to accept images can get an approved
 window picture with each request, and the [controls](#controls-that-go-with-a-picture) of that window with it. The first question names the model and the
 pictures, and each picture has a question of its own. Any other local model, and every one in Guide and Dry run, gets
@@ -542,7 +543,7 @@ pictures of the picked app, also for MCP. A hosted model gets what
 models remain unavailable in Private mode. These routes add no destination, file or
 permission.
 
-In the isolated Windows package a Private request can propose an image
+On Windows a Private request can propose an image
 read before the first model call using only the saved app name and
 request. The user must approve both model access and the read. Local
 Guide sends an approved [text of a window](#text-of-a-window-for-models-without-pictures) to the selected local
@@ -550,7 +551,7 @@ model before each step it names. This route sends no pixels
 to the model and cannot type or click for the user.
 
 <a id="looks-of-a-guide"></a>
-In a guide of the native Windows build, with any model, one yes covers up to 16 looks at one app within five minutes:
+In a guide on Windows, with any model, one yes covers up to 16 looks at one app within five minutes:
 the first one, and one after each step you do. The question says the number, the time, the app, what each look sends and
 to whom. Every look is the usual approved read, so a hosted model that takes pictures gets a new picture of that window
 each time. Vayun takes a look only while the app is in front. Another app, a pause or a change of the request needs a
@@ -558,7 +559,7 @@ new yes. The model's own words for a step are shown on this PC, and an MCP clien
 the title of the step. It never gets the place.
 
 The circle comes from that same look: the point or the numbered control that the model named. Without a picture or a
-list, in the builds where the model gets captions only, Vayun takes one more picture of the window for it and reads its
+list, when the model gets captions only, Vayun takes one more picture of the window for it and reads its
 text with Windows on this PC, and the question says that too. While a step is on screen Vayun watches where the pointer
 is and whether a mouse button was pressed, to see when you click in the circle. It does not read which keys you press.
 These pictures, their text and the places stay in memory, are dropped after each look and are not sent to
@@ -569,7 +570,7 @@ approved OCR frames in memory. Only the RGB pixels within 12 pixels of
 the verified point on each axis are retained between checks. The region
 and its OCR text stay local. This adds no capture or network destination.
 
-Local pause words are off by default. In this development build,
+Local pause words are off by default.
 `VAYUN_LOCAL_PAUSE=1` offers a tray control for a local foreground task that
 runs or waits for your answer, while Cloud voice is off. Opening the microphone
 requires a physical F8 in a visible native dialog within 20 seconds. Audio is
@@ -579,7 +580,7 @@ or recognizer that fails, and sound that was lost: a "stop" may have been in it.
 It cannot grant permission, start another task, or resume one.
 Use the tray item again to turn listening off. A pause, the end of the task or
 a change of scope ends listening, and the next task needs a new F8. No audio or
-transcript is sent to a provider or saved by this path. It uses the existing
+transcript is sent to a provider or saved by this path. It uses the
 speech model cache.
 
 The offline build writes a separate staging directory in `build/`, its SHA-256
@@ -589,25 +590,21 @@ hashes and check statuses. The normal installer and active profile are unchanged
 
 ## Optional Rust Agent on Windows
 
-Foreground MCP Drive uses Rust by default on Windows builds with the
-`native-drive` feature. The desktop process can opt out with
-`VAYUN_NATIVE_DRIVE=0`. In the build without Python this turns Drive off, because
-there is no other worker. Windows one-app Drive has additional restrictions
+`VAYUN_NATIVE_DRIVE=0` in the shell that starts Vayun turns off MCP Drive and every other task in Windows
+apps. One-app Drive has additional restrictions
 [in Private mode](#private-drive-on-windows). The Drive worker receives no model key.
-What Drive does in a background window there is [described above](#hosted-task-models-in-the-native-windows-build).
-In the compatibility build background input and voice keep their existing routes, and a separate
-[experimental option](rust-migration.md#windows-background-reads) allows
-a single window read while another app may cover it. Each prompt names
+What Drive does in a background window is [described above](#hosted-task-models-on-windows).
+A [variable](rust-migration.md#windows-background-reads) can keep it to
+single window reads there. Each prompt names
 the app and the image, controls or locally recognized text to be shared with the MCP
-client. No stream or input is allowed in this worker. Turning Windows
-background input on or off ends the current Drive and revokes pending
+client. Turning **Send input directly to controls** on or off ends the current Drive and revokes pending
 replies. The temporary window title stays on the machine.
 The optional `VAYUN_FOREGROUND_PID` constraint further restricts this worker
 to one process. It cannot grant permission.
 
 ### App names, opening apps and the clipboard
 
-These steps exist in the Rust Agent on Windows. Each has its own question that
+These steps exist on Windows. Each has its own question that
 says who receives what.
 
 - **Running apps.** After you agree, the MCP client or the model you chose gets the
@@ -649,8 +646,7 @@ as photos and the text around a field.
 
 #### Text and controls in an observation
 
-A named observation may include the approved window image and text of the window. In the
-build without Python the text is a list of the controls that the app reports to Windows (UI Automation):
+A named observation may include the approved window image and text of the window. The text is a list of the controls that the app reports to Windows (UI Automation):
 
 - **What is in it.** For each control in view its kind, name, state, and the text in fields and lists. That can be a
   document, a message or a file name, also where the picture cuts it off. The question names this kind of data.
@@ -661,11 +657,10 @@ build without Python the text is a list of the controls that the app reports to 
   file. It is read once for each approved read and only from that window, with dialogs and menus that the app reports as
   a part of it, never from Vayun's own windows. In
   Private mode only the picked app is read.
-- **Decision model.** From a window in front the existing rules below apply. Of a covered window it gets nothing.
+- **Decision model.** From a window in front the rules below apply. Of a covered window it gets nothing.
 
 An app that reports no controls, or none of its page yet, is read with the
-installed Windows OCR engine, and the answer says so. The compatibility
-build always reads this way. A plan's full text read then
+installed Windows OCR engine, and the answer says so. A plan's full text read then
 returns the lines and a digest to the requesting MCP process. An image read
 for Vision returns only the caption and PNG. OCR does not
 download language packs or contact a service. The worker
@@ -673,11 +668,11 @@ keeps only the current target metadata, controls and recognized lines in memory 
 validation and same-image reuse. Ending or pausing the task discards them.
 Only exact, allowlisted status words can be considered for optional external
 status advice. A separate Vision opt-in can send the approved window image
-to the chosen provider under the existing rules below. The requesting
+to the chosen provider under the rules below. The requesting
 MCP client has its own policy for what it shares with its model.
 
 A pointer move uses one Win32 mouse event. Clicks, drags, scrolling and
-text still use the bundled driver. Input requires an approved, unchanged
+text use the driver. Input requires an approved, unchanged
 window. With pause-on-input enabled the active worker checks the last input
 timestamp and pointer position without recording keys. Windows reports an
 aggregate timestamp. Simultaneous human and automated keystrokes during
@@ -697,7 +692,7 @@ its next request says so in fixed words, and nothing of that answer is kept.
 
 A change you type or say while a bar task runs is shown in full in a new
 question that names the model. It reaches the model only after you allow it,
-together with the task and the recent steps named there. This now also
+together with the task and the recent steps named there. This also
 covers a cloud model, and tasks in one background window or in the selected
 Private app. An MCP client cannot change a running task this way.
 
@@ -716,40 +711,38 @@ It connects to a local MCP process only. Closing the test deletes the
 temporary profile on a normal exit. A crash can leave the directory behind.
 
 The Windows MCP Demo Handoff runs scripted tasks in memory without a
-model, real capture or input. In the compatibility build the desktop flag
-`VAYUN_NATIVE_HANDOFF=1` also allows the local planner described below for
-eligible Act tasks, and cloud tasks use the existing worker by default. The build
-without Python needs no flag for either. Model sharing, reads and inputs each require consent.
+model, real capture or input. For a real model, sharing, reads and inputs each require consent.
 This introduces no additional network destination or stored preference.
+`VAYUN_NATIVE_HANDOFF=0` turns off tasks from other agents.
 
-On Windows, an eligible [MCP Dry Handoff](rust-migration.md#windows-mcp-handoff)
-asks before sending the client's goal to Ollama or LM Studio on this PC.
+On Windows, an [MCP Dry Handoff](rust-migration.md#windows-mcp-handoff)
+with a local model asks before sending the client's goal to Ollama or LM Studio on this PC.
 The service may retain or forward it. MCP listeners can see the titles that the
 model gives its steps, or a fixed one, but not the text a step would type. The requester
 receives the answer or summary. One look at an app may come first, after a question of its own. Then the
 [text of that window](#text-of-a-window-for-models-without-pictures) goes to the service too, and to no MCP client. No
 picture, audio, saved app notes, foreground hint or recap goes to this worker.
-It cannot send input. It uses existing loopback endpoints with no extra
-credential or file. `VAYUN_NATIVE_HANDOFF=0` keeps the prior route in the compatibility
-build and turns off tasks from other agents in the build without Python.
+It cannot send input. It uses the usual loopback endpoints with no extra
+credential or file.
 
-Eligible Windows [typed Act and Guide](rust-migration.md#local-text-on-windows)
-and MCP Handoff tasks can use the same local endpoints. The worker asks
+[Act and Guide with text](rust-migration.md#local-text-on-windows), from the bar and for an MCP client,
+use the same local endpoints. The worker asks
 before sending the goal. Guide can make up to 40 requests with the last 12 steps it
-showed and window captions, whose reads are approved [as described above](#looks-of-a-guide), and only shows
-steps. Act can send up to 40 requests including short captions and up to 12 recent actions with typed
+showed and texts of windows, whose reads are approved [as described above](#looks-of-a-guide), and only shows
+steps. Act can send up to 40 requests including such texts and up to 12 recent actions with typed
 text. A read can capture a foreground window locally. The image does not go
-to the model. In the build without Python the
-[text of the window](#text-of-a-window-for-models-without-pictures) goes there instead of a caption. Each read and input needs its own approval.
+to the model. The
+[text of the window](#text-of-a-window-for-models-without-pictures) does, or a short caption if the launcher
+turned that off. Each read and input needs its own approval.
 Local servers may retain or forward data. A bar follow-up can include
 the previous request and summary. The bar can include approved app notes.
 The MCP worker receives no previous turn, saved notes or initial app hint.
 The client can see step titles and the result. Approval forms can show
 proposed text, except in Private mode. These workers add no destination, credential or file.
 
-With the additional desktop opt-in `VAYUN_NATIVE_HANDOFF_VISUAL=1`,
-eligible Act tasks from an MCP client can use the same local window
-image path as the bar. The first question names Ollama or LM Studio and
+An Act task from an MCP client uses the same local window
+image path as the bar if the local model is known to accept images, or if
+`VAYUN_NATIVE_HANDOFF_VISUAL=1` says so. The first question names Ollama or LM Studio and
 the model. After consent the local service gets the task goal, up to
 12 recent steps including typed text and captions, and at most one
 approved foreground image per request. Local servers can retain or
@@ -757,7 +750,7 @@ forward this information. Core removes the stored notes and foreground
 hint before the visual worker receives the task. The image is excluded
 from history and the client does not receive the PNG. The task summary
 may describe visible information and goes back to its requesting client.
-In the isolated native Windows package, the local visual planner can
+The local visual planner can
 propose checked sequences. Vayun shows the questions of a plan locally even when
 client forms are enabled. Only a pending status goes to other listeners.
 If you turn on **Ask in my MCP client first**, the client that started a task gets the text of some other questions
@@ -767,17 +760,12 @@ with text to type, the name of a control or text found in a window
 question in Private mode, about a background window or after you changed the task. The model's own words for a step are
 not in the form. Every connected agent gets them in the title of a step that you allowed.
 The text and pixels obtained for the checks stay in memory on this PC.
-In the compatibility build, enabling client forms can also send the
-approval question, including text proposed for typing, to the requesting
-client. The initial consent describes that disclosure.
 The user must approve all reads, including the next read proposed locally
 to verify a successful input. The check never takes a picture by itself.
 This adds no network destination, credential or persistent file.
 
-In the native Windows build a hosted task model also serves eligible MCP
-tasks, see [above](#hosted-task-models-in-the-native-windows-build). In the
-compatibility build this needs `VAYUN_NATIVE_CLOUD_HANDOFF=1`. Vayun checks for the main provider key on
-the worker. Each task asks for sharing consent before the first request.
+On Windows a hosted task model also serves MCP
+tasks, see [above](#hosted-task-models-on-windows). Each task asks for sharing consent before the first request.
 The worker reads the task credential again for an approved turn and sends
 it as an HTTPS header to the chosen provider. The application never
 looks up the Decision Model key for Handoff. Changing the active task
@@ -796,8 +784,7 @@ the built-in provider list, except for the address of your own server.
 In Act up to 40 requests may incur charges. Each includes instructions, the
 model, the goal and up to 12 recent actions with brief results. This can include
 typed text, keys, coordinates, app names, a window number, dimensions and
-foreground status. In the compatibility build captures stay local, and this planner receives no image,
-OCR output or accessibility tree. In the build without Python it gets
+foreground status. The planner also gets
 [pictures or the text of the window](#window-pictures-for-hosted-models) you approved. It disables redirects and automatic
 retries, and goes through [your proxy](#a-proxy-between-this-pc-and-a-hosted-service)
 if one is set. OpenAI requests set `store` to false. Provider policies
@@ -833,9 +820,7 @@ The temporary directory is removed on normal exit. The separate
 [synthetic bridge check](../qa/bench_native_agent.py) writes only counters,
 timings and runtime labels under `build/`.
 
-The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend in a build from source without
-`native-runtime`. In the installed Windows app it turns tasks off.
-It does not change your saved settings. Drive asks before sharing a foreground
+Drive asks before sharing a foreground
 window image and a short caption with the requesting MCP client. Each proposed
 input has a separate question. The exact input in that question is confined
 to the overlay or the requesting client's private form. Other connected
@@ -844,9 +829,9 @@ own model under its own settings.
 
 For a direct local task, Vayun asks before sending the goal, recent proposals
 and short text results (including the process name and window dimensions)
-to the configured HTTP Chat Completions endpoint on localhost, 127.0.0.1 or
-[::1]. The native planner sends no image or API key and disables proxies and
-redirects. A server on your computer can still forward or log what it receives.
+to Ollama or LM Studio at localhost, 127.0.0.1 or
+[::1]. It gets the text or pictures of windows described above and no API key. The request uses no proxy and
+follows no redirects. A server on your computer can still forward or log what it receives.
 MCP Decision settings remain separate and can send screenshots to the selected
 provider as described below.
 
@@ -854,14 +839,10 @@ A read starts the Windows driver on demand. It is a second process of `vayun.exe
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
 a digest and target metadata for revalidation in memory. The worker releases
-the driver after a minute without commands. The general-purpose native
-Agent remains a development option. In the compatibility build direct tasks,
-voice, Private mode and background work use the Python bridge by default. The
-build without Python has no bridge: it uses the workers above for all of them,
-and this switch turns its tasks off.
+the driver after a minute without commands. If `VAYUN_NATIVE_AGENT` is set, all tasks are off.
 
 The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)
-uses the existing Windows driver to sample an approved foreground window
+uses the same driver to sample an approved foreground window
 up to three times. Only the last complete frame reaches the usual OCR
 or image output. Earlier images are dropped before requesting another.
 Their capture identifiers, geometry and fingerprints live only in the
@@ -874,7 +855,7 @@ Windows draws its capture border around a window for the moment in which the
 driver takes a picture of it. Vayun never asks Windows to leave it out. The
 driver refuses a window whose program keeps it out of captures.
 
-In a build with `native-runtime` the driver is a second process of
+The driver is a second process of
 `vayun.exe` and starts no other program. It gets no key and no setting,
 only the paths of the Windows, temporary and user profile folders. It
 writes no file and no log and uses no network. It drops each picture after it handed it
@@ -883,11 +864,9 @@ the app. While it drags in a covered window, a blue cover lies over that
 window. If the driver ends in the middle of such a drag, the app asks that
 one window once to drop the press.
 
-The Windows Settings check for an optional local model reads package
-names and the shipped Python search path configuration. Unrecognized
-installations retain the full runtime probe. The offline
-[developer benchmarks](../qa/local-frames/README.md) use repository
-images and a staged runtime. They retain timings, counters and an
+On Windows, Settings says about the optional local model only which switches are on. It reads no files for that. The
+offline [developer benchmarks](../qa/local-frames/README.md) use repository
+images. They retain timings, counters and an
 output comparison digest, without capturing a user's desktop.
 
 The optional [developer benchmark](../qa/native-agent/README.md) of the worker's pipe writes
@@ -904,7 +883,7 @@ names, paths, application contents, typed input or credentials.
 
 ## Private Drive on Windows
 
-An eligible MCP Drive worker uses the app name chosen in Settings.
+In Private mode the MCP Drive worker uses the app name chosen in Settings.
 It refuses whole-screen and unnamed reads, listings, inputs without an
 app, other apps, and names with different capitalization. The name has to
 match the Windows display name. A process nickname is insufficient.
@@ -919,11 +898,11 @@ After a local approval the calling MCP client can receive the selected
 window's image, its [controls](#optional-rust-agent-on-windows) or text from Windows OCR, or image and text. Check that the intended
 document is in front. The caller can pass its result to its own model.
 Each input requires a new approval and must match the previous read.
-With **Send input directly to controls (Windows)** on, the build without
-Python reads and controls a background window of that app instead, with the questions and limits of
+With **Send input directly to controls (Windows)** on, Vayun
+reads and controls a background window of that app instead, with the questions and limits of
 [directed background input](rust-migration.md#directed-background-input-on-windows). The client can then get
 what other windows cover.
-The native worker cannot request model credentials or use the Decision
+This worker cannot request model credentials or use the Decision
 Model, client approval forms or local frame bursts in Private mode.
 
 Changing sharing or disabling MCP invalidates pending Drive steps and
@@ -956,7 +935,7 @@ and 1 MiB of unnormalized UTF-8, with at most 65,536 code points per field.
 The comparison still accepts at most 64 KiB after normalization.
 Action and answer labels stay exact. Partial speech is checked locally
 for holding words and enough content to start early. A failed comparison cannot authorize a step.
-The existing live voice sharing and history settings still apply.
+The live voice sharing and history settings still apply.
 Maintainers can regenerate the text tables under `native/speech/t2s` with
 a pinned local wheel, and the Unicode tables in `native/speech/unicode` with a
 local development interpreter.
@@ -978,7 +957,7 @@ timestamps, costs, a spending limit and the existing ledger path.
 It uses the same local file, with no additional log, network permission
 or change to when audio is sent.
 
-The Private mode chooser reads the existing Windows driver's application
+The Private mode chooser reads the Windows driver's application
 catalogue with global input disabled. The chooser keeps only the distinct names
 of running apps, in catalogue order. It does not ask for window summaries,
 screenshots or input. Choosing an app keeps the existing one-app policy.
@@ -991,8 +970,8 @@ Private mode cannot restore a revoked permission for that task or a
 follow-up. A continuation without a matching task ID is omitted even if
 the newest unrelated task allowed history. The on-disk format is unchanged.
 
-An eligible [Windows Dry run](rust-migration.md#local-dry-run-on-windows)
-from the bar asks before sending text to the selected Ollama or LM Studio
+A [Dry run](rust-migration.md#local-dry-run-on-windows)
+from the bar on Windows with a local model asks before sending text to the selected Ollama or LM Studio
 service on this PC. Review the provider, model, selected note count
 and any previous request and summary. The service can keep or forward
 the text. A correction or resume asks again. Stopping cannot recall a
@@ -1002,11 +981,11 @@ allow it, the service gets the [text of that window](#text-of-a-window-for-model
 or a short caption with `VAYUN_WINDOW_CONTROLS=0`. It shows a text
 reply or the steps: the app, the kind and the model's title, or the text that a step without a title
 would type. A live voice conversation that reads steps out gets the title or a fixed one, never that text. No proposed action runs.
-It uses existing loopback endpoints and adds no file or credential.
-Use `VAYUN_LOCAL_PREVIEW=0` to opt out of this default worker.
+It uses the usual loopback endpoints and adds no file or credential.
 
-On Windows, `VAYUN_LOCAL_PREVIEW=1` opts eligible **overlay** Dry run and
-Guide requests into a local Rust planner. It first asks to send your task
+On Windows, `VAYUN_LOCAL_PREVIEW=1` gives Dry run and
+Guide requests from the bar with a local model an older planner that ends at the first suggestion. Any other value
+refuses both. The planner first asks to send your task
 and short app captions to the configured Ollama or LM Studio service on
 loopback. It asks separately before each read. This route sends no captured
 pixels or OCR text to the planner and performs no proposed input. Trust the
@@ -1014,8 +993,7 @@ local service separately, including how it handles logs or forwards prompts.
 It never uses the cloud switch. If Dictation supplies text to this preview,
 the Rust planner receives only the submitted text from the bar. It does
 not open the microphone or get an audio stream. The same consent and
-read limits apply on each eligible follow-up. Private, background, live
-voice and ineligible follow-ups retain their regular task handlers.
+read limits apply on each follow-up.
 A scope or model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
 
@@ -1038,7 +1016,7 @@ credential or permission is needed. A Background task gets notes by the same rul
 picked app go along, with every request, and the app in front has no say. MCP tasks
 and the Classic agent get no notes, and **Never send notes** applies to every model.
 
-Some Windows Rust input questions include a warning about a possibly
+Some questions about an input on Windows include a warning about a possibly
 sensitive action. The check runs locally on the proposed input and
 step title. A numbered OCR target can also use the matching line from
 the already approved window read. A click or drag at plain coordinates
@@ -1071,9 +1049,8 @@ Vayun looks on this PC at the letters of the request. The instruction then names
 Chinese, Japanese, Korean or Thai, or says that the request is in none of the first
 three. A request it cannot place adds no instruction. This adds no destination or permission.
 
-In the isolated Windows package by default for a model that accepts images, and
-elsewhere with the experiment `VAYUN_LOCAL_VISUAL_AGENT=1`, Vayun can use a
-[local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
+On Windows, a local model that accepts images, by its name or because `VAYUN_LOCAL_VISUAL_AGENT=1` says so, works as a
+[local visual model for an Act task](rust-migration.md#local-visual-act-on-windows).
 When using Dictation, the local Act and Dry run planners get the submitted transcript.
 It does not start the microphone or receive audio. Cloud voice can stay on beside
 it and still sends what you say to its own provider. Only a voice whose switch was
@@ -1109,9 +1086,9 @@ another question asks before sending a new image to the local service.
 The service can see recent actions, including typed text and short
 verification messages. Pausing or changing the task discards the queue.
 
-The [local overlay follow-up](rust-migration.md#local-overlay-follow-ups)
+A [follow-up in the bar](rust-migration.md#local-overlay-follow-ups)
 asks again before sending the previous request and summary along with
-your new goal. This goes to the same local service. The two prior text
+your new goal. With a local model this goes to the same local service. The two prior text
 fields can contain sensitive information. The new turn sends no previous
 images, window text, notes or permission.
 
@@ -1140,8 +1117,7 @@ The [offline request check](../qa/bench_local_visual.py) reads a bundled
 setup illustration and writes sizes, timings and process counts to the
 chosen JSON output under `build/`. The plan comparison uses synthetic
 OCR rows and saves a separate `.failed.json` diagnostic if transient
-process counts fail the check. A copy of the previous development test
-host is retained in `build/local-plan/baseline-host` for comparison.
+process counts fail the check.
 It never captures your screen,
 contacts a model or stores a request body. The
 [measurements](../qa/windows-runtime/visual-agent.md) include numeric
@@ -1152,34 +1128,25 @@ In a silent Demo, stored background input and early voice preferences
 can remain on disk without starting a driver or voice provider. The
 timed script receives no provider configuration, key or working directory.
 These preferences stay in effect when switching back to a real model.
-The Windows Rust MCP Demo Drive simulator has no capture or input
+The MCP Demo Drive simulator on Windows has no capture or input
 capabilities. It returns a scrubbed description of each simulated step to
 the calling client and keeps task-local hashes of targets and simulated
-inputs in memory to prevent accidental repeats. The change to selective
+inputs in memory to prevent accidental repeats. Selective
 confirmation is confined to this simulator.
 
-During a native Drive read of a named app, Vayun checks already approved,
+During a Drive read of a named app, Vayun checks already approved,
 scrubbed text for explicit verification and rate limit notices. It records
 only the requested app and a retry deadline in the task for this review.
 The pause reason uses fixed wording and an optional wait in seconds.
 There is no extra capture, model request, file or network destination.
-[Drive selection](rust-migration.md) describes the defaults and rollback.
-With both `VAYUN_NATIVE_HANDOFF=1` and `VAYUN_NATIVE_HANDOFF_PREVIEW=1`,
-eligible local Dry run and Guide tasks request planning consent and a separate
+With `VAYUN_NATIVE_HANDOFF_PREVIEW=1`,
+Dry run and Guide tasks from an MCP client with a local model request planning consent and a separate
 approval for each read. Only the task and short text results go to the
 configured loopback model. The first input suggestion ends the preview.
 The app never types the proposed text or echoes it in the preview.
 
 On packaged Windows, Rust checks the task model, the installed provider
-list and the native libraries beside it. No other process starts.
-
-A Windows build made from source without the `native-runtime` feature starts
-a separate Python process that loads the remaining agent dependencies.
-It receives selected system and cache paths, local model options and the
-background-input setting. The app clears inherited variables before passing
-these settings. No provider key, model name, server address or policy is
-passed to this process. Import failures return a generic explanation.
-Settings can request just the local tool status.
+list and the speech libraries beside it. No other process starts.
 
 Only an explicit `--ping` requests a model response from the configured task
 provider. The Windows request skips redirects and retries, and goes through
@@ -1187,13 +1154,11 @@ provider. The Windows request skips redirects and retries, and goes through
 check says where that proxy is set, not its address or password. It never
 uses the Decision Model key. The check does not store keys or response bodies.
 
-Windows speech setup checks the installed speech libraries locally. A build
-without `native-runtime` checks the interpreter and package files in
-the checkout's `.venv` instead. Neither starts an interpreter to show status. When the user chooses Download, Windows speech setup fetches the
-existing pinned assets from GitHub over HTTPS. Redirects may go to
+Windows speech setup checks the installed speech libraries locally. When the user chooses Download, it fetches the
+pinned assets from GitHub over HTTPS. Redirects may go to
 `release-assets.githubusercontent.com` or `objects.githubusercontent.com`.
 [Your proxy](#a-proxy-between-this-pc-and-a-hosted-service) is used if one is set.
-The app checks the size and SHA-256 before extraction. It uses the existing
+The app checks the size and SHA-256 before extraction. It uses
 `~/.cache/vayun/voice/download.lock` and temporary `fetching-rs-*` folders
 under the same directory. An incomplete model moved aside during repair
 is kept under `preserved-fetching-rs-*`. Configured overrides are read-only.
@@ -1223,8 +1188,8 @@ driver is not unpacked or copied anywhere, and Doctor does not test it.
 
 ## Windows package contents
 
-The installer holds ten files: `vayun.exe`, `vayun-mcp.exe`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, and
-under `bridge` the provider list `providers.json`, `vayun_speech.dll`, `vayun_vision.dll`, `onnxruntime.dll` and
+The installer holds eight files: `vayun.exe`, `vayun-mcp.exe`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, and
+under `bridge` the provider list `providers.json`, `onnxruntime.dll` and
 `sherpa-onnx-c-api.dll`. The build stops when a different file would go into it.
 
 **The build** of the installer (not the app) downloads one file more than Cargo and npm do: the pinned wheel
@@ -1235,11 +1200,12 @@ do not ask it again. See [Build the installers](building.md#windows-setup-exe).
 
 ## Windows upgrades
 
-Versions before this one carried a Python runtime and a separate C# driver. When a newer version is installed over
+Earlier versions carried a Python runtime, two libraries for it and a separate C# driver. When a newer version is installed over
 one of them, or updates it, the [installer](../src-tauri/windows/installer-hooks.nsh) removes these in the installation
 folder:
 
-- Vayun's own Python files in `bridge\openskydive_bridge`, by name.
+- Vayun's own Python files in `bridge\openskydive_bridge` and the libraries `vayun_speech.dll` and `vayun_vision.dll`
+  there, by name.
 - The four driver programs and two lists in `bridge\windows-driver`, and the helper in `bridge\screen-stream-win`, by
   name.
 - The whole folder `bridge\runtime`: Python, its packages and **everything you added to it**, such as PyTorch for the
@@ -1346,7 +1312,7 @@ opening the local endpoint file. [Archived results](../qa/response/) include
 synthetic task timings, process counters and guard totals. These changes add
 no installed files, permissions, provider calls or network destinations.
 
-During normal use the native Drive preview reads existing settings before advancing a plan.
+During normal use Drive reads the saved settings before advancing a plan.
 It holds opaque request IDs, the current plan and a window observation in memory. A visual
 check temporarily decodes the PNG and keeps its digest and window title for comparison.
 The proxy uses the existing [decision model permissions and destinations](#decision-model-for-mcp-plans).
@@ -1366,20 +1332,20 @@ current target before accepting an action, even if the proposed title sounds har
 
 The bundle ID and keychain service are both `com.jirawatp.vayun`. Vayun does not import openSkydive
 settings or keychain entries. Provider environment variables can still be shared in a real session.
-A bridge launched from the app in Demo or with the [read-only task policy](task-policy.md) receives a
+On macOS and Linux a bridge launched from the app in Demo or with the [read-only task policy](task-policy.md) receives a
 limited environment without provider keys, Python path overrides, tracing variables or inherited HTTP proxies.
 The restricted profile also prevents the app from opening its MCP listener, recording history or polling updates.
 
 On Windows a [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
-bounds the lifetime of the Demo and restricted bridges and workers created in the job. The app attaches
-it after process creation, before sending any task. If attachment fails the app stops that bridge.
-Closing the job ends associated processes. This cannot prevent a process from reading files, opening
+bounds the lifetime of the driver process. The app attaches
+it after process creation, before sending any command. If attachment fails the app stops that process.
+Closing the job ends it. This cannot prevent a process from reading files, opening
 network connections or reaching the desktop. Neither the job nor Private mode provides an OS sandbox.
 Use a disposable VM with synthetic files, no shared clipboard and blocked egress when testing untrusted tasks.
 
 The [Windows scripted preview](building.md#windows-demo-preview) runs a fixed, simulated export
 in Rust. Opening the executable directly uses the same restricted entry point as the launcher.
-It ships without Python or desktop helpers. Its overlay has no settings writes, credential
+It ships without a desktop driver. Its overlay has no settings writes, credential
 commands, history storage, microphone, model connection, real desktop actions, update watcher
 or MCP listener. Use made-up requests only. WebView2 is still a system component and the
 preview does not apply an OS network sandbox.
@@ -1398,8 +1364,8 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   names and its number of open windows, not their window titles), and, when the request names one app, that app's
   accessibility text, read before the model asks for it. On macOS, with Cloud voice, a closed app a spoken request
   names may be opened for that read (`VAYUN_OPEN_FIRST=0` turns this off).
-  The Windows build without Python sends the names of running apps, or text of an app, only after a question for just that.
-  [Its own section](#hosted-task-models-in-the-native-windows-build) says what goes there.
+  On Windows the names of running apps, or text of an app, go only after a question for just that.
+  [Its own section](#hosted-task-models-on-windows) says what goes there.
   Only the provider you select gets these requests, at the address below, with the key from the variable named beside it:
 
   | Provider | Address | Key |
@@ -1418,13 +1384,13 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 - **Early start** (off by default; **Settings → Privacy and safety → Start while I am still speaking (experimental)** turns it
   on for Cloud voice, and `VAYUN_EARLY_START=1` for a bridge run without the app) sends your task model the words
   of a sentence while you still say it, from its first three words on, when no task runs. This includes words meant for
-  somebody else in the room: whether they were a request is decided only at the end of the sentence. On macOS, and on
-  Windows with a realtime task model, the bridge also reads the window in front at once and names that app to the model. The window's text goes to the model only after
+  somebody else in the room: whether they were a request is decided only at the end of the sentence. On macOS
+  the bridge also reads the window in front at once and names that app to the model. The window's text goes to the model only after
   the sentence proved to be a request. The model can ask to read an app before then, as in any task. When the
   sentence is over while the model still answers, it is asked again at once with the whole sentence. After a click that
   changed nothing, a "done" is asked about once more. With OpenRouter, an answer that takes over three seconds is asked for
   a second time. These requests go to the same provider and are paid for like any other.
-  **In the Windows build without Python your task model gets nothing before the sentence ends.** Half a sentence reads
+  **On Windows your task model gets nothing before the sentence ends.** Half a sentence reads
   no window, takes no picture and opens no question. If it was no request, your task model never hears of it. The voice
   service gets the same as without early start.
 - **A custom server** receives the same model requests, and `VAYUN_API_KEY` if it is set, at the address you enter.
@@ -1432,7 +1398,8 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 - **The Qwen brain** is off by default. Only **Settings → Models → How tasks run → Another realtime model → Qwen Omni (realtime)** turns
   it on in the app, never another agent, a shortcut or something said; it cannot be picked without the DashScope
   variables below, and it is never used in Private mode, where your configured model runs, or in Demo. A change applies from the
-  next task, and the panel shows which model a task uses. The app then hands `DASHSCOPE_API_KEY`,
+  next task, and the panel shows which model a task uses. On Windows it gets [what the question
+  names](#tasks-and-voice-on-windows). The rest of this item is about macOS and Linux. The app hands `DASHSCOPE_API_KEY`,
   `DASHSCOPE_REGION` and `DASHSCOPE_WORKSPACE_ID` from your environment or login shell to the bridge it starts; they
   are not written to any file. A bridge run on its own (QA) is turned on by `VAYUN_BRAIN=qwen-omni` instead.
   It replaces the jiuwen agent's configured model for desktop tasks. Each action of a task then sends
@@ -1460,8 +1427,7 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   picture switches of Cloud voice do not limit these screenshots. A typed task opens the session too, without microphone
   audio. Only your own speech can start, change, stop or approve a task: the bridge refuses these calls when they come
   from a turn about the screen. The actions stop at `VAYUN_BRAIN_CAP_USD`, and the voice has the hourly limit
-  described below. With early start on (not in the Windows build without Python, where the actions wait for the end of
-  the sentence), Google gets the names of the running apps with your
+  described below. With early start on, Google gets the names of the running apps with your
   first words, and the text and picture of the window in front only after the sentence proved to be a request. Up to 35
   seconds of the sentence you are saying are then kept in memory.
   When a sentence that started a task early ends, Google gets the text that your computer's recognizer heard. The audio is sent a second time only when
@@ -1484,7 +1450,7 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   environment, login shell or keychain when **Voice** or the setup window's voice page shows that provider, and when it
   starts the bridge with that voice saved. It looks up the Gemini key also when no voice is picked, at that start and as you open the bar. It hands them to the bridge after you click **Use this key**, **Save key** or,
   in setup, **Save and continue**, and a Gemini key you gave the app also when no voice is picked, except in Private mode. Your task model's key also works for the same company's voice.
-  The bridge sees every variable the app itself was started with, whatever you pick. The `native-runtime` app on Windows
+  The bridge sees every variable the app itself was started with, whatever you pick. The app on Windows
   has no bridge: it reads the key itself as voice connects and gives it to that provider only.
 - **The speech models for Cloud voice** are downloaded from `github.com` (which redirects to GitHub's file servers) when
   you click **Download**, and at no other time. The request has no key and nothing about you or your tasks. The files are
@@ -1558,7 +1524,7 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 - **Timing logs** are off unless `VAYUN_RUN_LOGS` explicitly names a folder. They can include the model ID,
   timings, token counts, generation IDs, action kinds and text lengths. Old files are pruned on a new run
   after seven days or at 2,000 files. Restrict access to the folder. The task policy disables these logs.
-  On Windows without Python they hold the same kinds of things, except token counts and generation IDs: the
+  On Windows they hold the same kinds of things, except token counts and generation IDs: the
   model's name, times, kinds of steps, who paused or resumed the task and the length of a request, a change or typed
   text. They hold no request, typed text, app or window name, picture or error text. Nothing is sent anywhere.
 - **Driver journal** recording on macOS and Linux is disabled by patch 0009 even if a directory is supplied. The bridge checks the
@@ -1617,7 +1583,7 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   Claude Code, Cursor and other compatible stdio clients connect through Vayun's MCP server.
   The server talks to the app through a socket on 127.0.0.1. Whatever clients get also goes to their
   own model provider. For any task an agent starts, every connected agent gets the step titles
-  (in the native Windows build the kind of step and what the task model or the driving agent calls it),
+  (on Windows the kind of step and what the task model or the driving agent calls it),
   any pending question, the reason for a pause and the summary or failure. Step titles and reasons
   are written from what is on your screen, so they can name what is
   there. An agent that drives also gets the screenshots and text its own steps return. Vayun's MCP server
@@ -1629,12 +1595,12 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   started yourself, an agent learns only that the task is working, waiting for you, paused or over. No agent gets
   the picture or window text shown with a question, where a guide mark sits on your screen, what voice heard, or
   the keys you use.
-  The bridge, which the Windows build without Python does not have, keeps conversation IDs for the 20 most recent
+  On macOS and Linux the bridge keeps conversation IDs for the 20 most recent
   Drive tasks in memory. If you continue one in Vayun, it becomes a local conversation. When an older ID has expired, a follow-up can include the
   previous request and summary supplied by the overlay, just as it can after a bridge restart.
   Closing a client releases its socket even when the app has no new events to send.
-  The MCP server runs in the Rust executable and starts no Python proxy. On macOS, Linux and in the
-  compatibility build the desktop app has a separate Python agent and driver. Other clients and the desktop app run separately.
+  The MCP server runs in the Rust executable and starts no Python proxy. On macOS and Linux
+  the desktop app has a separate Python agent and driver. Other clients and the desktop app run separately.
   **Settings → MCP connections → Ask in my MCP client first** is off by default. When you enable it, the client handling
   the request can present a plain-text permission question and return your decision for
   that step. Trust that client to ask you. Its response cannot establish that a person
@@ -1650,7 +1616,7 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   [Decision model for MCP plans](#decision-model-for-mcp-plans) is optional, with a built-in
   offline classifier and separately configured local or cloud services. Private mode keeps it off.
   [Drive input checks](mcp.md#moving-clicking-and-typing-with-drive) keep optional request IDs in the
-  calling MCP server's memory and salted input fingerprints in the active bridge task. No additional
+  calling MCP server's memory and salted input fingerprints in the active task. No additional
   file, service or permission is used. The checks inspect text already returned by the driver. A new
   observation after a handoff or uncertain input requests the complete result in the same view,
   which may include more text than a change-only response. The pause reason uses fixed wording
@@ -1869,4 +1835,4 @@ output. Disabling the switch drops late replies. A request already sent cannot b
     your computer, amounts and times only, in `live-voice-spend.jsonl` in Vayun's application data
     (`~/Library/Application Support/com.jirawatp.vayun/` on macOS), so a restart does not reset it.
   - If enabled, timing logs record that a sentence was heard and what was done, with text lengths and how loud it was,
-    never your words. The Windows build without Python writes nothing about a sentence.
+    never your words. On Windows they hold nothing about a sentence.

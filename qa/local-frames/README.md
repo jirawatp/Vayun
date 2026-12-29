@@ -30,7 +30,7 @@ The [job ledger](jobs.csv) records serial Windows Job Objects limited
 to 10% CPU and 1,920 MiB aggregate committed memory. The measurements
 use one test binary per run, a single test thread and the same staged
 Windows runtime. The Rust test profile had debug symbols disabled.
-The test controls are in [Settings](../../src-tauri/src/doctor/settings_bench.rs)
+The test controls were in `src-tauri/src/doctor/settings_bench.rs`, which is only in the history now,
 and [frame processing](../../src-tauri/src/native_agent/desktop/frame_bench.rs).
 Test output includes [before](before.txt) and [after](after.txt).
 Repeated samples run in-process. Neither fixture test captures the desktop.
