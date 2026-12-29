@@ -28,6 +28,8 @@ mod elements;
 #[cfg(test)]
 pub(super) mod joined;
 mod screen;
+#[cfg(test)]
+pub(crate) mod tally;
 pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The Windows desktop driver could not be started.";
@@ -627,9 +629,13 @@ impl Driver {
         let mut command = driver_command(exe, dir);
         check_cancel(cancelled)?;
         let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
+        #[cfg(test)]
+        tally::start(access);
         let job = crate::child_job::attach_or_stop(&mut child).map_err(|_| UNAVAILABLE)?;
         let input = child.stdin.take().ok_or(UNAVAILABLE)?;
         let output = child.stdout.take().ok_or(UNAVAILABLE)?;
+        #[cfg(test)]
+        let output = tally::Counted::new(output);
         let (requests, queue) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::sync_channel(1);
         let failures = tx.clone();
@@ -886,6 +892,8 @@ impl Driver {
             return Err(INVALID);
         }
         line.push(b'\n');
+        #[cfg(test)]
+        tally::sent(method, &request["params"], line.len());
         let mut motion = match &guard {
             Some(WriteGuard::Foreground(g)) => g.motion,
             _ => None,
@@ -950,7 +958,10 @@ impl Driver {
                     }
                     Incoming::Picker(_) => return Err(INVALID),
                 },
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    #[cfg(test)]
+                    tally::idle("reply");
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     self.unanswered = true;
                     return Err(UNAVAILABLE);

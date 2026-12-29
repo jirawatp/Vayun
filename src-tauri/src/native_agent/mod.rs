@@ -27,7 +27,7 @@ pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
-pub(crate) use desktop::synthetic_observation;
+pub(crate) use desktop::{synthetic_observation, tally};
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 // A reference table. The engine asks for every read and input instead.
@@ -610,7 +610,7 @@ impl Backend {
         #[cfg(test)]
         let watched = crate::accessibility::record::watched();
         #[cfg(all(test, windows))]
-        let (port, eye) = (fake_model::PORT.get(), locator::eye::EYE.get());
+        let (port, eye, counted) = (fake_model::PORT.get(), locator::eye::EYE.get(), tally::here());
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             #[cfg(test)]
             crate::accessibility::record::join(watched);
@@ -618,6 +618,7 @@ impl Backend {
             {
                 fake_model::PORT.set(port);
                 locator::eye::EYE.set(eye);
+                tally::join(counted);
             }
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
@@ -652,6 +653,8 @@ impl Backend {
                         match rx.recv_timeout(timeout) {
                             Ok(message) => message,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
+                                #[cfg(all(test, windows))]
+                                tally::idle("mailbox");
                                 monitor.poll(&mut engine);
                                 continue;
                             }

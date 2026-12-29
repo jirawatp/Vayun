@@ -124,7 +124,7 @@ fn clicks_that_the_model_proposes_make_no_accessibility_call() {
             json!({"done":"Clicked."}),
         ];
         world.again(|world| {
-            world.calls.streams();
+            world.streams();
             let server = world.model(&answers);
             world.task(
                 false,
@@ -141,7 +141,7 @@ fn clicks_that_the_model_proposes_make_no_accessibility_call() {
             world.pressed(&places, &told)?;
             assert!(told.contains("3 times") && told.contains("the click limit"), "{told}");
             world.stepped_aside(aside);
-            assert_eq!(world.calls.streams(), aside, "the stream belongs to an area alone");
+            assert_eq!(world.streams(), aside, "the stream belongs to an area alone");
             Ok(())
         });
         world.nobody_asked();

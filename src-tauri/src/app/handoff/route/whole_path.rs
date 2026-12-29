@@ -31,6 +31,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod counts;
 mod local_tools;
 
 const SEES: &str = "ollama/qwen3-vl:4b";
@@ -92,7 +93,8 @@ struct World {
     /// What the calling agent got.
     heard: Vec<Value>,
     app: Program,
-    calls: Recorder,
+    /// None where the programs may be asked.
+    calls: Option<Recorder>,
     _alone: Alone,
 }
 
@@ -108,7 +110,10 @@ fn agent(saved: &Settings) -> (Agent, mpsc::Receiver<String>) {
             fake: false,
             voiced: false,
             // The switch of the local tools goes with the stand-in for their model.
-            var: &|name| (EYE.get().is_some() && name == "VAYUN_NATIVE_LOCATOR").then(|| "1".into()),
+            var: &|name| {
+                let on = if EYE.get().is_some() { "1" } else { "0" };
+                (name == "VAYUN_NATIVE_LOCATOR").then(|| on.into())
+            },
         };
         super::choose(&ask, pick)
     };
@@ -160,7 +165,7 @@ impl World {
                 steps: Vec::new(),
                 heard: Vec::new(),
                 app: Program::named("app"),
-                calls,
+                calls: Some(calls),
                 saved,
                 _alone: alone,
             }
@@ -362,9 +367,17 @@ impl World {
         expected.iter().all(|line| times(line) == 1)
     }
 
+    fn calls(&self) -> Vec<Call> {
+        self.calls.as_ref().unwrap().calls()
+    }
+
+    fn streams(&self) -> usize {
+        self.calls.as_ref().unwrap().streams()
+    }
+
     /// The adapter and the window agree: nobody asked for anything.
     fn nobody_asked(&mut self) {
-        assert_eq!(self.calls.calls(), []);
+        assert_eq!(self.calls(), []);
         // Not even a call that went around the door would be missed here.
         assert_eq!(self.app.ask("asked"), "0");
     }
@@ -694,15 +707,15 @@ fn with_the_setting_off_the_same_steps_ask_the_app() {
     let app = world.app.app.clone();
     let code = |code: &str| json!({"title":"Go on","code":format!("computer.app({}).{code}", json!(app))});
     let (typed, read) = world.again(|world| {
-        world.calls.calls();
+        world.calls();
         let mut client = world.drives()?;
         let client = &mut client;
         world.call(client, "act", &code("read(view=\"image\")"), &[("image", FORM)])?;
         let (_, asked) = world.call(client, "act", &code("type_text(\"hi\")"), &[("type", FORM)])?;
         assert!(!asked[0].contains(FIELD), "{}", asked[0]);
-        let typed = world.calls.calls();
+        let typed = world.calls();
         world.call(client, "observe", &json!({"app":app}), &[("controls", FORM)])?;
-        Ok((typed, world.calls.calls()))
+        Ok((typed, world.calls()))
     });
     assert_eq!((typed, read), (vec![Call::Focus], vec![Call::Tree]));
 }

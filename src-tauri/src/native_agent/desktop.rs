@@ -50,6 +50,8 @@ pub(super) use takeover::Front;
 
 #[cfg(windows)]
 use crate::accessibility::Call;
+#[cfg(all(test, windows))]
+pub(crate) use driver::tally;
 #[cfg(windows)]
 use driver::Driver;
 #[cfg(windows)]
@@ -952,6 +954,8 @@ impl Desktop {
                 return Err(OURS);
             }
             std::thread::sleep(Duration::from_millis(10));
+            #[cfg(test)]
+            driver::tally::idle("bar");
         }
     }
 
