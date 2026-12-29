@@ -365,7 +365,7 @@ impl Desktop {
     /// The names of the running apps for a task that starts, or why there are none. Its driver goes on with the task.
     #[cfg(windows)]
     pub(super) fn names_at_start(&mut self, side: Side, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
-        self.names(side, Duration::from_secs(5), cancelled)
+        self.names(side, true, cancelled)
     }
 
     /// The start of a driver that nobody has used yet.
@@ -965,13 +965,20 @@ impl Desktop {
         self.driver.as_mut().ok_or(STALE)
     }
 
-    /// What the running apps are called, from the driver that this task keeps.
-    fn names(&mut self, side: Side, budget: Duration, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+    /// What the running apps are called, from the driver that this task keeps. `soon`: the task is about to start.
+    fn names(&mut self, side: Side, soon: bool, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
         if self.shared.is_some() {
             return Err(super::private_drive::REFUSAL);
         }
+        let budget = if soon {
+            Duration::from_secs(5)
+        } else {
+            crate::running_apps::TIMEOUT
+        };
         let until = Instant::now() + budget;
-        let names = self.open_driver(cancelled, side.access())?.names(until, cancelled);
+        let names = self
+            .open_driver(cancelled, side.access())?
+            .names(until, soon, cancelled);
         if names.is_err() {
             self.invalidate();
             // The task can do without them. A driver that still answered did not fail.

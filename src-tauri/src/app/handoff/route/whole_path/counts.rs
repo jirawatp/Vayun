@@ -28,7 +28,8 @@ fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 6]) {
     assert!(tally.all_ended(), "{name}: a driver outlives its task");
     let counts = ["title", "capture", "elements", "execute"].map(|line| tally.count(line));
     let [looked, pictures, controls, inputs] = counts;
-    let spent = [tally.starts(), tally.count("list"), looked, pictures, controls, inputs];
+    let lists = tally.count("names") + tally.count("list");
+    let spent = [tally.starts(), lists, looked, pictures, controls, inputs];
     assert_eq!(spent, expected, "{name}: {:?}", tally.lines);
     assert_eq!(tally.count("hello"), tally.starts());
     // One operation for each of the rest, except that the lines of a look-up belong together.

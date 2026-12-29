@@ -143,7 +143,11 @@ mod tests {
             let names = desktop.names_at_start(side, &Arc::default());
             assert!(names.is_ok(), "{side:?}: {names:?}");
             assert!(desktop.connected() && counted.starts() == 1);
-            assert_eq!(counted.0.lock().unwrap().count("list"), 1);
+            // Only a task that starts does without a name that takes long.
+            let asked = || ["names", "list"].map(|line| counted.0.lock().unwrap().count(line));
+            assert_eq!(asked(), [1, 0]);
+            assert!(desktop.app_names(side, &Arc::default()).is_ok());
+            assert_eq!((asked(), counted.starts()), ([1, 1], 1));
             // Its worker has one place for as long as it lives. A driver for another one is no use to it.
             let other = if side == Side::Front { Side::Direct } else { Side::Front };
             let mut desktop = warm(side);

@@ -95,6 +95,7 @@ pub(super) fn sent(method: &str, params: &Value, bytes: usize) {
     let line = match (method, params["query"]["kind"].as_str()) {
         ("hello", _) => "hello",
         ("begin", _) => "begin",
+        ("inspect", Some("applications")) if params["query"]["soon"] == true => "names",
         ("inspect", Some("applications")) if params["query"].get("windowTitle").is_none() => "list",
         ("inspect", Some("applications")) => "title",
         ("inspect", Some("windowCatalogue")) => "windows",

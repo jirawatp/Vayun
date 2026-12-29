@@ -275,8 +275,13 @@ fn directory(session: &str) -> Value {
     json!({"session":session, "instance":null, "rootWindow":null, "surface":null, "node":null, "capture":null})
 }
 
-fn names_query(session: &str, operation: &str) -> Value {
-    json!({"operation":operation, "target":directory(session), "query":{"kind":"applications"}})
+/// `soon`: a task that is about to start waits for them. It can do without a name that takes long.
+fn names_query(session: &str, operation: &str, soon: bool) -> Value {
+    let mut query = json!({"kind":"applications"});
+    if soon {
+        query["soon"] = json!(true);
+    }
+    json!({"operation":operation, "target":directory(session), "query":query})
 }
 
 fn single_left(intent: &Value, session: &str) -> bool {
@@ -724,19 +729,19 @@ impl Driver {
         cancelled: &Arc<AtomicBool>,
     ) -> Result<Vec<String>> {
         let until = Instant::now() + budget;
-        Self::connect_until(exe, cancelled, Access::Metadata, Some(until))?.names(until, cancelled)
+        Self::connect_until(exe, cancelled, Access::Metadata, Some(until))?.names(until, false, cancelled)
     }
 
     /// The names of the running apps and nothing else: no title, window or picture. Only this call may ask for them,
     /// whatever else the connection may do.
-    pub(super) fn names(&mut self, until: Instant, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+    pub(super) fn names(&mut self, until: Instant, soon: bool, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
         if self.access.pinned_foreground() || self.scope.is_some() {
             return Err(INVALID);
         }
         self.until = Some(until);
         let target = self.directory();
         let names = self.begin(&target, None, cancelled).and_then(|operation| {
-            let params = names_query(&self.session, &operation);
+            let params = names_query(&self.session, &operation, soon);
             self.naming.store(true, Ordering::Release);
             let reply = self.request("inspect", params, None, cancelled);
             self.naming.store(false, Ordering::Release);
@@ -847,9 +852,11 @@ impl Driver {
         check_cancel(cancel)?;
         let hello = method == "hello";
         let names = self.naming.load(Ordering::Acquire)
-            && params["operation"]
-                .as_str()
-                .is_some_and(|operation| params == names_query(&self.session, operation));
+            && params["operation"].as_str().is_some_and(|operation| {
+                [false, true]
+                    .map(|soon| names_query(&self.session, operation, soon))
+                    .contains(&params)
+            });
         if self.access == Access::Background && !names && !background::permits(method, &params) {
             return Err(INVALID);
         }

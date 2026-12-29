@@ -327,7 +327,11 @@ impl Session {
                 cx.windows.titled(text(query, "windowTitle")?, &request)?
             }
             "applications" => {
-                fields(query, &["kind"], &[])?;
+                // `soon`: whoever asks can do without a name that takes long.
+                let query = fields(query, &["kind"], &["soon"])?;
+                if query.contains_key("soon") {
+                    flag(query, "soon")?;
+                }
                 cx.windows.running(&request)?
             }
             "windowCatalogue" => {

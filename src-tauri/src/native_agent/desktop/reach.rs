@@ -157,7 +157,7 @@ impl Desktop {
             script.calls.push("list".into());
             return Ok(script.names.clone());
         }
-        self.names(side, crate::running_apps::TIMEOUT, cancelled)
+        self.names(side, false, cancelled)
     }
 }
 
@@ -286,7 +286,7 @@ impl Desktop {
         Err("Waiting for a window requires Windows.")
     }
 
-    fn names(&mut self, _: Side, _: Duration, _: &Arc<AtomicBool>) -> Result<Vec<String>> {
+    fn names(&mut self, _: Side, _: bool, _: &Arc<AtomicBool>) -> Result<Vec<String>> {
         Err("The list of running apps requires Windows.")
     }
 }
