@@ -43,14 +43,14 @@ impl Planner {
                 Request::Picture(shown) => {
                     assert_ne!(to, To::ThisPc);
                     note(true, shown.body.to_string());
-                    shown.expect.read(&content)
+                    shown.expect.read(&content).or_else(|| nothing(&content))
                 }
                 Request::LocalVisual(wire, frame) => {
                     assert_eq!(to, To::ThisPc);
                     note(frame.is_some(), String::from_utf8(wire).unwrap());
                     let reply = json!({"choices":[{"finish_reason":"stop",
                         "message":{"role":"assistant","content":content}}]});
-                    decode_local(reply.to_string().as_bytes(), frame)
+                    decode_local(reply.to_string().as_bytes(), frame).or_else(|| nothing(&content))
                 }
                 Request::Lookup(body) => {
                     assert_eq!(to, To::ThisPc);
@@ -62,7 +62,7 @@ impl Planner {
                 request => {
                     let (body, expect) = request.text()?;
                     note(false, body.to_string());
-                    expect.read(&content)
+                    expect.read(&content).or_else(|| nothing(&content))
                 }
             }
             .ok_or(INVALID)

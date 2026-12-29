@@ -1,7 +1,7 @@
 //! A dry run: at most one approved look at an app, then one plan to read. Only
 //! words to show leave the plan parser. There is no executable action,
 //! position or consent token in them.
-use super::{parse_json, plain, valid_action, visual, Conversation, Planner, Turn, Value, READ_FIRST};
+use super::{parse_json, plain, valid_action, visual, Conversation, Planner, Turn, Value, ANSWER_BYTES, READ_FIRST};
 use crate::native_agent::{desktop::Desktop, private_drive, title as words};
 
 /// What the model may still answer with, and what it has of the app.
@@ -180,7 +180,7 @@ pub(super) fn decode(content: &str, ask: &Ask) -> Option<Turn> {
     }
     if let Some(answer) = map.get("done") {
         let text = answer.as_str()?;
-        return (plain(text, 1024) && !directional_override(text)).then(|| Turn::Done(text.trim().to_owned()));
+        return (plain(text, ANSWER_BYTES) && !directional_override(text)).then(|| Turn::Done(text.trim().to_owned()));
     }
     if let Some(action) = map.get("action") {
         return (ask.look == Look::Open && read(action, only)).then(|| Turn::Action(action.clone()));
@@ -414,7 +414,7 @@ mod tests {
         for text in ["", "  ", "data:image/png;base64,AA", "\u{202e}hidden", "abc\u{0}"] {
             assert!(decode(&json!({"done":text}).to_string()).is_none());
         }
-        assert!(decode(&json!({"done":"x".repeat(1025)}).to_string()).is_none());
+        assert!(decode(&json!({"done":"x".repeat(ANSWER_BYTES + 1)}).to_string()).is_none());
         assert!(decode(&json!({"done":"answer","plan":[read()]}).to_string()).is_none());
     }
 

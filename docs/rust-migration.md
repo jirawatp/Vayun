@@ -887,7 +887,7 @@ In addition to clicks and focused keys or text, a local visual model can
 suggest a scroll or drag. Both require a named app and a current approved
 image for that proposal. The worker checks the image dimensions, scroll
 direction and page count or both drag endpoints. It presents the exact
-action before dispatch. Text-only and cloud planners reject these gestures.
+action before dispatch. A planner without pictures rejects these gestures.
 The existing driver checks foreground identity, pixels and focus again
 before dispatch. An interruption revokes pending work. The planner
 allows 90 seconds per call within 15 minutes of work. A question that waits
@@ -911,8 +911,8 @@ type, key, scroll and wait proposals. Every step needs a title and a
 check for a changed image or newly visible text. All input targets
 must have exact, unique labels that are already visible. The desktop rejects ambiguous
 labels, arbitrary code, coordinates, supplied element numbers and
-unverified actions. It does not offer this response format to Handoff,
-Drive, cloud, text-only or preview workers.
+unverified actions. In the isolated build a hosted model of the bar and a local
+visual Handoff can propose such a plan too. Text-only, background and preview workers cannot.
 
 1. The user decides whether to allow a separate local OCR read.
    The foreground window identifier and image digest must still match
@@ -931,9 +931,9 @@ Drive, cloud, text-only or preview workers.
    image to continue. A pause or an edit discards pending proposals.
    Resume starts with a fresh image request.
 
-The original 16-turn limit includes local proposals. With one initial
-image read and no other steps, there is room for up to six steps,
-seven local checks, a final image and the final response. Each wait
+The limit of 40 turns includes local proposals. A plan has up to seven
+steps. Each takes two turns, one for the input or wait and one for its
+check, so near the end of the limit a plan has to be shorter. Each wait
 uses the same budget as an input, keeps the original task deadline
 and loses its timer on interruption. The
 [synthetic comparison](../qa/windows-runtime/bar-plan.md) describes
@@ -1342,7 +1342,7 @@ disabled selection takes precedence.
   preference on. Use a task model that accepts images: a keyless local Ollama or LM Studio one, a
   hosted or custom one, Qwen Omni or Streaming. The model can propose an image read and a left click using
   that image. The worker pins window identity across the task. In Private mode it takes only a window of the
-  picked app. There is no batch, note sharing or remote start. The next request
+  picked app. There is no batch or remote start. The next request
   can continue the last one. It asks again, naming the previous request and
   summary, and starts with no picture, pinned window or used edit. The
   next step after input is a separate approval to verify by image.
@@ -1549,8 +1549,8 @@ question chooses the display and says that everything visible there is shared.
 The question of a click names the program of the window under the point. The app
 and the driver prove that window again before the click. A planner with
 pictures names it `*whole screen*`, which no app can be called. Text, keys,
-scrolls and drags without an app still go to the window in front. The default
-Windows build still reads only the window in front.
+scrolls and drags without an app still go to the window in front. A build without
+`native-runtime` still reads only the window in front.
 
 The earlier [foreground check](../qa/foreground/README.md) exercised real
 input on an earlier build. These new measurements use synthetic observations.
@@ -1819,13 +1819,22 @@ interface and JSON output. See [destinations and data](privacy.md#optional-rust-
 
 One worker owns the request, deadline and action history. The budget is
 40 turns, 90 seconds per turn, 15 minutes of model and driver time per plan and
-4 KiB per answer. A reply with its thinking can have 256 KiB. The numbers in the
+4000 bytes for the words of a final answer. A reply with its thinking can have 256 KiB. The numbers in the
 questions come from [one file](../src-tauri/src/native_agent/planner/limits.rs).
 The connection timeout is 3 seconds for loopback and 15 seconds for
 hosted HTTPS, within the same turn. A denial (403) and missing resource
 (404) produce separate fixed messages. Provider error bodies stay out
 of task events. A text-only task may finish without a desktop action.
-Each reply must contain one proposal or a final answer. The driver requires
+Each reply must contain one proposal or a final answer. A step that is not
+allowed ends the task. An answer that proposes nothing, such as plain words or
+a broken object, does not. Nothing is done, the model is told so with its next
+request, and Vayun asks before it looks at the app again. If nothing was looked
+at yet, it asks before the model is asked again. The fourth such answer or
+refused step in a row ends the task, and each request counts. A guide looks
+again within the yes for its looks. A dry run ends. A text that is too long to
+show in one question goes back to the model with the reason in the same way.
+In a background window the model then gets the new look without the reason.
+The driver requires
 a fresh read of the named app for input. A later read is mandatory before
 another input or a final answer. Changing providers or the active task
 key, enabling Private mode or disabling MCP cancels the cloud task. There is no automatic
@@ -1888,6 +1897,9 @@ input was used. See [what is sent](privacy.md#window-pictures-for-hosted-models)
 
 ### Windows foreground Agent preview
 
+This section is about a build from source without `native-runtime`. The
+installed app runs every task in Rust. There this switch turns tasks off.
+
 The [Rust task backend](../src-tauri/src/native_agent/mod.rs) can now run
 inside the desktop app. To exercise a reviewed development build on Windows,
 exit Vayun first and set `VAYUN_NATIVE_AGENT=1` only in the environment of
@@ -1896,7 +1908,7 @@ the switch to return to the standard backend. This is not enabled by an update.
 
 - The app chooses the backend before interpreter discovery or provider key
   lookup. An unsupported request stops without switching engines or retrying
-  input. The normal desktop backend, voice, setup, and the installer still
+  input. The normal desktop backend, voice and setup of such a build still
   depend on the Python runtime.
 - For Drive, Codex or another harness plans the task. The app parses the
   existing MCP action subset as data, including literal read calls used by

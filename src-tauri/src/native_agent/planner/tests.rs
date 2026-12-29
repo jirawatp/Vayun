@@ -561,3 +561,25 @@ impl Planner {
         (p, read)
     }
 }
+
+#[test]
+fn only_a_code_block_around_the_whole_answer_is_taken_off() {
+    let read = r#"{"action":{"version":1,"kind":"read","app":"Notes"}}"#;
+    for text in [
+        format!("```json\n{read}\n```"),
+        format!("\n```\n{read}\n```\n"),
+        format!("```{read}```"),
+    ] {
+        assert!(matches!(turn(&answer(&text)), Some(Turn::Action(_))), "{text}");
+    }
+    for text in [
+        format!("Here it is:\n```json\n{read}\n```"),
+        format!("```json\n{read}\n```\nDone."),
+        format!("```json\n{read}\n```\n```json\n{read}\n```"),
+        format!("```python\n{read}\n```"),
+        "``````".into(),
+        "```".into(),
+    ] {
+        assert!(turn(&answer(&text)).is_none(), "{text}");
+    }
+}

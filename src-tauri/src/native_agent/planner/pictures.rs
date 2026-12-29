@@ -5,7 +5,7 @@
 use super::{
     batch, dry, failure::TOO_LARGE, guide, instructions, interrupted, numbered, parse_json, proposal_with, restart,
     screen, visual, AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, WindowList, INVALID,
-    LOCAL, READ_FIRST, STOPPED,
+    LOCAL, READ_FIRST, STEP_BYTES, STOPPED,
 };
 use crate::native_agent::hosted;
 use crate::picture::{encode, Fit, Map, Recipe, Refused, Source};
@@ -306,7 +306,7 @@ impl Seen {
             let there = |at, axis: usize| self.points.there(at, axis).filter(|at| *at < u64::from(size[axis]));
             return guide::decode(content, &self.frame.app, there).or_else(|| proposal_with(content, |_| false));
         }
-        if content.len() > 8192 {
+        if content.len() > STEP_BYTES {
             return None;
         }
         let mut root = parse_json(content.as_bytes())?;

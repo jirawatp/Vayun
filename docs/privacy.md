@@ -451,12 +451,12 @@ answer or summary. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns these MCP tasks off,
 and Vayun then gives that as the reason. In Private mode the provider also gets the name of the app you picked.
 
 After a task in the personal bar, also one that you stopped or that failed, a separate
-approval can send the latest request and its summary with a new
-request to the hosted model, including Qwen Omni.
-These fields can contain text from the earlier task. The question says when earlier requests or the
-titles of their steps go along, and which model had them if it was another one:
-[what the bar keeps for that](#windows-setup-and-local-previews). Earlier images, what was read in a
-window and permissions for input do not go along. The new turn has the limits of its mode.
+approval can send its request and summary with a new
+request to the hosted provider and model you saved, including Qwen Omni.
+These fields can contain text from the earlier task. Up to seven requests before it and
+the titles of the steps that ran [can go along](#bar-conversation), and the question says so.
+Earlier images, notes, window text and permissions for input do not. The new turn has the
+limits of its mode. If you changed the model since, the question names the one that had the conversation.
 
 The [directed background option](rust-migration.md#directed-background-input-on-windows)
 can capture a covered window. A silent MCP client can receive approved images
@@ -692,7 +692,8 @@ window was read yet, asks again to send the same data and says how many
 requests are left. If a step could have sent input when it was cut, the model
 is told not to repeat it. If a step was refused before any input, the model
 gets the reason in fixed words and may propose a new read, at most three
-times in a row.
+times in a row. The same goes for an answer of the model that proposes nothing:
+its next request says so in fixed words, and nothing of that answer is kept.
 
 A change you type or say while a bar task runs is shown in full in a new
 question that names the model. It reaches the model only after you allow it,
@@ -795,8 +796,9 @@ the built-in provider list, except for the address of your own server.
 In Act up to 40 requests may incur charges. Each includes instructions, the
 model, the goal and up to 12 recent actions with brief results. This can include
 typed text, keys, coordinates, app names, a window number, dimensions and
-foreground status. Captures stay local. This planner receives no image,
-OCR output or accessibility tree. It disables redirects and automatic
+foreground status. In the compatibility build captures stay local, and this planner receives no image,
+OCR output or accessibility tree. In the build without Python it gets
+[pictures or the text of the window](#window-pictures-for-hosted-models) you approved. It disables redirects and automatic
 retries, and goes through [your proxy](#a-proxy-between-this-pc-and-a-hosted-service)
 if one is set. OpenAI requests set `store` to false. Provider policies
 still apply. A list of running app names goes to the provider only after
@@ -831,7 +833,8 @@ The temporary directory is removed on normal exit. The separate
 [synthetic bridge check](../qa/bench_native_agent.py) writes only counters,
 timings and runtime labels under `build/`.
 
-The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend.
+The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend in a build from source without
+`native-runtime`. In the installed Windows app it turns tasks off.
 It does not change your saved settings. Drive asks before sharing a foreground
 window image and a short caption with the requesting MCP client. Each proposed
 input has a separate question. The exact input in that question is confined
@@ -1147,6 +1150,7 @@ your new goal. This goes to the same local service. The two prior text
 fields can contain sensitive information. The new turn sends no previous
 images, window text, notes or permission.
 
+<a id="bar-conversation"></a>
 The bar's worker keeps the last conversation in memory so that a later
 request can go on from all of it. It keeps each request, how it ended, its
 mode and the title and app of each step that ran, or that you did in a guide, for up to eight requests:
@@ -1907,4 +1911,4 @@ output. Disabling the switch drops late replies. A request already sent cannot b
     your computer, amounts and times only, in `live-voice-spend.jsonl` in Vayun's application data
     (`~/Library/Application Support/com.jirawatp.vayun/` on macOS), so a restart does not reset it.
   - If enabled, timing logs record that a sentence was heard and what was done, with text lengths and how loud it was,
-    never your words.
+    never your words. The Windows build without Python writes nothing about a sentence.

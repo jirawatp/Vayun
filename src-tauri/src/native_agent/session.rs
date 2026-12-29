@@ -1936,7 +1936,7 @@ impl<F: Fn(String)> Engine<F> {
             Ok(Turn::LocateForPlan(query)) => self.propose_lookup(task, query, true),
             #[cfg(all(windows, feature = "native-runtime"))]
             Ok(Turn::Tool(tool)) => self.begin_tool(task, tool, cancelled),
-            Ok(Turn::Batch(_) | Turn::Titled(..)) => self.refuse(task, None, INVALID),
+            Ok(Turn::Batch(_) | Turn::Titled(..) | Turn::Garbled) => self.refuse(task, None, INVALID),
             Ok(Turn::Waiting) => {
                 if !self.bar_plans(task)
                     || !input_monitor::armed()
@@ -1970,10 +1970,7 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 self.offer(task, None, None, data, cancelled)
             }
-            Err(note) => {
-                self.end(task, note);
-                false
-            }
+            Err(reason) => self.unused_answer(task, reason, cancelled),
         }
     }
 
@@ -2239,10 +2236,10 @@ impl<F: Fn(String)> Engine<F> {
         let step = step.or(own.as_ref());
         let kind = data["kind"].as_str().unwrap_or("");
         if !Desktop::supports(&data) {
-            return self.refuse(task, id.as_deref(), Self::unsupported(&data));
+            return self.not_sent(task, id.as_deref(), Self::unsupported(&data), cancelled);
         }
         if code.len() > 4096 && matches!(kind, "type" | "paste") {
-            return self.refuse(task, id.as_deref(), LONG);
+            return self.not_sent(task, id.as_deref(), LONG, cancelled);
         }
         if code.len() > 4096
             || code
@@ -2454,8 +2451,10 @@ impl<F: Fn(String)> Engine<F> {
         // action parser separately limits the input in UTF-16 code units.
         let question = question + &self.walk_question(task, target) + self.dry_look_note();
         if question.len() > 4096 {
-            let long = matches!(kind, "type" | "paste");
-            return self.refuse(task, id.as_deref(), if long { LONG } else { INVALID });
+            if matches!(kind, "type" | "paste") {
+                return self.not_sent(task, id.as_deref(), LONG, cancelled);
+            }
+            return self.refuse(task, id.as_deref(), INVALID);
         }
         let op = Operation {
             stream,
