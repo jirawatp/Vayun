@@ -45,7 +45,8 @@ impl Planner {
         {
             return Err(INVALID);
         }
-        self.next_with(None, None, cancelled, async |client, destination, request, flag| {
+        let link = self.link.shared();
+        self.next_with(None, None, cancelled, async |_, destination, request, flag| {
             let (Destination::Local(_), Request::LocalVisual(wire, None)) = (destination, request) else {
                 return Err(LOCAL);
             };
@@ -64,7 +65,7 @@ impl Planner {
             let fixture: Option<Result<Turn, &'static str>> = None;
             let result = match fixture {
                 Some(value) => value?,
-                None => ask(client, destination, Request::Json(body), flag).await?,
+                None => ask(&link, destination, Request::Json(body), flag).await?,
             };
             match &result {
                 Turn::Done(_) => Ok(result),

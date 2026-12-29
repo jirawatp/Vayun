@@ -2,7 +2,7 @@
 //! asked, how it ended and the titles of the steps that ran. It holds no
 //! picture, window text, target or permission and never leaves memory. A model
 //! gets it only after a question that names the model and what goes along.
-use super::planner::preview_goal;
+use super::planner::{link, preview_goal};
 use crate::backend::Invocation;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -205,7 +205,14 @@ impl Seat {
         self.used = true;
         let mut place = open(&self.shelf);
         self.cleared = place.cleared;
-        let kept = place.kept.take().filter(|kept| kept.is(command))?;
+        let kept = place.kept.take().filter(|kept| kept.is(command));
+        drop(place);
+        // The connection of that turn stays only with the same worker and the same model.
+        link::begin(
+            kept.as_ref()
+                .is_some_and(|kept| kept.owner == self.id && kept.recipient == launch.env),
+        );
+        let kept = kept?;
         let from = (!kept.recipient.is_empty() && kept.recipient != launch.env).then(|| {
             let part = |key| kept.recipient.iter().find(|(name, _)| name == key);
             match (part("VAYUN_PROVIDER"), part("VAYUN_MODEL")) {
@@ -234,6 +241,7 @@ impl Seat {
     fn put(&self, recipient: &Recipient, task: &str, turns: Vec<Exchange>, last: Option<Exchange>, runs: bool) {
         let mut place = open(&self.shelf);
         let last = last.filter(|_| place.cleared == self.cleared);
+        let over = last.as_ref().is_none_or(|last| !runs && last.summary == STOPPED);
         place.kept = last.map(|last| Kept {
             owner: self.id,
             task: task.into(),
@@ -241,15 +249,21 @@ impl Seat {
             turns: joined(turns, last),
             runs,
         });
+        drop(place);
+        if over {
+            link::close();
+        }
     }
 
     pub(super) fn forget(&self) {
+        link::close();
         open(&self.shelf).kept = None;
     }
 
     /// The person pressed Stop just as this worker ended the task. The page says it was stopped, so that is how it
     /// ended here too. A stop for anything else leaves nothing.
     pub(super) fn stopped_late(&self, task: &Value) {
+        link::close();
         let mut place = open(&self.shelf);
         place.kept = place
             .kept

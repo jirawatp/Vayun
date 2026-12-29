@@ -648,10 +648,12 @@ impl Backend {
                 engine.numbers = numbers;
                 engine.door = door;
                 loop {
-                    let message = if let Some(timeout) = monitor.timeout(&engine) {
+                    let timeout = monitor.timeout(&engine).into_iter().chain(planner::link::waits()).min();
+                    let message = if let Some(timeout) = timeout {
                         match rx.recv_timeout(timeout) {
                             Ok(message) => message,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
+                                planner::link::expire();
                                 monitor.poll(&mut engine);
                                 continue;
                             }
@@ -668,6 +670,7 @@ impl Backend {
                     monitor.accept(&mut engine, message);
                 }
             }));
+            planner::link::close();
             done.store(true, Ordering::Release);
             on_exit();
         })?;

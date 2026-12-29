@@ -2,7 +2,7 @@
 //! shown.rs adds the picture of one approved window. Each origin is
 //! admitted separately. A task, command or model answer can neither pick the
 //! address nor supply a key: both come from the Core's own settings.
-use super::{failure, interrupted, parse_json, receive, said, Expect, Turn, INVALID, STOPPED, UNAVAILABLE};
+use super::{failure, interrupted, link::Link, parse_json, receive, said, Expect, Turn, INVALID, STOPPED, UNAVAILABLE};
 #[cfg(windows)]
 use crate::brain::Brain;
 pub(super) use crate::decision::Reach;
@@ -157,7 +157,7 @@ impl Route {
 
     pub(super) async fn ask(
         &self,
-        client: &Client,
+        link: &Link,
         body: Value,
         expect: &Expect,
         cancelled: &AtomicBool,
@@ -168,7 +168,8 @@ impl Route {
             return Err(STOPPED);
         }
         let key = self.permitted(find(self.provider))?;
-        self.send(client, body, expect, cancelled, key).await
+        let client = link.client_for(key.as_deref())?;
+        self.send(&client, body, expect, cancelled, key).await
     }
 
     async fn send(

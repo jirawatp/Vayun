@@ -2,7 +2,7 @@
 //! and the turns of session.py. The model asks for a read that the policy lists, or it answers. Its requests go to
 //! the address that the policy names and never carry a key. The session asks the person before anything new is sent.
 use super::{
-    client, content, instructions, interrupted, interruptible,
+    client, connection_budget, content, instructions, interrupted, interruptible,
     limits::{Clock, HISTORY, HISTORY_BYTES, MAX_TURNS},
     local, options, parse_json, plain, preview_goal, runtime, timeout, Client, Destination, Duration, Instant,
     Invocation, Url, VecDeque, WindowImage, WindowList, INVALID, LIMIT, LOCAL, STOPPED, UNAVAILABLE,
@@ -85,7 +85,7 @@ impl Talk {
             .map_err(|_| UNAVAILABLE)?;
         let client = {
             let _context = runtime.enter();
-            client(&Destination::Local(url.clone()))?
+            client(connection_budget(&Destination::Local(url.clone())))?
         };
         let call = |view: &ReadView| {
             json!({"action":{"version":1,"kind":"read","app":policy.app(),"view":view.name()}}).to_string()
