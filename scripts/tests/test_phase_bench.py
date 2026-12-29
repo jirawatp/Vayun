@@ -4,6 +4,7 @@ The end-to-end part runs the real workloads against the Python MCP server and wo
 counters are invented. It checks the protocol and the bookkeeping. It measures nothing.
 """
 
+import ast
 import asyncio
 import ctypes as ct
 from contextlib import redirect_stderr, redirect_stdout
@@ -116,14 +117,62 @@ class Plan(unittest.TestCase):
         for name in rules.WORKLOADS:
             self.assertIn(name, text)
         self.assertIn("Live models", text)
+        self.assertRegex(text, r"question .* 1 metric   a question")
+        self.assertIn("Before the first block of a workload each build is started once, the end build first", text)
 
         code = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import phase_bench; phase_bench.main(['plan']); "
                 "assert not {'phase_windows', 'phase_workloads'} & set(sys.modules)")
         subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "qa")], capture_output=True, timeout=60, check=True)
 
     def test_the_time_counts_the_gaps_that_no_work_fills(self):
-        for name, gaps in (("mcp-drive", 1), ("desktop-demo", 2)):
-            self.assertEqual(kit.minutes([name], 5) * 60, 20 * (gaps * kit.GAP_S + rules.WORKLOADS[name].seconds))
+        # The run before the first block has no warm start, and `window` never has one.
+        for name, gaps, untimed in (("mcp-drive", 1, 1), ("desktop-demo", 2, 2), ("window", 1, 2), ("question", 1, 1)):
+            self.assertAlmostEqual(kit.minutes([name], 5) * 60, 20 * (gaps * kit.GAP_S + rules.WORKLOADS[name].seconds)
+                                   + 2 * untimed * kit.GAP_S)
+
+    def test_the_guide_gives_the_times_of_the_plan(self):
+        text = (ROOT / "qa/windows-runtime/phase-bench.md").read_text(encoding="utf8")
+        evenings = re.findall(r"@Run ((?:--only \S+ +)+)# about ([\d.]+) hours?", text)
+        told = [(re.findall(r"--only (\S+)", only), float(hours)) for only, hours in evenings]
+        self.assertEqual(sorted(name for names, _ in told for name in names), sorted(rules.WORKLOADS))
+        for names, hours in told:
+            self.assertAlmostEqual(kit.minutes(names, kit.BLOCKS) / 60, hours, delta=0.06, msg=names)
+        whole = re.search(r"about ([\d.]+) hours for the seven workloads\s+of Phase 1 and ([\d.]+) hours", text)
+        phase_1 = [name for name, work in rules.WORKLOADS.items() if not work.needs]
+        for names, hours in ((phase_1, whole[1]), (rules.WORKLOADS, whole[2])):
+            self.assertAlmostEqual(kit.minutes(names, kit.BLOCKS) / 60, float(hours), delta=0.06)
+
+    def test_the_digest_of_the_kit_covers_every_file_it_imports(self):
+        """Also what is imported late, or only on Windows, so the sources are read and nothing is run."""
+        roots = [ROOT / "qa", ROOT / "scripts", ROOT / "bridge"]
+
+        def files(module, base):
+            parts = module.split(".")
+            for n in range(1, len(parts) + 1):  # A package runs its own file before the module in it.
+                path = base.joinpath(*parts[:n])
+                yield from (found for found in (path.with_suffix(".py"), path / "__init__.py") if found.is_file())
+
+        waiting, seen = [ROOT / "qa/phase_bench.py"], set()
+        while waiting:
+            path = waiting.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf8"))):
+                if isinstance(node, ast.Import):
+                    names, bases = [alias.name for alias in node.names], roots
+                elif isinstance(node, ast.ImportFrom):
+                    module = node.module or ""
+                    names = [module, *(f"{module}.{alias.name}".lstrip(".") for alias in node.names)]
+                    bases = [path.parents[node.level - 1]] if node.level else roots
+                else:
+                    continue
+                waiting += [found for name in names if name for base in bases for found in files(name, base)]
+        seen = {path.relative_to(ROOT).as_posix() for path in seen}
+        self.assertLessEqual({"bridge/openskydive_bridge/session.py", "qa/bench_remote_demo.py"}, seen)
+        self.assertLessEqual(seen, set(kit.kit_files()))
+        self.assertIn("bridge/openskydive_bridge/providers.json", kit.kit_files())  # Read by the import of a module.
+        self.assertTrue(all((ROOT / name).is_file() for name in kit.kit_files()))
 
     def test_the_table_for_the_owner_names_every_metric_and_the_work_that_gives_it(self):
         text = (ROOT / "qa/windows-runtime/phase-bench.md").read_text(encoding="utf8")
@@ -209,9 +258,12 @@ class Session(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.out = Path(folder.name)
         self.builds = [built("before", "a"), built("after", "b")]
-        self.calls = []
+        self.calls, self.untimed = [], []
 
-    async def measure(self, kind, build, home, host, pacer, *, stage):
+    async def measure(self, kind, build, home, host, pacer, *, stage, untimed):
+        if untimed:
+            self.untimed.append(build.label)
+            return dict(net_remote=0, leftover=0)
         self.calls.append(build.label)
         stage("paced work")
         if build.label == "after" and len(self.calls) == 6:
@@ -237,6 +289,37 @@ class Session(unittest.TestCase):
         rows = rules.compare(*self.saved())["rows"]
         self.assertIn(("mcp-drive", "failed_runs", rules.FAIL), {(r["workload"], r["metric"], r["verdict"]) for r in rows})
 
+    def test_each_build_is_started_once_before_the_first_block_as_before_every_other_block(self):
+        order = []
+
+        async def noted(kind, build, *args, stage, untimed):
+            order.append((build.label, untimed))
+            return dict(net_remote=0, leftover=0)
+
+        self.run_session(["mcp-drive"], measure=noted)
+        first, *blocks = [order[n:n + 4] for n in (0, 2, 6)]
+        self.assertEqual(first[:2], [("after", True), ("before", True)])
+        self.assertEqual([label for label, _ in first[:2]], [label for label, _ in blocks[0][2:]])
+        self.assertFalse(any(untimed for block in blocks for _, untimed in block))
+        for report in self.saved():
+            entry = report["workloads"]["mcp-drive"]
+            self.assertEqual(entry["untimed"], [dict(ok=True, metrics=dict(net_remote=0, leftover=0))])
+            self.assertEqual((len(entry["runs"]), report["protocol"]["untimed_starts"]), (4, 1))
+
+    def test_a_failure_before_the_first_block_counts_and_the_blocks_still_run(self):
+        async def first_fails(kind, build, *args, stage, untimed):
+            stage("cold start")
+            if untimed and build.label == "after":
+                raise TimeoutError
+            return dict(net_remote=0, leftover=0)
+
+        self.run_session(["mcp-drive"], measure=first_fails)
+        entry = self.saved()[1]["workloads"]["mcp-drive"]
+        self.assertEqual(entry["untimed"], [dict(ok=False, stage="cold start", error="TimeoutError", metrics={})])
+        self.assertEqual(len(entry["runs"]), 4)
+        row = next(row for row in rules.compare(*self.saved())["rows"] if row["metric"] == "failed_runs")
+        self.assertEqual((row["verdict"], row["reference"], row["end"]), (rules.FAIL, 0, 1))
+
     def test_a_report_holds_no_path_and_no_name(self):
         self.run_session(["mcp-drive"])
         for name in ("before", "after"):
@@ -261,8 +344,9 @@ class Session(unittest.TestCase):
             self.run_session(["mcp-handoff"], 1)
 
     def test_a_build_that_never_works_ends_the_workload_after_one_block(self):
-        async def broken(kind, build, *args, stage, **more):
-            self.calls.append(build.label)
+        async def broken(kind, build, *args, stage, untimed):
+            if not untimed:
+                self.calls.append(build.label)
             if build.label == "after":
                 raise OSError("private text")
             return {}
@@ -308,7 +392,9 @@ class Session(unittest.TestCase):
         self.assertEqual((run["ok"], run["stage"], run["error"]), (False, "idle", "TimeoutError"))
 
     def test_stopping_the_kit_does_not_hide_a_run_that_failed(self):
-        async def stopped(kind, build, *args, **more):
+        async def stopped(kind, build, *args, untimed, **more):
+            if untimed:
+                return dict(net_remote=0, leftover=0)
             self.calls.append(build.label)
             if len(self.calls) == 3:
                 raise asyncio.CancelledError
@@ -320,6 +406,13 @@ class Session(unittest.TestCase):
             self.run_session(["mcp-drive"], measure=stopped)
         self.assertEqual([report["interrupted"] for report in self.saved()],
                          [[dict(workload="mcp-drive", runs=1, failed=0)], [dict(workload="mcp-drive", runs=1, failed=1)]])
+
+        async def at_once(kind, build, *args, untimed, **more):
+            raise ValueError if untimed and build.label == "after" else asyncio.CancelledError
+
+        with self.assertRaises(asyncio.CancelledError):  # Before the first block it does not hide one either.
+            self.run_session(["worker"], measure=at_once)
+        self.assertEqual(self.saved()[1]["interrupted"][1:], [dict(workload="worker", runs=0, failed=1)])
 
     def test_the_driver_alone_has_no_counterpart_before_phase_1(self):
         self.builds[0] = self.builds[0]._replace(python=ROOT)
@@ -541,10 +634,10 @@ class Workloads(unittest.TestCase):
         exe.chmod(0o755)
         self.build = SimpleNamespace(label="reference", folder=ROOT, exe=exe, python=sys.executable)
 
-    def measure(self, name, **odd):
-        return self.measure_kind(short(workloads.KINDS[name]), **odd)
+    def measure(self, name, untimed=False, **odd):
+        return self.measure_kind(short(workloads.KINDS[name]), untimed, **odd)
 
-    def measure_kind(self, kind, **odd):
+    def measure_kind(self, kind, untimed=False, **odd):
         self.host, self.pacer, self.stages = Computer(**odd), Pacer(), []
         self.host.window = bench_window.BenchWindow(Refused, (sys.executable, "-B", STAND_INS, "window",
                                                              self.home.parent / "screen"))
@@ -553,7 +646,7 @@ class Workloads(unittest.TestCase):
             try:
                 return await asyncio.wait_for(workloads.measure(
                     kind, self.build, self.home, self.host, self.pacer, idle=0, settle=0,
-                    stage=self.stages.append), 60)
+                    stage=self.stages.append, untimed=untimed), 60)
             finally:
                 await self.host.window.close()
 
@@ -618,6 +711,21 @@ class Workloads(unittest.TestCase):
         values = self.check("question")
         self.assertEqual(len(values["shown_ms"]), 8)
         self.assertEqual(self.stages, ["cold start", "questions"])
+
+    @WITH_MCP
+    def test_the_start_before_the_first_block_opens_everything_once_and_gives_no_times(self):
+        base = self.home.parent
+        for name, launches in (("mcp-drive", 1), ("desktop-demo", 2), ("window", 2), ("question", 1), ("worker", 1)):
+            with self.subTest(name), TemporaryDirectory(dir=base) as home:
+                self.home = Path(home) / "home"
+                self.home.mkdir()
+                self.assertEqual(self.measure(name, untimed=True), dict(leftover=0, net_remote=0))
+                self.assertEqual(self.pacer.launches, launches)
+                self.assertLessEqual(set(self.stages), set(rules.STAGES))
+                # The first look at a window opens the driver, so it belongs to what is loaded here.
+                self.assertIn("questions" if name == "question" else "requests", self.stages)
+                self.assertNotIn("paced work", self.stages)
+                self.assertTrue(all(job.closed and not job.pids() for job in self.host.jobs))
 
     def test_the_only_look_that_gets_a_yes_is_the_one_at_the_test_window(self):
         head = "Vayun needs your permission for this step.\n\n"

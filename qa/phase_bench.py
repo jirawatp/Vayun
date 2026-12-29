@@ -43,8 +43,12 @@ WATCH_S = 5  # As often as the other Windows test runners look at the memory of 
 # Everything that decides what is measured. Two reports with another version of any of these are not comparable.
 KIT = ("qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_workloads.py", "qa/phase_windows.py", "qa/bench_mcp_batch.py",
        "qa/bench_mcp_decision.py", "qa/bench_mcp_drive.py", "qa/bench_mcp_handoff.py", "qa/bench_native_agent.py",
-       "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "scripts/test_windows.py", "bridge/tests/fake_app.py",
-       "qa/phase_page.py", "qa/bench_window.py", "qa/bench-window/main.rs", "qa/bench-window/Cargo.lock")
+       "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "qa/profile_mcp_session.py", "scripts/test_windows.py",
+       "qa/phase_page.py", "qa/bench_window.py", "qa/bench-window/main.rs", "qa/bench-window/Cargo.toml",
+       "qa/bench-window/Cargo.lock", "bridge/tests/__init__.py", "bridge/tests/fake_app.py", "bridge/tests/test_driving.py",
+       "bridge/tests/test_window_frames.py")
+# The scripted app of `mcp-decision` comes from the bridge's tests, and through them from most of the bridge.
+KIT_FOLDERS = ("bridge/openskydive_bridge", "bridge/tests/mcp_reference")
 
 
 class Build(NamedTuple):
@@ -92,20 +96,34 @@ def open_build(text):
     return Build(label, folder, exe, python, identity, sizes)
 
 
+def kit_files():
+    found = (path.relative_to(ROOT).as_posix() for folder in KIT_FOLDERS for path in (ROOT / folder).rglob("*")
+             if path.suffix in (".py", ".json"))
+    return sorted({*KIT, *found})
+
+
 def protocol(uncapped=False):
     kit = hashlib.sha256()
-    for name in KIT:
-        kit.update((ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
-    return dict(kit=kit.hexdigest(), gap_s=GAP_S, cpu_percent=100 if uncapped else 10, memory_mib=1920)
+    for name in kit_files():
+        text = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+        kit.update(f"{name}\n{hashlib.sha256(text).hexdigest()}\n".encode())
+    return dict(kit=kit.hexdigest(), untimed_starts=1, gap_s=GAP_S, cpu_percent=100 if uncapped else 10,
+                memory_mib=1920)
 
 
 def minutes(names, blocks):
-    """The work of a run lasts longer than one gap, so its warm start waits for nothing. Every other start does."""
+    """The work of a run lasts longer than one gap, so its warm start waits for nothing. Every other start does.
+
+    An untimed run has no warm start, and what it does after its last start fits into the gap.
+    """
     return sum((max(1, work.launches - 1) * GAP_S + work.seconds) * blocks * len(rules.ORDER)
+               + (work.launches - ("start_warm_ms" in work.metrics)) * GAP_S * len(rules.UNTIMED)
                for work in map(rules.WORKLOADS.get, names)) / 60
 
 
 def plan(names, blocks, uncapped=False):
+    print("Before the first block of a workload each build is started once, the end build first. "
+          "These times are not used. A failure counts.")
     print(f"{blocks} blocks per workload. A block is four runs: reference, end, end, reference.")
     print("Each run: cold start, idle, paced work, the same work back to back, cancel, stop, reconnect, close, warm start.")
     print(f"At least {GAP_S} s between two program starts. CPU {'without a cap' if uncapped else '10%'}, "
@@ -113,7 +131,8 @@ def plan(names, blocks, uncapped=False):
     for name in names:
         work = rules.WORKLOADS[name]
         note = f" Only if both builds know {work.needs}." if work.needs else ""
-        print(f"{name:<13} about {minutes([name], blocks):4.0f} min  {len(work.metrics)} metrics  {work.about}.{note}")
+        metrics = f"{len(work.metrics):>2} metric{'s' if len(work.metrics) != 1 else ' '}"
+        print(f"{name:<13} about {minutes([name], blocks):4.0f} min  {metrics}  {work.about}.{note}")
     print(f"\nTogether about {minutes(names, blocks) / 60:.1f} hours. "
           "Workloads can be run on different evenings with --only and the same --out.")
     print("\nNot covered, so still open after a clean result:")
@@ -191,28 +210,37 @@ async def session(builds, names, blocks, host, pacer, out, reports, kinds, measu
                 report["no_counterpart"][name] = rules.NO_COMMAND
             save(out, reports, private)
             continue
-        identifier, runs = secrets.token_hex(16), [[] for _ in builds]
+        identifier, untimed, runs = secrets.token_hex(16), [[] for _ in builds], [[] for _ in builds]
         done = 0
-        order = [side for side in rules.ORDER if side < len(builds)]
+        first, order = ([side for side in sides if side < len(builds)] for sides in (rules.UNTIMED, rules.ORDER))
         try:
+            for side in first:
+                untimed[side].append(await one(kinds[name], builds[side], host, pacer, measure, untimed=True))
+                print(f"{name} before the first block, {builds[side].label}, times not used: {ended(untimed[side][0])}",
+                      flush=True)
             for block in range(blocks):
                 for slot, side in enumerate(order):
                     run = await one(kinds[name], builds[side], host, pacer, measure)
                     runs[side].append(dict(block=block, slot=slot, **run))
                     print(f"{name} block {block + 1} of {blocks}, run {slot + 1} of {len(order)}, {builds[side].label}: "
-                          + ("ok" if run["ok"] else f"FAILED at {run['stage']} ({run['error']})"), flush=True)
+                          f"{ended(run)}", flush=True)
                 done += 1
                 if block == 0 and any(not any(run["ok"] for run in part) for part in runs):
                     print(f"{name}: a build failed every run of the first block. Going on would only repeat that")
                     break
         except BaseException:
-            for report, part in zip(reports, runs):
-                report["interrupted"].append(dict(workload=name, runs=len(part), failed=sum(not run["ok"] for run in part)))
+            for report, start, part in zip(reports, untimed, runs):
+                failed = sum(not run["ok"] for run in start + part)
+                report["interrupted"].append(dict(workload=name, runs=len(part), failed=failed))
             save(out, reports, private)
             raise
-        for report, part in zip(reports, runs):
-            report["workloads"][name] = dict(session=identifier, blocks=done, runs=part)
+        for report, start, part in zip(reports, untimed, runs):
+            report["workloads"][name] = dict(session=identifier, blocks=done, untimed=start, runs=part)
         save(out, reports, private)
+
+
+def ended(run):
+    return "ok" if run["ok"] else f"FAILED at {run['stage']} ({run['error']})"
 
 
 async def opened(host, names, work):
@@ -239,14 +267,15 @@ async def watched(work, headroom):
         await asyncio.wait({task})  # It still has to end what it started.
 
 
-async def one(kind, build, host, pacer, measure):
+async def one(kind, build, host, pacer, measure, untimed=False):
     where = ["start"]
     folder = ROOT / "build"
     folder.mkdir(exist_ok=True)
     # A browser of the app can hold a file of its profile for a moment longer than the app lives.
     with tempfile.TemporaryDirectory(prefix="vayun-phase-", dir=folder, ignore_cleanup_errors=True) as home:
         try:
-            metrics = await watched(measure(kind, build, Path(home), host, pacer, stage=where.append), host.headroom)
+            metrics = await watched(measure(kind, build, Path(home), host, pacer, stage=where.append, untimed=untimed),
+                                    host.headroom)
             return dict(ok=True, metrics=metrics)
         except host.refused:  # The computer is out of room. That says nothing about the build.
             raise

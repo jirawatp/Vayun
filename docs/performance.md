@@ -54,8 +54,17 @@ itself, with invented counters. No measurement of a real pair exists yet.
 **What it runs.** A block is four runs: original, end, end, original. A PC that slowly gets warmer or busier then hits
 both builds alike. The default is five blocks per workload. Each run starts in a new settings folder and goes through a
 cold start, 10 idle seconds, the same work at a fixed pace, the same work back to back, cancel, stop, a lost connection, a
-close and a warm start. "Cold" means a new process and a new profile. The file cache of Windows is not emptied. Program
-starts are at least 31 seconds apart.
+close and a warm start. Program starts are at least 31 seconds apart.
+
+Before the first block of each workload the kit starts each build once, up to its first requests, and uses none of the
+times. After a restart the first program also loads what both builds share: parts of Windows, the browser and the files
+that Windows then keeps in memory. Neither build pays for that in a measured run. The end build goes first, as in the last
+two runs of a block, so the first block follows the same as every other block. What goes wrong in these two starts counts:
+a failure, a process left behind and a connection past this computer. The kit prints them, and each report holds its own
+one under `untimed`.
+
+So "cold" means a new process and a new profile on a PC where this build ran before. The file cache of Windows is not
+emptied. The first start after a restart takes longer, and the kit does not measure it.
 
 | Workload | What runs | At `70aabdfa` |
 |---|---|---|
@@ -105,9 +114,6 @@ default, and four are the least for a verdict. With 52 to 73 rows in most worklo
   without that one limit, into reports of its own. `summary` puts its times next to the others.
 - Two runs of the same program differ too. `run --itself` puts one build in both places and shows by how much, for every
   metric. That is never a verdict, and it does not soften one: the rule stays the same.
-- The first run after a restart is always one of the original build. Windows and the browser then load parts that later
-  runs find in memory. One slow run of ten cannot make a `pass` by itself, but it makes one by chance about twice as
-  likely, 4% instead of 2% for a time that did not change. Read a narrow `pass` of a start with that in mind.
 - `cpu_active_percent` and `gpu_active_percent` are taken at a fixed pace. Back to back, a faster build would look busier
   because it finishes more. When a build cannot keep the pace, both are `missing`.
 - Windows adds up CPU time in steps of about 16 ms. A small program can show 0 for its start or its idle window. Only a
