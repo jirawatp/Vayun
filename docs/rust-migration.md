@@ -50,8 +50,9 @@ names. See the [offline checks](../qa/windows-runtime/migration-11.md).
 
 The checkout includes a [Rust Windows job runner](../native/guard/README.md).
 Each invocation limits a single process tree and checks resource headroom.
-After bootstrapping it, native checks and builds can run under the same
-limits without the checkout interpreter. Do not run jobs in parallel.
+After bootstrapping it, native checks can run under the same limits
+without the checkout interpreter. Do not run jobs in parallel. Building the
+app takes more memory than a job allows.
 
 The two pinned speech libraries come from
 [`provision-windows-native-deps.ps1`](../scripts/provision-windows-native-deps.ps1). With `-Name native-deps-01` it
