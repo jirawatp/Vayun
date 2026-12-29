@@ -386,7 +386,7 @@ impl Desktop {
             let pin = self.background_pin.as_deref();
             let request = previous.request(profile, pin, data)?;
             let size = previous.size();
-            let before = *previous.image.fingerprint();
+            let before = previous.image.clone();
             let driver = self.driver.as_mut().ok_or(STALE)?;
             let target = previous.proof.binding().clone();
             let mut shown = false;
@@ -394,9 +394,9 @@ impl Desktop {
             let result = match request {
                 Request::Control { mark, act, .. } => driver
                     .act_directed(previous.proof, profile, pin, (&mark, act), cancel)
-                    .map(|(frame, confirmed)| {
+                    .map(|(image, confirmed)| {
                         shown = confirmed;
-                        frame
+                        image
                     }),
                 Request::Pointer(ref pointer) => {
                     let proved = pointer
@@ -421,7 +421,7 @@ impl Desktop {
             // difference as success of the requested task or retry it.
             let note = if shown {
                 "Windows reports that the control now has the requested state. Read again to verify the result."
-            } else if after.image.fingerprint() != &before {
+            } else if !after.matches(&before) {
                 "The background window changed after dispatch. Read again to verify the result."
             } else {
                 "No visible change after dispatch. Do not repeat the action. Read again to verify."
@@ -597,7 +597,7 @@ impl Desktop {
         check_cancel(cancel)?;
         match lines.and_then(|lines| visual::Index::new(lines, size)) {
             Ok(index) => {
-                let mut text = index.render_background(app, serial, image.fingerprint());
+                let mut text = index.render_background(app, serial, image.fingerprint()?);
                 if self.driver.as_ref().is_some_and(Driver::lists) {
                     text = visual::noted(&text, self.door);
                 }

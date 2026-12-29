@@ -325,9 +325,36 @@ fn a_request_must_name_the_target_of_its_operation() {
         bad[key] = value;
         assert_eq!(desk.code(Method::Capture, bad), Code::InvalidRequest, "{key}");
     }
+    for digest in [
+        json!(null),
+        json!(true),
+        json!(""),
+        json!("Only"),
+        json!("png"),
+        json!(["only"]),
+    ] {
+        let mut bad = capture(&window);
+        bad["digest"] = digest;
+        assert_eq!(desk.code(Method::Capture, bad), Code::InvalidRequest);
+    }
     let mut desktop = capture(&window);
     desktop["kind"] = json!("desktop");
     assert_eq!(desk.code(Method::Capture, desktop), Code::UnsupportedOperation);
+}
+
+/// A picture of a display is always looked at.
+#[test]
+fn only_a_window_has_a_digest() {
+    let mut desk = Desk::new(false);
+    let operation = desk.read(&nothing());
+    let mut capture = json!({"operation": operation, "target": nothing(), "kind": "display",
+        "display": "nowhere", "maxDimension": 1280});
+    let reply = desk.call(Method::Capture, capture.clone()).unwrap();
+    assert!(reply["image"]["stopReasons"].is_array(), "{reply}");
+    for digest in ["beside", "only"] {
+        capture["digest"] = json!(digest);
+        assert_eq!(desk.code(Method::Capture, capture.clone()), Code::InvalidRequest);
+    }
 }
 
 #[test]

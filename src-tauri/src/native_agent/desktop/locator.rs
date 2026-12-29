@@ -143,13 +143,12 @@ impl Live {
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<()> {
-        let (_, frame) = self
-            .driver
-            .locator_sample(&self.window, app, Some(&self.binding), cancel, deadline)?;
-        if !unchanged(&self.image, &frame.image, first_id) {
+        let seen = (&self.binding, &self.image);
+        let image = self.driver.locator_again(&self.window, app, seen, cancel, deadline)?;
+        if !unchanged(&self.image, &image, first_id) {
             return Err(STALE);
         }
-        self.image = frame.image;
+        self.image = image;
         active(cancel, deadline)
     }
 }

@@ -67,7 +67,7 @@ fn an_act_task_with_two_inputs() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("act", &world, &tally, [1, 1, 5, 5, 5, 3, 2]);
+    costs("act", &world, &tally, [1, 1, 5, 5, 3, 3, 2]);
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn a_drive_session() {
         world.call(client, "finish", &json!({"summary":"Done"}), &[])?;
         Ok(tally::take(&tally))
     });
-    costs("drive", &world, &tally, [1, 1, 5, 5, 5, 0, 2]);
+    costs("drive", &world, &tally, [1, 1, 5, 5, 3, 0, 2]);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn a_background_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("background", &world, &tally, [1, 1, 14, 7, 7, 3, 2]);
+    costs("background", &world, &tally, [1, 1, 14, 7, 3, 3, 2]);
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn a_private_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("private", &world, &tally, [1, 0, 5, 5, 5, 3, 2]);
+    costs("private", &world, &tally, [1, 0, 5, 5, 3, 3, 2]);
 }
 
 #[test]

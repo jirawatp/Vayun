@@ -6,7 +6,7 @@
 //! approved input. What a request may do is decided here. The areas below do
 //! the work and check the window, the point and the desktop themselves.
 use super::{
-    capture::{self, display::Screens, registry::Captures},
+    capture::{self, digest, display::Screens, registry::Captures, Want},
     directed,
     directory::{
         self,
@@ -346,7 +346,11 @@ impl Session {
     }
 
     fn capture(&mut self, params: &Value, request: &Request) -> Result<Value> {
-        let map = fields(params, &["operation", "target", "kind", "maxDimension"], &["display"])?;
+        let map = fields(
+            params,
+            &["operation", "target", "kind", "maxDimension"],
+            &["display", "digest"],
+        )?;
         let max = integer(map, "maxDimension", 1, 4096)?;
         let request = self.enter(map, &map["target"], request)?;
         let Self { open, cx, .. } = self;
@@ -355,6 +359,12 @@ impl Session {
         if !matches!(kind, "window" | "display") {
             return Err(Failure::unsupported("only one window or one display can be captured"));
         }
+        let want = match map.get("digest").map(Value::as_str) {
+            None => Want::Picture,
+            Some(Some(digest::BESIDE)) => Want::Both,
+            Some(Some(digest::ONLY)) => Want::Digest,
+            Some(_) => return Err(Failure::invalid("a digest is wanted beside the picture or alone")),
+        };
         let reply = match (open, kind, named) {
             (
                 Some(Operation {
@@ -364,7 +374,7 @@ impl Session {
                 }),
                 "window",
                 None,
-            ) if !map.contains_key("display") => capture::window(cx, binding, max as u32, &request)?,
+            ) if !map.contains_key("display") => capture::window(cx, binding, max as u32, want, &request)?,
             (
                 Some(Operation {
                     target: Target::Directory,
@@ -373,7 +383,7 @@ impl Session {
                 }),
                 "display",
                 Some(name),
-            ) => capture::display::whole(cx, name, max as u32, &request)?,
+            ) if want == Want::Picture => capture::display::whole(cx, name, max as u32, &request)?,
             _ => {
                 return Err(Failure::invalid(
                     "a capture needs a read of one window, or of one display by its name",

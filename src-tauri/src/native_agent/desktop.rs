@@ -775,7 +775,7 @@ mod frame_bench;
 #[cfg(any(windows, test))]
 mod protocol;
 #[cfg(test)]
-pub(crate) use protocol::read_capture;
+pub(crate) use protocol::{read_capture, still_shows};
 // Both sides of the region stream use it. The driver's stream mode writes what
 // the area mode of `watch_and_click` reads.
 #[cfg(any(test, windows))]
@@ -897,7 +897,7 @@ impl Desktop {
         if !Foreground::overlay_active() {
             seen.window.check()?;
         }
-        Ok((self.serial, *seen.image.fingerprint()))
+        Ok((self.serial, *seen.image.fingerprint()?))
     }
 
     pub(super) fn batch_point(&self, action: &Value) -> Result<[i32; 2]> {
@@ -1243,7 +1243,7 @@ impl Desktop {
                 );
                 match scan {
                     Ok(index) => {
-                        let mut text = index.render(name, self.serial, image.fingerprint());
+                        let mut text = index.render(name, self.serial, image.fingerprint()?);
                         if recognized || self.door.closed() {
                             text = visual::noted(&text, self.door);
                         }
@@ -1314,7 +1314,7 @@ impl Desktop {
             }
             seen.image
         } else {
-            let image = driver.capture(&target, cancel)?.image;
+            let image = driver.capture_again(&target, &seen.image, cancel)?;
             if !image.matches(&seen.image) {
                 return Err("Window pixels or geometry changed since the approved read. Read it again.");
             }

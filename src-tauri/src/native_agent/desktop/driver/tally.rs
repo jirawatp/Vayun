@@ -17,7 +17,7 @@ pub(crate) struct Tally {
     drivers: Vec<u32>,
     pub(crate) sent: usize,
     pub(crate) got: usize,
-    /// Pictures that a driver had to pack.
+    /// Pictures that a driver had to pack. The others were only compared.
     pub(crate) packed: usize,
     /// How often a wait ended without anything to do, by its place.
     pub(crate) idle: BTreeMap<&'static str, usize>,
@@ -110,7 +110,7 @@ pub(super) fn sent(method: &str, params: &Value, bytes: usize) {
     };
     note(|tally| {
         tally.lines.push(line);
-        tally.packed += usize::from(line == "capture");
+        tally.packed += usize::from(line == "capture" && params["digest"] != "only");
         tally.sent += bytes;
     });
 }
