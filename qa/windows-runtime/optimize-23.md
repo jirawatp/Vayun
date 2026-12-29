@@ -33,7 +33,7 @@ nine) had 32 modules in a driver that had answered, and 43 without it. Start, th
 | Metric | Phase | Before | After | How measured | Still to confirm on Windows |
 | --- | --- | ---: | ---: | --- | --- |
 | Drivers started for one Act, Guide, Drive or Background task without a local search or clicking run | 2 | 2 | 1 | `whole_path::counts` with the real driver process | Task Manager during a task |
-| Yes to a ready driver and the names of the apps, ms | 2 | 844.9 | 14.6 | Median of 25 under Wine | Time from Allow to the first step |
+| Yes to a ready driver and the names of the apps, ms | 2 | 376 and 387 | 11 and 6 | Medians of two runs of 15 under Wine, taken again in the review. The first figures, 844.9 and 14.6, did not come out again | Time from Allow to the first step |
 | Driver after the end of a task | 2 | up to 60 s | ends with it | The same tests | Task Manager after a task |
 | First list of apps, slow shell or none, ms | 2 | 1,000 or 2,500 | 180 | Clock of a test | First task after a restart, with a store app open |
 | Reads of the pipe for a picture of 1.3 MB | 2 | 160 | 21 | Counted by a test | `observe_new_ms` of the workload `window` in the kit |
@@ -65,6 +65,12 @@ The outputs of the picture loops are the same bytes, but for the PNG, which hold
 | Locator: matrix product of 64 words, ms | 1, 2 | 1,581 | 70.1 | Small program, alternating | The same |
 | Locator: attention over 1,024 patches, ms | 1, 2 | 3,101 | 1,321 | Small program, alternating | The same |
 | Locator: pointer head over 256 patches, ms | 1, 2 | 3,376 | 450 | Small program, alternating | The same |
+
+The review wrote new programs for the largest of these gains and took the median of 9 rounds in turn. All of them hold, and
+the three of the locator are smaller there. 128 patches took 495.5 and then 62.7 ms, 64 words 1,349 and 71.9 ms, and the
+pointer head, with a hidden layer of 3,072, 3,524 and 584 ms. Making a window smaller took 33.7 and 12.1 ms, from 4K 88.7
+and 31.6 ms, and packing another picture of 1280x720 62.7 and 29.4 ms. The results of the loops had the same hash, and the
+PNG was smaller than before.
 
 ### Voice
 
