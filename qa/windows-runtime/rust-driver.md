@@ -22,7 +22,7 @@ with [Vayun's patch 0002](../../scripts/computer-use-patches/). It is
 Apache-2.0. Every ported file says so at the top and is listed in
 [`adapted-code.json`](../../scripts/adapted-code.json). The region stream
 is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
-has about 14,800 lines without its tests. The C# folder has 41,335.
+has about 15,000 lines without its tests. The C# folder has 41,335.
 
 There is one Windows app, and it holds no code for the C# driver.
 
@@ -230,9 +230,9 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target, the app | Passed |
 | Clippy, Windows GNU target with the MCP launcher and the demo, and Linux | Passed |
-| Application library under Wine | 2,545 passed, 24 ignored |
-| Application library on Linux | 1,545 passed, 7 ignored |
-| Script tests | 397 run, 7 skipped, none failed |
+| Application library under Wine | 2,581 passed, 24 ignored |
+| Application library on Linux | 1,565 passed, 7 ignored |
+| Script tests | 401 run, 7 skipped, none failed |
 
 The numbers are of the build that has the driver, the lists of controls, the
 local tools, visible pixels only, the whole screen, store apps, work beside

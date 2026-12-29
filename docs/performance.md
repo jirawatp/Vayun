@@ -323,12 +323,12 @@ They are not the sizes of the Windows release, which another linker makes.
 
 | Bytes | 70aabdfa | 1914c1e5 | 609ebea | With the steps below |
 | --- | ---: | ---: | ---: | ---: |
-| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,280,448 |
-| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,276,352 |
-| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,024 |
+| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,326,016 |
+| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,277,376 |
+| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,022 |
 
 The last column also has the other changes listed in [optimize-23.md](../qa/windows-runtime/optimize-23.md). Together they
-change the size by less than 2 KB.
+add about 45 KB to `vayun.exe`.
 70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
 The linker for Windows drops unused functions by itself, so the difference is smaller there. Real Windows builds had
 15,017,472 bytes for `vayun.exe` of 70aabdfa ([record](../qa/handoff/70aabdfa.json)), 14,888,960 shortly before 1914c1e5 and

@@ -16,12 +16,12 @@ has its numbers and how they were taken in its message (`git log 609ebea..`).
 
 | Metric | Phase | Before | After | How measured | Still to confirm on Windows |
 | --- | --- | ---: | ---: | --- | --- |
-| `vayun.exe`, bytes | 1 | `70aabdfa`: 19,021,824 | 10,280,448 | Cross build of each source with its own official options and pages, stripped | Size of `src-tauri\target\release\vayun.exe` after `scripts\build-exe.ps1` |
-| `vayun.exe`, bytes | 2 | `1914c1e5`: 19,731,456 | 10,280,448 | The same | The same |
-| `vayun-mcp.exe`, bytes | 2 | `1914c1e5`: 18,328,576 | 2,276,352 | The same | Size of `vayun-mcp.exe` from the same build |
+| `vayun.exe`, bytes | 1 | `70aabdfa`: 19,021,824 | 10,326,016 | Cross build of each source with its own official options and pages, stripped | Size of `src-tauri\target\release\vayun.exe` after `scripts\build-exe.ps1` |
+| `vayun.exe`, bytes | 2 | `1914c1e5`: 19,731,456 | 10,326,016 | The same | The same |
+| `vayun-mcp.exe`, bytes | 2 | `1914c1e5`: 18,328,576 | 2,277,376 | The same | Size of `vayun-mcp.exe` from the same build |
 | Pages built into the program, bytes | 1, 2 | 399,364 | 323,656 | `du -sb dist` | None, the files are the same |
-| Whole installation, bytes | 1 | 513,444,569 | about 39,116,000 | [Record](agent-deps-size.json) of an installed app two days newer than `70aabdfa`, with the same recipe for its Python; sum of the files of today, with the programs of the cross build | `disk_bytes` of the kit |
-| Whole installation, bytes | 2 | 46,203,848 | about 39,116,000 | Record of the last Windows package before `1914c1e5`; the same sum | The same |
+| Whole installation, bytes | 1 | 513,444,569 | about 39,162,000 | [Record](agent-deps-size.json) of an installed app two days newer than `70aabdfa`, with the same recipe for its Python; sum of the files of today, with the programs of the cross build | `disk_bytes` of the kit |
+| Whole installation, bytes | 2 | 46,203,848 | about 39,162,000 | Record of the last Windows package before `1914c1e5`; the same sum | The same |
 | Files of the installation | 1, 2 | 33,405 and 17 | 8 | The same records | The same |
 
 **On a PC the two programs got less smaller than the first three rows say.** The linker for Windows leaves out unused
@@ -32,7 +32,7 @@ are 4.6 to 4.7 MB and 0.7 MB below that, not 9 and 16 MB. No Windows build of to
 
 Both programs passed the checks of `scripts/windows-artifact.ps1` in PowerShell 7 and started under Wine: the
 offline probe of the driver, and the tool lists of the MCP server in its three modes.
-The library tests also pass under Wine when they are built with the options of the scripts (2,569 names, 24 of them
+The library tests also pass under Wine when they are built with the options of the scripts (2,605 names, 24 of them
 ignored).
 The release loads nine system libraries at their first use. A build that imitates this (`dlltool --output-delaylib` for the same
 nine) had 32 modules in a driver that had answered, and 43 without it. Start, three empty reads and end took 191 and not
@@ -46,8 +46,12 @@ nine) had 32 modules in a driver that had answered, and 43 without it. Start, th
 | Yes to a ready driver and the names of the apps, ms | 2 | 376 and 387 | 11 and 6 | Medians of two runs of 15 under Wine, taken again in the review. The first figures, 844.9 and 14.6, did not come out again. The person takes longer to answer than the driver to start | Time from Allow to the first step |
 | Drivers started for four tasks of a connected agent in a row | 2 | 1 | 1 | The same tests | Task Manager during the workload `window` of the kit |
 | Driver after the end of a task from the bar | 2 | up to 60 s | ends with it | The same tests | Task Manager after a task |
-| Driver after the end of a task of a connected agent | 2 | up to 60 s | up to 10 s | Tests of the worker | The same |
+| Driver after the end of a task of a connected agent | 2 | up to 60 s | up to 10 s, in Private mode and after an error ends with it | Tests of the worker | The same |
 | First list of apps, slow shell or none, ms | 2 | 1,000 or 2,500 | 180. A request that names an app in it: then a second list, up to as long as before | Clock of a test | First task after a restart, with a store app open |
+| Pictures packed for a task with two inputs, window in front | 1, 2 | 5 | 3 | `whole_path::counts` with the real driver process. As many are taken as before | None |
+| The same in a covered window (Background) | 1, 2 | 7 | 3 | The same | None |
+| Look at a window with some text right before an input, 1280x720, ms | 2 | 15.9 to 16.2 | 7.1 to 7.4 | Real app code and driver process under Wine, painted pictures, medians of three runs of 41. [All pictures](rust-driver.md#a-look-right-before-an-input) | Time from the yes to the input |
+| Bytes of that look in the pipe | 2 | 109,135 | 206 | The same picture | None |
 | Reads of the pipe for a picture of 1.3 MB | 2 | 160 | 21 | Counted by a test | `observe_new_ms` of the workload `window` in the kit |
 | Graphics devices for 10 pictures, every 2nd one missed | 2 | 5 | 1 | Graphics card that counts, in a test | GPU memory in Task Manager |
 | Textures for 10 pictures of one window | 2 | 10 | 1 | The same | The same. It falls 10 s after the last picture |
@@ -135,12 +139,77 @@ These pairs were tested together and needed no change: a driver that is kept and
 early end of a wait and a picture made smaller while it is read, a waiting connection and a driver that is ready when a
 stop or Private mode comes, the bar's stopped clock and an open question.
 
+## What the review found
+
+The round was read once more as a whole, each part by another reader than its writer. Each fault below was first shown by a
+failing test or by a count. The commits after `e785d09` say how.
+
+**Safety and correctness**
+
+- **A crash between two steps counted as a good end.** One driver serves a whole task now, so it is idle while the model
+  thinks. If it died then, the next task started another one at once, without the 30 seconds that follow a failure. The end
+  of a task, of a wait and of a hand-over now ask Windows whether the process still runs.
+- **An app chosen from a list that lacked its name.** For "Export from Notes Pro", with Notes running too and the name of the
+  second app still on its way, the first question proposed to read Notes. A match now has to be one in the whole list too.
+- **An answer with the approved picture itself** counted as a new look before an input in front and before a click on a whole
+  screen. It takes a driver with a mistake to give one, and it was so before this round. Every path asks for another
+  capture id now.
+- **A lost app name.** A question that reached the thread for names just as it ended its pause was answered by nobody. A
+  trial lost 18 of 2,500 names, and none after the change.
+- **A follow-up on a connection that the server had closed** failed, and the end of a connection waited for a name that Windows
+  still looked up.
+- **A driver that waited after a task in Private mode.** The wait for the next task of a connected agent, new in this review,
+  looked only at the switch of a worker. The two workers of Private mode for a connected agent do not have it on. Their
+  driver ends with the task now.
+
+**Speed and resources**
+
+- A stop did not wake a wait for Qwen Omni or Gemini Live. It does now.
+- Tasks in a row started one driver each, and the first plan of an MCP process read word lists that it does not use. See
+  [below](#what-was-worse-and-what-may-be).
+- Pictures that nobody looks at were packed as PNG. The driver now sends a digest of their pixels.
+
+**Building and checking**
+
+- Each `tauri build` rewrote the checked-in `src-tauri/Cargo.toml`, so a second build no longer came from the commit.
+- A change of `native/vision` alone did not start the check on a real Windows desktop, no job ran the tests of that crate, and
+  a page with a new Tauri command could pass its pull request.
+- The guide of the kit stopped at an empty name after the restart that it asks for.
+
+**Numbers that did not hold** are corrected in the tables: the time to a ready driver, the matrix loops of the locator, and the
+gain in size on a PC.
+
+## What stays open
+
+None of these lets an input out that was not approved.
+
+- While Windows opens a connection for a realtime model or voice, a stop is seen only between its stages: up to 3 s for the
+  name, 4 s to connect and 8 s for the upgrade. The connection can still open then, but no word or picture of the task
+  goes over it.
+- A request that is written at the very moment the server closes the connection fails. It is not sent again, because nobody
+  can tell whether it arrived.
+- A caret or an animation in a covered window can end the wait after a click before its effect shows. The next picture is
+  then an early one, and a model can take it for no effect and propose the click again.
+- In a rare case the second sentence of the OpenRouter voice comes up to 1 s later.
+- A shell that takes longer than 2.5 s for a name leaves the application id. The app is then not proposed by its name.
+- The app cannot check that the first digest of a picture belongs to its PNG. Both come from its own driver.
+- A click on a whole screen, area mode and the frames for a connected agent still pack and send PNG files.
+- The first run after a restart in the kit is always one of the original build
+  ([what that does](../../docs/performance.md)).
+- Suites of `test_windows.py` that build release programs run in the Windows job of 1,920 MiB. The compiler needs more.
+- No job compiles the tests of the library for macOS.
+- The scripts for the Demo and the MCP package do not leave out unused commands of Tauri.
+
 ## What got larger or slower
 
-- The largest compiler process of the build needs 3,024 MiB. It was 2,623 MiB for `70aabdfa` and 2,711 MiB for `1914c1e5`.
+- The review added 45,568 bytes to `vayun.exe` and 1,024 to `vayun-mcp.exe`.
+- The largest compiler process of the build needs 3,022 MiB. It was 2,623 MiB for `70aabdfa` and 2,711 MiB for `1914c1e5`.
 - Photographs as PNG are up to 5.6% larger, and one made-up scene 6.6%. All 16 test pictures together are 0.1% larger.
 - A message to a covered window opens one more capture, for two frames and one copy.
 - A driver that is connected holds 56 KB more for its answers.
+- A read that an input can follow takes 0.2 to 2.0 ms more, for the digest of its pixels. Each look that is only compared
+  with it saves 4.5 to 37 ms.
+- A request that names a running app asks the driver for the list of apps twice. The second time waits for slow names.
 - A graphics device and one texture stay for up to 10 seconds after a picture. Before, the device stayed until the driver
   ended.
 - With the link step, loops that name no vector instructions lose 15 to 40%, such as making a picture smaller. They are
@@ -155,10 +224,8 @@ stop or Private mode comes, the bar's stopped clock and an open question.
 - **Driver:** taking the check and the picture right before an input away, longer turns while waiting for a reply, fewer looks
   at the mailbox. These are safety checks, or the only way to see a Stop or the person's touch. One message for `begin`
   and `finish` would save 1 to 3 ms a pair and touches the rules of an operation.
-- **Pictures:** a digest in place of a picture (left for later, now in
-  [the driver](rust-driver.md#a-look-right-before-an-input)), skipping areas that did not
-  change and fewer checks of the window in area mode, Huffman tables of our own for JPEG (window pictures 0.8 to 6.3%
-  smaller).
+- **Pictures:** skipping areas that did not change and fewer checks of the window in area mode, Huffman tables of our own
+  for JPEG (window pictures 0.8 to 6.3% smaller).
 - **Controls:** one question for all children of a control. A table of 10,000 rows would be fetched for a list that ends at
   1,000.
 - **Voice:** hashing both libraries side by side (estimated 40 ms for one more thread), keeping the library loaded after
