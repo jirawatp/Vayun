@@ -94,7 +94,9 @@ fn pressed() -> Option<bool> {
 }
 
 #[cfg(test)]
-pub(super) use tests::{act, move_after, wait};
+pub(super) use tests::act;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(super) use tests::{move_after, wait};
 #[cfg(test)]
 use tests::{cursor, last_input, pressed};
 
