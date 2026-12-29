@@ -208,3 +208,38 @@ fn the_hand_on_its_way_off_the_button_does_not_pause_a_task() {
         assert_eq!(all.last().unwrap()["type"], end, "{gap} {all:?}");
     }
 }
+
+/// For the time of a step that takes over the mouse and keyboard, and for its
+/// tail, a Background task is watched as one in Act.
+#[test]
+fn hands_pause_a_background_task_only_while_a_step_takes_over() {
+    use input_monitor::takeover::take_over;
+    for touch in ["none", "before", "during", "right after", "later"] {
+        let mut case = case(&[BAR], LOCAL, None, vec![read_notes()], vec![Ok(FORM)]);
+        let (ask, _) = asked(&start(&mut case, Some(true)));
+        asked(&case.yes(&ask));
+        // As after the next yes, while the task works.
+        case.engine.task.as_mut().unwrap().waiting = None;
+        input_monitor::wait(Duration::from_secs(5));
+        assert_eq!(case.monitor.timeout(&case.engine), None);
+        let act = |now: &str| {
+            if touch == now {
+                input_monitor::move_after(10);
+            }
+        };
+        act("before");
+        let step = take_over();
+        assert!(case.monitor.timeout(&case.engine).is_some(), "{touch}: nobody looks");
+        act("during");
+        drop(step);
+        input_monitor::wait(Duration::from_millis(1400));
+        act("right after");
+        assert!(case.monitor.timeout(&case.engine).is_some(), "{touch}: still nobody");
+        let mut touched = input_monitor::interrupted();
+        input_monitor::wait(Duration::from_millis(200));
+        act("later");
+        assert_eq!(case.monitor.timeout(&case.engine), None, "{touch}");
+        touched |= input_monitor::interrupted();
+        assert_eq!(touched, !matches!(touch, "none" | "later"), "{touch}");
+    }
+}

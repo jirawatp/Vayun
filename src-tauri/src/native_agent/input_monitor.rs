@@ -9,6 +9,8 @@ mod grace;
 #[cfg(any(windows, test))]
 mod settle;
 #[cfg(any(windows, test))]
+pub(super) mod takeover;
+#[cfg(any(windows, test))]
 pub(super) use settle::{hands_may_move, settle};
 
 const POLL: Duration = Duration::from_millis(250);
@@ -92,7 +94,7 @@ fn pressed() -> Option<bool> {
 }
 
 #[cfg(test)]
-pub(super) use tests::{act, move_after};
+pub(super) use tests::{act, move_after, wait};
 #[cfg(test)]
 use tests::{cursor, last_input, pressed};
 
@@ -152,7 +154,12 @@ pub(super) fn interrupted() -> bool {
         // Equality, not timestamp ordering: the counter wraps and may regress.
         Phase::Armed(tick) if last_input() == Some(tick) => false,
         Phase::Armed(_) if lenient() => {
-            PHASE.set(last_input().map_or(Phase::Off, Phase::Armed));
+            let last = last_input();
+            // Followed all the same, for a step that needs the hands to rest.
+            if let Some(last) = last {
+                grace::follows(last);
+            }
+            PHASE.set(last.map_or(Phase::Off, Phase::Armed));
             false
         }
         // The hand on its way off the button that let the task go on.
@@ -472,7 +479,7 @@ mod tests {
         CLOCK.get()
     }
 
-    pub(super) fn wait(time: Duration) {
+    pub(in crate::native_agent) fn wait(time: Duration) {
         let now = CLOCK.get().wrapping_add(time.as_millis() as u32);
         CLOCK.set(now);
         if MOVES.get().is_some_and(|end| end.wrapping_sub(now) as i32 >= 0) {
@@ -943,6 +950,7 @@ mod tests {
 
     mod cases;
     mod press;
+    mod takeover;
 
     #[test]
     fn with_the_pause_off_a_touch_moves_the_counter_but_a_step_still_compares_it() {
