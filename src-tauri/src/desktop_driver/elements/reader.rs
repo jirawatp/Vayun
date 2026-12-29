@@ -130,7 +130,7 @@ struct Found<N> {
     facts: Facts,
     /// Place of the next listed element above it.
     parent: Option<usize>,
-    /// Nothing was listed below it.
+    /// Nothing below it was listed, and nothing was left out.
     leaf: bool,
     text: Option<Text>,
 }
@@ -228,12 +228,12 @@ impl<T: Tree> Reader<T> {
         let mut visits = 0;
         while let Some(Next { node, depth, parent }) = next.pop() {
             request.check()?;
-            if walked.found.len() == limits.elements || visits == VISITS {
-                walked.stops.add("elements");
-                break;
-            }
-            if time.remaining().is_zero() {
-                walked.stops.add("time");
+            let full = walked.found.len() == limits.elements || visits == VISITS;
+            if full || time.remaining().is_zero() {
+                walked.stops.add(if full { "elements" } else { "time" });
+                for parent in next.iter().map(|next| next.parent).chain([parent]) {
+                    walked.more_below(parent);
+                }
                 break;
             }
             visits += 1;
@@ -241,17 +241,22 @@ impl<T: Tree> Reader<T> {
             // A program that repeats itself could go on for ever.
             if !facts.id.is_empty() && !seen.insert(facts.id.clone()) {
                 walked.stops.add("unreadable");
+                walked.more_below(parent);
                 continue;
             }
             if depth > 0 {
                 match self.tree.next_sibling(&node) {
                     Ok(Some(node)) => next.push(Next { node, depth, parent }),
                     Ok(None) => {}
-                    Err(_) => walked.stops.add("unreadable"),
+                    Err(_) => {
+                        walked.stops.add("unreadable");
+                        walked.more_below(parent);
+                    }
                 }
             }
             if depth > 0 && !limits.offscreen && facts.offscreen == Some(true) {
                 walked.hidden += 1;
+                walked.more_below(parent);
                 continue;
             }
             // What is below a protected field can repeat what was typed there.
@@ -260,19 +265,20 @@ impl<T: Tree> Reader<T> {
                 Some(protected) => !protected,
                 None => facts.role != "text_field",
             };
-            let child = match open.then(|| self.tree.first_child(&node)) {
-                Some(Ok(child)) => child,
-                None => None,
+            let (child, seen_below) = match open.then(|| self.tree.first_child(&node)) {
+                Some(Ok(child)) => {
+                    let within = child.is_none() || depth < limits.depth;
+                    (child, within)
+                }
+                None => (None, false),
                 Some(Err(_)) => {
                     walked.stops.add("unreadable");
-                    None
+                    (None, false)
                 }
             };
             let listed = depth == 0 || !walked.idle(&facts, parent, child.is_none());
             let parent = if listed {
-                if let Some(parent) = parent.and_then(|parent| walked.found.get_mut(parent)) {
-                    parent.leaf = false;
-                }
+                walked.more_below(parent);
                 walked.found.push(Found {
                     node,
                     facts,
@@ -284,6 +290,9 @@ impl<T: Tree> Reader<T> {
             } else {
                 parent
             };
+            if !seen_below {
+                walked.more_below(parent);
+            }
             match child {
                 Some(_) if depth == limits.depth => walked.stops.add("depth"),
                 Some(node) => next.push(Next {
@@ -457,6 +466,14 @@ struct Walked<N> {
 }
 
 impl<N> Walked<N> {
+    /// Its own text would also say what is below it, and that is in the list
+    /// already or was left out on purpose.
+    fn more_below(&mut self, place: Option<usize>) {
+        if let Some(found) = place.and_then(|place| self.found.get_mut(place)) {
+            found.leaf = false;
+        }
+    }
+
     /// It says nothing that the list does not say already.
     fn idle(&self, facts: &Facts, parent: Option<usize>, leaf: bool) -> bool {
         if facts.password == Some(true) || facts.focused == Some(true) {

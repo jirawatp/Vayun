@@ -267,6 +267,72 @@ fn a_password_is_never_read_or_set() {
     assert!(bench.untouched());
 }
 
+/// The text of a document repeats what is below it. What was left out of the
+/// list, for whatever reason, must not come back through that text.
+#[test]
+fn a_document_gives_its_text_only_if_nothing_below_it_was_left_out() {
+    let read = |elements: u32, depth: u32| json!({"maxElements": elements, "maxDepth": depth, "maxText": 100, "offscreen": false});
+    type Below = fn(&Fake, usize);
+    let secret = |fake: &Fake, parent: usize| {
+        fake.add(Some(parent), "text_field", "Pin", |item| {
+            item.facts.password = Some(true);
+            item.facts.offscreen = Some(true);
+        });
+    };
+    let cases: [(&str, Value, bool, Below); 9] = [
+        ("nothing below", read(100, 20), true, |_, _| {}),
+        ("a frame without a name", read(100, 20), true, |fake, page| {
+            fake.add(Some(page), "group", "", |_| {});
+        }),
+        ("a field out of view", read(100, 20), false, secret),
+        ("a field out of view in a frame", read(100, 20), false, |fake, page| {
+            let frame = fake.add(Some(page), "group", "", |_| {});
+            fake.add(Some(frame), "text_field", "Pin", |item| {
+                item.facts.offscreen = Some(true)
+            });
+        }),
+        ("a protected frame", read(100, 20), false, |fake, page| {
+            fake.add(Some(page), "group", "", |item| item.facts.password = Some(true));
+        }),
+        ("a field below the last level", read(100, 1), false, |fake, page| {
+            fake.add(Some(page), "text_field", "Pin", |item| item.facts.password = Some(true));
+        }),
+        ("a field after the last element", read(2, 20), false, |fake, page| {
+            fake.add(Some(page), "text_field", "Pin", |item| item.facts.password = Some(true));
+        }),
+        (
+            "a page that does not say what is in it",
+            read(100, 20),
+            false,
+            |fake, page| {
+                fake.hook(move |_, name, place| (name == "child" && place == page).then_some(Fault::Failed));
+            },
+        ),
+        (
+            "a frame that does not say what follows",
+            read(100, 20),
+            false,
+            |fake, page| {
+                let frame = fake.add(Some(page), "group", "", |_| {});
+                fake.hook(move |_, name, place| (name == "sibling" && place == frame).then_some(Fault::Failed));
+            },
+        ),
+    ];
+    for (case, read, shown, below) in cases {
+        let mut bench = Bench::new();
+        let page = bench.fake.add(Some(0), "document", "Page", |item| {
+            item.facts.offers.text = true;
+            item.text = Some("Name Pin \u{2022}\u{2022}\u{2022}\u{2022}".into());
+        });
+        below(&bench.fake, page);
+        let list = bench.list(read).unwrap();
+        assert_eq!(list["elements"][1]["role"], "document", "{case}");
+        assert_eq!(list["elements"][1]["value"].is_string(), shown, "{case}");
+        assert_eq!(bench.fake.log().contains(&format!("text {page}")), shown, "{case}");
+        assert_eq!(list.to_string().contains('\u{2022}'), shown, "{case}");
+    }
+}
+
 #[test]
 fn a_list_ends_at_its_limits_and_says_so() {
     let mut bench = Bench::new();
