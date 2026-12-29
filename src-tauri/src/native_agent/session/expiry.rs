@@ -47,8 +47,8 @@ impl<F: Fn(String)> Engine<F> {
             self.task = Some(task);
             return;
         }
-        if task.walk.is_some() {
-            // The guide itself is done. Without an answer nothing looks.
+        if task.has_step() {
+            // The step stays on screen. Without an answer nothing looks.
             task.waiting = None;
             self.end_walk(&mut task);
             return;

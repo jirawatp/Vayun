@@ -100,7 +100,24 @@ fn a_client_may_be_asked_whatever_holds_no_words_of_a_window() {
             let id = &task.waiting.as_ref().unwrap().id;
             assert!(here || id.starts_with("native-visual-"), "{args:?} {kind}: {id}");
         }
-        assert!(engine.ask(&mut task, Approval::Walk, "Synthetic?".into()) && stays(&task));
+    }
+}
+
+/// One yes to a guide covers the looks that follow. The dry run asks for one look, like any other task.
+#[test]
+fn the_looks_of_a_guide_are_answered_here_and_the_one_of_a_dry_run_may_go_to_the_client() {
+    use crate::native_agent::hosted::{CONTROLS, DRY, GUIDE, PICTURES};
+    for (args, model, lists, mode) in [
+        (&["--cloud-handoff", GUIDE, PICTURES][..], HOSTED, false, "guide"),
+        (&["--cloud-handoff", GUIDE, CONTROLS], HOSTED, false, "guide"),
+        (&[TEXT_HANDOFF], LOCAL, true, "guide"),
+        (&["--cloud-handoff", DRY, PICTURES], HOSTED, false, "dry"),
+    ] {
+        let mut engine = worker(args, model, lists);
+        let mut task = started(&mut engine, mode);
+        assert!(!stays(&task), "{args:?}: the model is named to the client");
+        assert!(engine.ask(&mut task, step(READ, json!({})), "Synthetic?".into()));
+        assert_eq!(stays(&task), mode == "guide", "{args:?}");
     }
 }
 

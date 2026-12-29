@@ -276,14 +276,16 @@ impl Hands {
     }
 }
 
-/// One look while the person is free to work. `None` if they did anything
-/// meanwhile: what the look found may have moved.
-pub(super) fn undisturbed<T>(look: impl FnOnce() -> T) -> Option<T> {
-    let tick = last_input()?;
-    PHASE.set(Phase::Armed(tick));
-    let found = look();
+/// A look of a guide and the request after it. Nothing here sends input, so
+/// what the person does meanwhile is no reason to pause. A window that changed
+/// during the look is refused by the look itself.
+pub(super) fn alongside<T>(look: impl FnOnce() -> T) -> T {
+    let before = LENIENT.replace(true);
+    PHASE.set(last_input().map_or(Phase::Off, Phase::Armed));
+    let done = look();
     PHASE.set(Phase::Off);
-    (last_input() == Some(tick)).then_some(found)
+    LENIENT.set(before);
+    done
 }
 
 pub(super) struct Monitor {
@@ -328,7 +330,7 @@ impl Monitor {
     // wake once at the approval deadline without watching the user's input.
     fn activity_timeout(&self, engine: &Engine<impl Fn(String)>) -> Option<Duration> {
         let active = self.watch(engine, false);
-        // A guide that follows along asks for its own wake below.
+        // A guide with a step on screen asks for its own wake below.
         let wake = if engine.walking() {
             None
         } else if engine.has_driver() {
@@ -348,7 +350,7 @@ impl Monitor {
             engine.pause_for_input();
             arm(false);
         }
-        // A guide that follows along looks again without a command.
+        // A guide looks again without a command.
         if engine.has_driver() && !engine.walking() && self.last_command.elapsed() >= RETIRE {
             engine.retire_driver();
         }
@@ -552,21 +554,33 @@ mod tests {
     }
 
     #[test]
-    fn a_look_during_which_the_person_acted_finds_nothing() {
+    fn a_look_of_a_guide_goes_on_while_the_person_works_and_leaves_nothing_behind() {
         reset();
         arm(false);
-        assert_eq!(undisturbed(|| (armed(), interrupted())), Some((true, false)));
-        assert!(!armed());
-        assert_eq!(undisturbed(|| act([9, 9], None)), None);
-        assert!(!armed() && !interrupted(), "a guide is not paused by it");
+        let look = || {
+            assert!(
+                armed() && !attended(),
+                "it can read, and nothing may stream or be sent on it"
+            );
+            act([9, 9], Some(false));
+            (interrupted(), armed())
+        };
+        assert_eq!(alongside(look), (false, true));
+        assert!(!armed() && !interrupted());
         INPUT.set(None);
-        assert_eq!(undisturbed(|| panic!("no look without a counter")), None::<()>);
+        assert!(!alongside(armed), "without a counter nothing reads");
         INPUT.set(Some(1));
-        assert_eq!(undisturbed(|| INPUT.set(None)), None);
-        LENIENT.set(true);
-        assert_eq!(undisturbed(|| act([9, 9], None)), None, "also with the pause off");
+        // The switch for the pause is as the person left it.
+        for off in [false, true] {
+            LENIENT.set(off);
+            alongside(|| assert!(LENIENT.get()));
+            assert_eq!(LENIENT.get(), off);
+        }
         LENIENT.set(false);
-        assert!(!armed());
+        arm(true);
+        act([9, 9], None);
+        assert!(interrupted(), "the next task is watched like any other");
+        arm(false);
     }
 
     fn message(mut command: Value) -> Message {

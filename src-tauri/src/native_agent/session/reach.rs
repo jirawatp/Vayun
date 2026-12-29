@@ -338,8 +338,8 @@ impl<F: Fn(String)> Engine<F> {
         let next = Operation {
             stream: None,
             id: op.id.clone(),
+            title: self.step_title(task, &read, None),
             data: read,
-            title: "Foreground window · read".into(),
             code,
         };
         task.reached = true;

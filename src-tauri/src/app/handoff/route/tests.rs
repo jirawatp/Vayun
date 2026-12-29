@@ -217,14 +217,14 @@ fn a_hosted_model_gets_window_pictures_unless_the_launcher_turns_them_off() {
         cases.extend([(bar as Pick, saved(model)), (handoff, saved(model))]);
     }
     for (take, settings) in cases {
-        for (mode, sees) in [("act", true), ("guide", true), ("dry", false)] {
+        for mode in ["act", "guide", "dry"] {
             let marked = |vars: &[(&str, &str)]| {
                 let args = args(pick(take, &settings, &start(mode), None, vars));
                 args.iter().filter(|arg| *arg == "--hosted-pictures").count()
             };
             // The saved model decides. No variable is needed, and 1 changes nothing.
-            assert_eq!(marked(&[]), usize::from(sees), "{mode}");
-            assert_eq!(marked(&[(NAME, "1")]), usize::from(sees), "{mode}");
+            assert_eq!(marked(&[]), 1, "{mode}");
+            assert_eq!(marked(&[(NAME, "1")]), 1, "{mode}");
             for off in ["0", "", "true"] {
                 assert_eq!(marked(&[(NAME, off)]), 0, "{mode} {off}");
             }
@@ -483,7 +483,7 @@ fn private_tasks_need_no_variable_and_keep_the_exact_app() {
         assert_eq!(refused(&visual, ask(start("act")), &vars), Some(why::PRIVATE_OFF));
         assert!(refused(&visual, ask(start("dry")), &vars).is_none());
     }
-    // A dry run stays away from the window, whatever the launcher asks for.
+    // A dry run gets no window as a picture, whatever the launcher asks for.
     let vars = [("VAYUN_LOCAL_PREVIEW", "1")];
     let dry = args(pick(bar, &visual, &ask(start("dry")), None, &vars));
     assert_eq!(dry, ["--local-dry", PICKED, app, thai]);
@@ -530,7 +530,7 @@ fn a_hosted_model_in_private_mode_gets_the_one_app_in_every_mode() {
             for (mode, tail) in [
                 ("act", &guide[1..]),
                 ("guide", &guide[..]),
-                ("dry", &["--hosted-dry"][..]),
+                ("dry", &["--hosted-dry", "--hosted-pictures"]),
             ] {
                 let fresh = pick(bar, &settings, &start(mode), None, &[]).unwrap();
                 assert_eq!(fresh.args[1..4], ["--cloud-bar", PICKED, "Notes"], "{mode}");
@@ -541,11 +541,9 @@ fn a_hosted_model_in_private_mode_gets_the_one_app_in_every_mode() {
                 let remote = args(pick(handoff, &settings, &start(mode), None, &[]));
                 assert_eq!(remote[..3], ["--cloud-handoff", PICKED, "Notes"]);
                 assert_eq!(remote[3..], *tail);
-                if mode != "dry" {
-                    let captions = args(pick(bar, &settings, &start(mode), None, BLIND));
-                    assert!(!captions.contains(&"--hosted-pictures".into()), "{captions:?}");
-                    assert_eq!(captions[1..3], [PICKED, "Notes"]);
-                }
+                let captions = args(pick(bar, &settings, &start(mode), None, BLIND));
+                assert!(!captions.contains(&"--hosted-pictures".into()), "{captions:?}");
+                assert_eq!(captions[1..3], [PICKED, "Notes"]);
             }
             for route in [bar as Pick, handoff] {
                 let off = [("VAYUN_PRIVATE_VISUAL_AGENT", "0")];
@@ -1145,7 +1143,7 @@ fn another_agents_task_names_what_keeps_it_out() {
     assert_eq!(launch.env, hosted.model.env());
     for (mode, flags) in [
         ("guide", &["--hosted-guide", "--hosted-pictures"][..]),
-        ("dry", &["--hosted-dry"]),
+        ("dry", &["--hosted-dry", "--hosted-pictures"]),
     ] {
         let shown = start(mode);
         assert_eq!(
@@ -1570,6 +1568,10 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
         (bar, sees(), start("guide")),
         (bar, private(blind()), start("act")),
         (bar, private(blind()), start("guide")),
+        (bar, blind(), start("dry")),
+        (bar, sees(), start("dry")),
+        (bar, private(blind()), start("dry")),
+        (handoff, blind(), start("dry")),
         (bar, blind(), covered()),
         (bar, private(blind()), covered()),
         (bar, direct(blind()), start("act")),
@@ -1600,15 +1602,12 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
             }
         }
     }
-    // Never in place of a picture, for a dry run, or for the older worker that shows one step.
+    // Never in place of a picture, or for the older worker that shows one step.
     for (route, settings, command, vars) in [
         (bar as Pick, sees(), start("act"), &[(ALL, "1")][..]),
         (bar, sees(), covered(), &[(ALL, "1")]),
         (bar, private(sees()), start("act"), &[(ALL, "1")]),
         (handoff, sees(), start("act"), &[(ALL, "1")]),
-        (bar, blind(), start("dry"), &[(ALL, "1")]),
-        (bar, private(blind()), start("dry"), &[(ALL, "1")]),
-        (handoff, blind(), start("dry"), &[(ALL, "1")]),
         (
             bar,
             blind(),
@@ -1619,7 +1618,6 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
         (bar, hosted(), covered(), &[(ALL, "1")]),
         (handoff, hosted(), start("act"), &[(ALL, "1")]),
         (bar, hosted(), start("act"), &[(HOSTED, "0")]),
-        (bar, hosted(), start("dry"), &[(HOSTED, "0"), (ALL, "1")]),
     ] {
         assert_eq!(given(route, &settings, &command, vars), 0, "{command} {vars:?}");
     }
@@ -1627,6 +1625,7 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
     for (route, settings, command) in [
         (bar as Pick, hosted(), start("act")),
         (bar, hosted(), start("guide")),
+        (bar, hosted(), start("dry")),
         (bar, hosted(), covered()),
         (bar, private(hosted()), covered()),
         (handoff, hosted(), start("act")),

@@ -41,7 +41,13 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn did(&self, task: &mut Task, title: &str, app: &str) {
         if task.planning() {
-            task.did.push(self.scrubber.text(&format!("{title} · {app}")));
+            // The title of a step of the bar names the app already.
+            let line = if title.contains(app) {
+                title.to_owned()
+            } else {
+                format!("{title} · {app}")
+            };
+            task.did.push(self.scrubber.text(&line));
         }
     }
 

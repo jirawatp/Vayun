@@ -48,13 +48,10 @@ impl Planner {
         if !self.held.cut {
             return None;
         }
-        let left = if self.guide {
-            String::new()
-        } else {
-            format!(" It counts, so {} of {MAX_TURNS} requests are left.", self.remaining)
-        };
         Some(format!(
-            "The last request was interrupted and may have been received.{left} "
+            "The last request was interrupted and may have been received. It counts, so {} of {MAX_TURNS} requests are \
+             left. ",
+            self.remaining
         ))
     }
 
@@ -128,6 +125,9 @@ impl Planner {
         };
         let action = &last["action"];
         let ran = last.get("feedback").is_some() || begun.as_ref() == Some(action);
+        if action["kind"] == "guide" {
+            return self.step_left().map(Resumed::Read);
+        }
         if action["kind"] == "read" {
             if let Some(item) = last.as_object_mut() {
                 item.remove("feedback");

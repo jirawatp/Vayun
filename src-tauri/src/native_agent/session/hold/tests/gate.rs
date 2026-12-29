@@ -24,7 +24,7 @@ fn begun() -> (Check, Heard) {
     let mut check = Check::new(&["--local-visual"]);
     let heard = check.listen(true, true);
     check.send(start("act"));
-    assert_eq!(kinds(&check.take()), ["thinking"]);
+    assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
     (check, heard)
 }
 
@@ -84,7 +84,7 @@ fn a_task_says_thinking_and_nothing_else_until_voice_let_it_go_on() {
 fn without_a_conversation_that_listens_a_task_starts_as_ever() {
     let mut check = Check::new(&["--local-visual"]);
     check.send(start("act"));
-    assert_eq!(kinds(&check.take()), ["thinking", "confirm"]);
+    assert_eq!(kinds(&check.take()), ["thinking", "task_model", "confirm"]);
     assert!(check.engine.gate_timeout().is_none());
 }
 
@@ -154,12 +154,12 @@ fn say_it_now(_: &str) -> bool {
 #[test]
 fn words_that_cut_a_task_as_it_begins_are_followed_as_they_were_meant() {
     for (say, expected) in [
-        ("stop", &["thinking", "stopped"][..]),
-        ("withdraw", &["thinking", "stopped"]),
-        ("pause", &["thinking", "paused"]),
+        ("stop", &["thinking", "task_model", "stopped"][..]),
+        ("withdraw", &["thinking", "task_model", "stopped"]),
+        ("pause", &["thinking", "task_model", "paused"]),
         (
             "pause and go on",
-            &["thinking", "confirm", "paused", "resumed", "confirm"],
+            &["thinking", "task_model", "confirm", "paused", "resumed", "confirm"],
         ),
     ] {
         let mut check = Check::new(&["--cloud-handoff"]);
@@ -494,7 +494,13 @@ fn a_search_a_watch_and_a_read_by_policy_wait_for_voice_too() {
             let mut command = start("act");
             command["text"] = json!(text);
             check.send(command);
-            assert_eq!(kinds(&check.take()), ["thinking"], "{kind}");
+            // Only the reading asks a task model.
+            let first: &[&str] = if kind == "policy" {
+                &["thinking", "task_model"]
+            } else {
+                &["thinking"]
+            };
+            assert_eq!(kinds(&check.take()), first, "{kind}");
             let Ok(TaskNote::Begun { request, .. }) = heard.0.try_recv() else {
                 panic!("{kind}")
             };

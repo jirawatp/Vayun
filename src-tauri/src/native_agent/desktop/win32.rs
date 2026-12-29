@@ -372,6 +372,16 @@ impl Foreground {
         Ok(())
     }
 
+    /// Of the screen this window is on. 96 is 100 percent.
+    pub(super) fn dpi(&self) -> u32 {
+        #[cfg(feature = "native-runtime")]
+        // SAFETY: a borrowed window identifier. For one that is gone the answer is 0.
+        return unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd as HWND) };
+        // Only the build that ships gives a model pictures, and only those have points.
+        #[cfg(not(feature = "native-runtime"))]
+        96
+    }
+
     /// For a circle drawn over the window, not for input: the same window is in
     /// front, where it was, and nothing of another program covers the point.
     /// Vayun's own circle does, and lets every click through.

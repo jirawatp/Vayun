@@ -34,7 +34,7 @@ const ACTS: [(&[&str], &str); 13] = [
     (&[REALTIME_HANDOFF, CONTROLS], "qwen-omni"),
 ];
 
-fn config(args: &[&str], model: &str) -> Invocation {
+pub(super) fn config(args: &[&str], model: &str) -> Invocation {
     if model != "qwen-omni" {
         return launch(args, model, None);
     }
@@ -455,26 +455,23 @@ fn no_question_speaks_of_controls_with_visible_pixels_only() {
 }
 
 #[test]
-fn a_guide_reads_one_list_and_sends_no_input() {
-    let steps = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+fn a_guide_reads_a_list_for_each_step_and_sends_no_input() {
+    let step = json!({"app":"Notes","step":{"title":"Click Delete all","element":2}});
     for (args, model) in [
         (&["--local-preview"][..], LOCAL),
         (&[TEXT_HANDOFF], LOCAL),
         (&["--cloud-bar", GUIDE, CONTROLS], CHAT),
         (&["--cloud-handoff", GUIDE, CONTROLS], CHAT),
     ] {
-        let mut case = case(args, model, None, vec![read_notes(), steps.clone()], vec![Ok(FORM)]);
+        let mut case = case(args, model, None, vec![read_notes(), step.clone()], vec![Ok(FORM)]);
         let (ask, question) = case.start("guide");
         assert!(question.contains(NAMED) && question.contains("No input."), "{question}");
         assert!(!question.contains("caption"), "{question}");
         let (ask, question) = asked(&case.yes(&ask));
         assert!(question.contains(NAMED), "{question}");
         let trace = case.yes(&ask);
-        assert_eq!(
-            trace.iter().filter(|event| event["type"] == "guide").count(),
-            2,
-            "{args:?} {trace:?}"
-        );
+        assert_eq!(trace.last().unwrap()["title"], "Click Delete all", "{args:?} {trace:?}");
+        assert!(trace.iter().all(|event| event["type"] != "confirm"));
         assert_eq!(case.calls(), ["list", "read"]);
         let sent = case.engine.scripted.take().unwrap().sent;
         assert!(sent[1].wire.contains("Delete all"));
@@ -528,6 +525,7 @@ fn only_a_worker_for_text_starts_with_lists() {
         &[LISTS, "--local-act"][..],
         &[KEEP_ON, LISTS, "--local-act"],
         &[LISTS, "--local-preview"],
+        &[LISTS, "--local-dry"],
         &[LISTS, "--private-text", "Notes"],
         &[LISTS, "--private-guide", "Notes"],
         &[LISTS, MULTI_EDITOR_BAR],
@@ -543,7 +541,6 @@ fn only_a_worker_for_text_starts_with_lists() {
         &[LISTS, KEEP_ON, "--local-act"],
         &[LISTS, "--local-visual"],
         &[LISTS, "--private-visual", "Notes"],
-        &[LISTS, "--local-dry"],
         &[LISTS],
     ] {
         assert!(!starts(bad, LOCAL), "{bad:?}");

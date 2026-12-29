@@ -130,6 +130,22 @@ describe("a confirm's preview", () => {
   });
 });
 
+describe("the model's words beside a question", () => {
+  const confirm = (called: unknown): string =>
+    JSON.stringify({ dir: "event", type: "confirm", task: "t1", id: "c1", question: "Allow this click?", allow: "Allow", called });
+
+  it("keeps one sentence, also when the client is asked", () => {
+    const said = `The model calls this step “${"é".repeat(160)}”.`;
+    expect(parseEvent(confirm(said))).toMatchObject({ question: "Allow this click?", called: said });
+    const line = fixtures.find((f) => f.line.includes('"called"'))?.line ?? "";
+    expect(parseEvent(line)).toMatchObject({ client_form: true, called: "The model calls this step “Open the File menu”." });
+  });
+
+  it.each([["nothing", ""], ["a long text", "a".repeat(241)], ["a list", ["Open"]]])("leaves out %s", (_, called) => {
+    expect(parseEvent(confirm(called))).not.toHaveProperty("called");
+  });
+});
+
 describe("a confirm's screen text and target", () => {
   const PNG = "data:image/png;base64,iVBORw0KGgo=";
   const confirm = (extra: Record<string, unknown>): string =>

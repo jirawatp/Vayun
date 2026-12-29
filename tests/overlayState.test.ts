@@ -169,6 +169,12 @@ describe("pause, confirm and undo", () => {
     expect(state).toMatchObject({ phase: "confirm", confirm: { id: "c1", question: "Send this reply to Mara?", allow: "Send" } });
   });
 
+  it("shows the model's words for the step after the question", () => {
+    const called = "The model calls this step “Open the File menu”.";
+    const state = reduce(working(), { type: "confirm", task: "t1", id: "c1", question: "Allow this click?", allow: "Allow", called });
+    expect(state.confirm?.question).toBe(`Allow this click? ${called}`);
+  });
+
   it("goes back to thinking once the question is answered", () => {
     const asked = reduce(working(), { type: "confirm", task: "t1", id: "c1", question: "Send?", allow: "Send" });
     const state = reduce(asked, { type: "ui/answer", allow: true });
@@ -506,6 +512,49 @@ describe("a guide that follows along", () => {
     const answered = run([{ type: "ui/answer", allow: false }, followed(1)], asked);
     expect(answered).toMatchObject({ phase: "guiding", guide: { n: 1, title: "Step 1" } });
     expect(reduce(answered, { type: "done", task: "t1", summary: "Suggestions only.", steps: 1 })).toMatchObject({ phase: "guiding", message: "Suggestions only." });
+  });
+
+  describe("one step at a time", () => {
+    const shown = (n: number) => ({ ...listed(n), total: 0 }) as const;
+    const circled = (n: number) => ({ ...shown(n), next: `guide-${n}`, shape: "circle", x: 300, y: 40, w: 72, h: 72 }) as const;
+    const did = (n: number) => ({ ...shown(n), next: `guide-${n}`, acted: true }) as const;
+    const first = (more: OverlayInput[] = []): OverlayState => run([shown(1), circled(1), ...more], submitted("guide"));
+
+    it("keeps a step the person did until the agent names the next one", () => {
+      expect(first()).toMatchObject({ phase: "guiding", guide: { n: 1, shape: "circle" } });
+      const looking = first([did(1), { type: "step", task: "t1", n: 2, title: "Notes", dry: false }, { type: "thinking", task: "t1" }]);
+      expect(looking).toMatchObject({ phase: "guiding", guide: { n: 1, shape: "none" } });
+      const second = run([shown(2), circled(2)], looking);
+      expect(second).toMatchObject({ phase: "guiding", guideIndex: 1, guide: { n: 2, shape: "circle", next: "guide-2" } });
+      expect(second.guides).toHaveLength(2);
+    });
+
+    it("waits for the agent after Next, and answers for the step", () => {
+      expect(guideAnswer(first())).toBe("guide-1");
+      expect(reduce(first(), { type: "ui/guideNext" })).toMatchObject({ phase: "guiding", guide: { n: 1 } });
+    });
+
+    it("ends at once with the agent's words after the last step, and not under a step still to do", () => {
+      const done = { type: "done", task: "t1", summary: "It is exported", steps: 2 } as const;
+      expect(first([did(1), done])).toMatchObject({ phase: "done", message: "It is exported" });
+      expect(first([done])).toMatchObject({ phase: "guiding", message: "It is exported", guide: { n: 1 } });
+    });
+
+    it("asks again between two steps", () => {
+      const asked = first([did(1), { type: "confirm", task: "t1", id: "c1", question: "Look again?", allow: "Allow" }]);
+      expect(asked.phase).toBe("confirm");
+      const next = run([{ type: "ui/answer", allow: true }, shown(2), circled(2)], asked);
+      expect(next).toMatchObject({ phase: "guiding", guide: { n: 2, shape: "circle" } });
+    });
+
+    it("goes on counting after a change of the task", () => {
+      const changed = first([{ type: "ui/steer", text: "As PDF" }, { type: "steer", task: "t1", state: "taken" }]);
+      expect(changed).toMatchObject({ phase: "thinking", guide: null });
+      const next = run([shown(2), circled(2)], changed);
+      expect(next).toMatchObject({ phase: "guiding", guide: { n: 2, shape: "circle" } });
+      expect(next.guides).toHaveLength(1);
+      expect(run([did(2), shown(3)], next)).toMatchObject({ guide: { n: 3 } });
+    });
   });
 
   it("answers for a step only while the agent follows along", () => {

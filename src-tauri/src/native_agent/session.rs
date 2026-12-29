@@ -14,6 +14,7 @@ mod expiry;
 mod follow_up;
 mod hold;
 mod hosted;
+mod label;
 mod lists;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
@@ -42,6 +43,7 @@ mod unanswered;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
 mod walk;
+mod words;
 
 #[test]
 fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
@@ -96,9 +98,9 @@ const CAUTION: &str = "Potentially sensitive action. ";
 // A secondary warning only. No classification can approve or bypass
 // the per-operation question, even if a plan explicitly says risky=false.
 fn caution(step: Option<&Value>, code: &str, sensitive_label: bool) -> &'static str {
-    use super::commitment::risky_words;
+    use super::{commitment::risky_words, title};
     if sensitive_label
-        || step.is_some_and(|msg| msg["risky"] == true || field(msg, "title", 180 * 4).is_some_and(risky_words))
+        || step.is_some_and(|msg| msg["risky"] == true || field(msg, "title", 180 * 4).is_some_and(title::risky))
         || risky_words(code)
     {
         CAUTION
@@ -152,8 +154,6 @@ enum Approval {
     #[cfg(all(windows, feature = "native-runtime"))]
     Policy(String),
     Model,
-    /// Follow the person through the list of a guide.
-    Walk,
     Operation(Operation),
 }
 
@@ -494,7 +494,7 @@ impl<F: Fn(String)> Engine<F> {
                     || self.preview_only()
                     || self.scoped_drive
                     || self.background_read)
-                    // In a guide that follows along the person acts, not Vayun.
+                    // The person does the steps of a guide, not Vayun.
                     && !task.walking()
                     // Nothing runs yet. The press that sent the task is no touch.
                     && !self.controls.gated()
@@ -631,6 +631,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.gives_lists()
             || self.cloud_bar()
             || self.text_act()
+            || self.dry_plan()
     }
 
     fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, &'static str> {
@@ -752,7 +753,7 @@ impl<F: Fn(String)> Engine<F> {
             } else if self.text_act() {
                 format!("Requests can include {steps} recent actions, typed text and short window captions. No screenshots or OCR. Each read and input needs separate approval.")
             } else if self.local_guide(task) {
-                "One optional read needs separate approval. Share only a short app caption. Show up to 16 suggestions without sending input.".into()
+                format!("Requests can include the {steps} last steps it showed and short app captions. The first look at an app needs separate approval, which says what more it covers. Steps are only shown. No input.")
             } else {
                 "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it.".into()
             };
@@ -834,9 +835,9 @@ impl<F: Fn(String)> Engine<F> {
                 None => format!("Let {provider}/{model} on this PC plan this task? Up to {turns} requests can include the goal, {steps} recent actions with typed text, and short window captions. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval."),
             }
         } else if let (Some(app), true) = (&self.one_app, self.local_guide(task)) {
-            format!("Let the local model suggest up to 16 steps in the selected Private app “{app}”? Up to two requests may send your task, the app name and one short caption of it. The read needs approval. No other app, screenshots, OCR or input. The local server may retain or forward data.")
+            format!("Let the local model guide you in the selected Private app “{app}”, one step at a time? Up to {turns} requests may send your task, the app name, the {steps} last steps it showed and short captions of it. Reading it needs separate approval. No other app, screenshots, OCR or input. The local server may retain or forward data.")
         } else if self.local_guide(task) {
-            "Let the local model suggest up to 16 steps? Up to two requests may send your task and one short app caption. Each read needs approval. No screenshots, OCR or input. The local server may retain or forward data.".into()
+            format!("Let the local model guide you one step at a time? Up to {turns} requests may send your task, the {steps} last steps it showed and short app captions. Reading an app needs separate approval. No screenshots, OCR or input go to it. The local server may retain or forward data.")
         } else if let (Some(app), true) = (&self.one_app, self.preview_only()) {
             format!("Let the local model plan from this task, the name of the selected Private app “{app}” and short captions of it? No other app. The local server may retain or forward data. Every read requires approval. Stop at the first suggested input without sending it.")
         } else if self.preview_only() {
@@ -900,14 +901,19 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    fn event(&self, task: &Task, kind: &str, mut fields: Value) {
-        fields["dir"] = json!("event");
-        fields["type"] = json!(kind);
-        fields["task"] = json!(task.id);
+    fn event(&self, task: &Task, kind: &str, fields: Value) {
         if let ("step", Some(title)) = (kind, fields["title"].as_str()) {
             self.follow_step(task, title);
         }
         task.log_event(kind);
+        self.show(task, kind, fields);
+    }
+
+    /// The event alone. Voice hears nothing of it.
+    fn show(&self, task: &Task, kind: &str, mut fields: Value) {
+        fields["dir"] = json!("event");
+        fields["type"] = json!(kind);
+        fields["task"] = json!(task.id);
         (self.emit)(scrub::line(fields));
     }
 
@@ -1014,7 +1020,7 @@ impl<F: Fn(String)> Engine<F> {
         } else if sees
             || self.background_read
             || self.visual()
-            || matches!(kind, Approval::Walk)
+            || (matches!(kind, Approval::Operation(_)) && self.local_guide(task))
             || question.contains(CAUTION)
         {
             // For local approval, read the full action below the warning
@@ -1030,13 +1036,20 @@ impl<F: Fn(String)> Engine<F> {
             question,
             issued: Instant::now(),
         };
-        let words = self.words_may_leave().then(|| self.scrubber.text(&prompt.question));
+        let apart = self.words_apart(task, &prompt.kind);
+        let words = self.words_may_leave().then(|| {
+            let said = apart.as_ref().map(|said| format!(" {said}")).unwrap_or_default();
+            self.scrubber.text(&(prompt.question.clone() + &said))
+        });
         if !self.controls.ask(&prompt.id, prompt.kind.about(), words.as_deref()) {
             // Someone holds the task. Ask when they let go of it.
             prompt.id.clear();
             return self.held_back(task, hold::Deferred::Ask(prompt));
         }
         let mut fields = json!({"id":prompt.id,"question":prompt.question,"allow":"Allow"});
+        if let Some(said) = apart {
+            fields["called"] = json!(said);
+        }
         if let Approval::Operation(op) = &prompt.kind {
             if self.ui_demo_confirm_all.is_some() && matches!(task.route, Route::Script { .. }) {
                 // The overlay uses the exact title and verb of the fixed demo script.
@@ -1265,8 +1278,8 @@ impl<F: Fn(String)> Engine<F> {
             // proposal until it can be revoked by pause/stop/settings.
             "answer" if !task.drive() && cancelled.load(Ordering::Acquire) => true,
             // No question, so nothing is allowed by it: the person is done with
-            // a step of the list.
-            "answer" if task.walk.is_some() && msg["id"].as_str().is_some_and(|id| id.starts_with("guide-")) => {
+            // the step on screen.
+            "answer" if task.has_step() && msg["id"].as_str().is_some_and(|id| id.starts_with("guide-")) => {
                 self.step_done(&mut task, &msg)
             }
             "answer" if !task.paused && task.waiting.as_ref().is_some_and(|p| msg["id"] == p.id) => {
@@ -1347,9 +1360,17 @@ impl<F: Fn(String)> Engine<F> {
                     Approval::Locator(locator::Stage::Tool(step)) if allow => {
                         self.tool_step(&mut task, *step, prompt.issued, cancelled)
                     }
-                    Approval::Walk if allow => self.begin_walk(&mut task, cancelled),
-                    Approval::Walk => self.end_walk(&mut task),
+                    Approval::Operation(op) if allow && self.local_guide(&task) => {
+                        self.guide_look(&mut task, op, cancelled)
+                    }
+                    // Only a look. The person may go on with their mouse and keyboard.
+                    Approval::Operation(op) if allow && self.dry_plan() => {
+                        input_monitor::alongside(|| self.execute(&mut task, op, cancelled))
+                    }
                     Approval::Operation(op) if allow => self.execute(&mut task, op, cancelled),
+                    // The step stays on screen. Without a yes nothing looks.
+                    Approval::Operation(_) if task.has_step() => self.end_walk(&mut task),
+                    Approval::Operation(_) if self.dry_plan() => self.plan_unseen(&mut task, cancelled),
                     Approval::Operation(op) if task.drive() => {
                         self.invalidate(&mut task);
                         self.simple(&task, "thinking");
@@ -1608,14 +1629,6 @@ impl<F: Fn(String)> Engine<F> {
                 } else {
                     None
                 };
-                if self.dry_plan() {
-                    let Some(model) = self.dry_model() else {
-                        self.end(&mut task, RESTRICTED);
-                        return;
-                    };
-                    let brain = self.hosted_worker().is_some_and(|worker| worker.origin.realtime());
-                    self.event(&task, "task_model", json!({"model":model,"brain":brain}));
-                }
                 task.route = Route::PlannerConsent(clean, recap);
                 self.first_question(&mut task)
             }
@@ -1776,13 +1789,13 @@ impl<F: Fn(String)> Engine<F> {
                 let next = planner.text_handoff_fixture(feedback, fixture, cancelled);
                 return self.planned(task, next, cancelled);
             }
-            assert!(feedback.is_none() && image.is_none());
+            assert!((feedback.is_none() || self.dry_plan()) && image.is_none());
             #[cfg(all(windows, feature = "native-runtime"))]
             if self.planner_locator && !self.dry_plan() {
                 let next = planner.lookup_fixture(fixture, cancelled);
                 return self.planned(task, next, cancelled);
             }
-            let next = planner.dry_fixture(fixture, cancelled);
+            let next = planner.dry_fixture(feedback, fixture, cancelled);
             return self.planned(task, next, cancelled);
         }
         if let Some(image) = image.as_ref().filter(|_| self.controls.wants_shot()) {
@@ -1844,7 +1857,7 @@ impl<F: Fn(String)> Engine<F> {
             Ok(Turn::LocateForPlan(query)) => self.propose_lookup(task, query, true),
             #[cfg(all(windows, feature = "native-runtime"))]
             Ok(Turn::Tool(tool)) => self.begin_tool(task, tool, cancelled),
-            Ok(Turn::Batch(_)) => self.refuse(task, None, INVALID),
+            Ok(Turn::Batch(_) | Turn::Titled(..)) => self.refuse(task, None, INVALID),
             Ok(Turn::Waiting) => {
                 if !self.bar_plans(task)
                     || !input_monitor::armed()
@@ -1859,7 +1872,7 @@ impl<F: Fn(String)> Engine<F> {
                 self.simple(task, "thinking");
                 true
             }
-            Ok(Turn::GuidePlan(steps)) => self.display_guide(task, steps, cancelled),
+            Ok(Turn::GuideStep(step)) => self.show_step(task, step, cancelled),
             Ok(Turn::DryPlan(steps)) => self.display_plan(task, steps, cancelled),
             Ok(Turn::Done(summary)) if self.dry_plan() => {
                 self.done(task, &format!("Dry run only. No input was sent.\n{summary}"));
@@ -2033,50 +2046,14 @@ impl<F: Fn(String)> Engine<F> {
             .is_some_and(|(app, at)| at.elapsed() < FRESH && target == app)
     }
 
-    fn display_guide(&mut self, task: &mut Task, steps: Vec<String>, cancelled: &Arc<AtomicBool>) -> bool {
-        let current = task.observation.as_ref().is_some_and(|(app, _)| Self::fresh(task, app));
-        if !self.local_guide(task)
-            || !matches!(task.route, Route::Model(_))
-            || task.paused
-            || task.waiting.is_some()
-            || task.guided != 0
-            || task.steps != 1
-            || !current
-            || !(1..=16).contains(&steps.len())
-            || steps.iter().any(|s| s.is_empty() || self.scrubber.text(s) != *s)
-        {
-            self.end(task, RESTRICTED);
-            return false;
-        }
-        // Suggestions are display events only. No command is queued and
-        // no step can become input on resume or a later mode change.
-        task.walk = self.walk(task, &steps);
-        for title in steps {
-            if interrupted(cancelled) {
-                self.end(task, INTERRUPTED);
-                return false;
-            }
-            self.preview(task, None, &title);
-        }
-        if interrupted(cancelled) {
-            self.end(task, INTERRUPTED);
-            false
-        } else if task.walk.is_some() {
-            self.offer_walk(task)
-        } else {
-            self.end_walk(task)
-        }
-    }
-
     fn preview(&self, task: &mut Task, id: Option<&str>, title: &str) {
         if task.mode == "guide" {
             task.guided += 1;
             // OCR coordinates are image-relative. Never draw them as desktop coordinates.
-            let total = task.walk.as_ref().map_or(0, |walk| walk.count());
             self.event(
                 task,
                 "guide",
-                json!({"n":task.guided,"total":total,"title":title,"label":title,
+                json!({"n":task.guided,"total":0,"title":title,"label":title,
                 "shape":"none","x":0,"y":0,"w":0,"h":0}),
             );
         } else {
@@ -2159,7 +2136,7 @@ impl<F: Fn(String)> Engine<F> {
         data: Value,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
-        if self.dry_plan()
+        if (self.dry_plan() && !self.dry_look(task, id.as_deref(), &data))
             || (self.text_handoff && (id.is_some() || step.is_some() || !self.text_operation(task, &data)))
         {
             return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -2170,6 +2147,8 @@ impl<F: Fn(String)> Engine<F> {
         let Some(code) = action::describe(&data) else {
             return self.refuse(task, id.as_deref(), INVALID);
         };
+        let own = words::of(task, &data);
+        let step = step.or(own.as_ref());
         let kind = data["kind"].as_str().unwrap_or("");
         if !Desktop::supports(&data) {
             return self.refuse(task, id.as_deref(), Self::unsupported(&data));
@@ -2214,6 +2193,8 @@ impl<F: Fn(String)> Engine<F> {
         if interrupted(cancelled) {
             return self.cut_short(task, id.as_deref(), cancelled, INTERRUPTED);
         }
+        let words = self.called(step, read);
+        let sensitive_label = sensitive_label || words.as_deref().is_some_and(super::title::risky);
         let target = data["app"].as_str().unwrap_or("foreground window");
         if !read && self.preview_only() {
             // Never send fabricated success feedback or ask to approve a write.
@@ -2233,7 +2214,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == reach::WAIT {
             // It captures, sends and changes nothing. A stop ends it at once.
-            let title = format!("Foreground window · {code}");
+            let title = words::beside(format!("Foreground window · {code}"), words.as_deref());
             let op = Operation {
                 stream: None,
                 id,
@@ -2243,11 +2224,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             return self.execute(task, op, cancelled);
         }
-        let title = if self.background_read || self.background_planner() {
-            format!("Background window · {kind}")
-        } else {
-            format!("Foreground window · {kind}")
-        };
+        let title = self.step_title(task, &data, words.as_deref());
         let stream = if kind == READ
             && !self.background_read
             && !self.scoped_drive
@@ -2371,25 +2348,31 @@ impl<F: Fn(String)> Engine<F> {
         };
         // Match the private form's byte limit after adding the prompt. The
         // action parser separately limits the input in UTF-16 code units.
+        let question = question + &self.walk_question(task, target) + self.dry_look_note();
         if question.len() > 4096 {
             let long = matches!(kind, "type" | "paste");
             return self.refuse(task, id.as_deref(), if long { LONG } else { INVALID });
         }
-        self.confirmation(
-            task,
-            Approval::Operation(Operation {
-                stream,
-                id,
-                data,
-                title,
-                code,
-            }),
-            question,
-        )
+        let op = Operation {
+            stream,
+            id,
+            data,
+            title,
+            code,
+        };
+        if self.walk_covers(task, &op) {
+            return self.execute(task, op, cancelled);
+        }
+        let kind = Approval::Operation(op);
+        let question = match self.words_apart(task, &kind) {
+            Some(_) => question,
+            None => self.with_words(task, question, words.as_deref()),
+        };
+        self.confirmation(task, kind, question)
     }
 
     fn execute(&mut self, task: &mut Task, op: Operation, cancelled: &Arc<AtomicBool>) -> bool {
-        if self.dry_plan()
+        if (self.dry_plan() && !self.dry_look(task, op.id.as_deref(), &op.data))
             || (self.text_handoff && (op.id.is_some() || op.stream.is_some() || !self.text_operation(task, &op.data)))
         {
             return self.refuse(task, op.id.as_deref(), RESTRICTED);
@@ -2472,7 +2455,7 @@ impl<F: Fn(String)> Engine<F> {
             && (!input_monitor::armed()
                 || !matches!(task.route, Route::Model(_))
                 || (guide && (!read || id.is_some() || op.stream.is_some()))
-                || (!guide && task.mode != "act"))
+                || (!guide && task.mode != "act" && !self.dry_plan()))
         {
             return self.refuse(task, id, RESTRICTED);
         }
@@ -2725,61 +2708,48 @@ mod preview_tests {
 
     #[cfg(all(windows, feature = "native-drive"))]
     #[test]
-    fn local_guidance_validates_the_whole_queue_and_never_sends_input() {
-        for scenario in ["valid", "no read", "expired", "remote", "empty", "paused", "interrupt"] {
+    fn a_step_of_a_guide_needs_an_approved_look_and_is_only_shown() {
+        for scenario in ["valid", "no look", "remote", "paused", "cut", "question"] {
             let c = Arc::new(AtomicBool::new(false));
             let events = RefCell::new(Vec::new());
             let mut e = Engine::new(config(), |s| {
-                let event = serde_json::from_str::<Value>(&s).unwrap();
-                if event["type"] == "guide" && scenario == "interrupt" {
-                    c.store(true, std::sync::atomic::Ordering::Release);
-                }
-                events.borrow_mut().push(event);
+                events.borrow_mut().push(serde_json::from_str::<Value>(&s).unwrap());
             });
             e.local_bar = Some(Arc::new(|_| false));
             e.accept(start("guide"), &c);
-            let trace = events.take();
-            let ask = trace.last().unwrap();
+            let ask = events.take().pop().unwrap();
             assert_eq!(ask["type"], "confirm");
-            assert!(ask["question"].as_str().unwrap().contains("16 steps"));
+            assert!(ask["question"].as_str().unwrap().contains("one step at a time"));
             let mut task = e.task.take().unwrap();
-            task.waiting = None;
+            if scenario != "question" {
+                task.waiting = None;
+            }
             task.paused = scenario == "paused";
             task.route = Route::Model(Box::new(Planner::new(&config(), "check").unwrap()));
-            if scenario != "no read" {
-                let at = if scenario == "expired" {
-                    Instant::now() - FRESH
-                } else {
-                    Instant::now()
-                };
-                task.observation = Some(("Notes".to_owned(), at));
-                task.steps = 1;
+            if scenario != "no look" {
+                task.observation = Some(("Notes".to_owned(), Instant::now()));
+                task.walk = Some(Default::default());
             }
             if scenario == "remote" {
                 e.local_bar = None;
             }
-            let steps = if scenario == "empty" {
-                vec![]
-            } else {
-                vec!["Click File".into(), "Click Export".into()]
+            c.store(scenario == "cut", Ordering::Release);
+            let step = super::super::planner::GuideStep {
+                title: "Click Export, top right".into(),
+                place: super::super::planner::Place::Unknown,
+                click: true,
             };
-            assert!(!e.planned(&mut task, Ok(Turn::GuidePlan(steps)), &c));
+            let kept = e.planned(&mut task, Ok(Turn::GuideStep(step)), &c);
+            assert_eq!(kept, matches!(scenario, "valid" | "cut"), "{scenario}");
             let trace = events.take();
+            let kinds: Vec<_> = trace.iter().map(|ev| ev["type"].as_str().unwrap()).collect();
+            let expected: &[_] = match scenario {
+                "valid" => &["guide", "guide"],
+                "cut" => &[],
+                _ => &["failed"],
+            };
+            assert_eq!(kinds, expected, "{scenario}");
             assert!(!e.has_driver());
-            assert!(trace.iter().all(|ev| ev["type"] != "confirm" && ev["type"] != "step"));
-            let guides: Vec<_> = trace.iter().filter(|ev| ev["type"] == "guide").collect();
-            if scenario == "valid" {
-                assert_eq!(guides.len(), 2);
-                assert_eq!(guides[0]["n"], 1);
-                assert_eq!(guides[1]["n"], 2);
-                assert!(guides.iter().all(|ev| ev["shape"] == "none" && ev["total"] == 0));
-                let done = trace.last().unwrap();
-                assert_eq!(done["type"], "done");
-                assert_eq!(done["steps"], 1);
-            } else {
-                assert_eq!(guides.len(), usize::from(scenario == "interrupt"));
-                assert_eq!(trace.last().unwrap()["type"], "failed");
-            }
         }
     }
 

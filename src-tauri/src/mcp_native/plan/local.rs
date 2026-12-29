@@ -28,6 +28,8 @@ struct Batch {
     check: Option<Check>,
     past: risk::Past,
     warning: Option<risk::Risk>,
+    /// The model's words for the proposed step.
+    title: Option<String>,
 }
 
 struct LocalStep {
@@ -129,11 +131,17 @@ impl VisualBatch {
             check: None,
             past: risk::Past::default(),
             warning: None,
+            title: None,
         }))))
     }
 
-    /// Retain the strongest warning from the owning session before
-    /// discarding model-supplied titles. No model text becomes a prompt.
+    /// The model's title of the step that was proposed last. A question shows it marked as the model's words.
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.0.as_ref()?.title.as_deref()
+    }
+
+    /// Retain the strongest warning from the owning session. It does not
+    /// depend on which of the titles is shown later.
     pub(crate) fn flag_sensitive(&mut self, sensitive: fn(&str) -> bool) {
         if let Some(batch) = self.0.as_mut() {
             for LocalStep { step, .. } in batch.steps.as_mut_slice() {
@@ -225,6 +233,7 @@ impl VisualBatch {
             }
             return Ok(None);
         };
+        batch.title = Some(step.title.clone());
         batch.warning = risk::of(&step, &batch.past, &observed);
         // The next proposal needs this step's check to hold.
         batch.past.passed(&step, &observed);

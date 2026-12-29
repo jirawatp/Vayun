@@ -177,7 +177,7 @@ impl RunLog {
             "done" => Some("answered"),
             "stopped" => Some("stopped"),
             "failed" => Some("failed"),
-            "thinking" | "confirm" | "paused" | "resumed" => None,
+            "thinking" | "confirm" | "paused" | "resumed" | "guide" => None,
             _ => return,
         };
         self.with(|run| {

@@ -22,8 +22,11 @@ const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 
 type Script = Vec<Result<&'static str, &'static str>>;
 
+mod dry;
+mod label;
 mod lists;
 mod scoped;
+mod titles;
 mod tools;
 
 struct Case {
@@ -355,25 +358,27 @@ fn a_model_that_refuses_the_picture_is_asked_about_captions_from_then_on() {
 
 #[test]
 fn a_guide_sends_one_picture_and_no_input() {
-    let plan = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+    let step = json!({"app":"Notes","step":{"title":"Click File","x":1,"y":1}});
     let mut case = Case::new(
         &["--cloud-handoff", GUIDE, PICTURES],
         "custom/sees-all",
-        vec![act("read"), says("custom", &plan)],
+        vec![act("read"), says("custom", &step)],
         vec![Ok("Notes")],
     );
     let (ask, question) = case.start("guide");
-    for part in ["Up to three", "a picture of the window you approve", "No input"] {
+    for part in [
+        "Up to 40",
+        "one step at a time",
+        "a picture of the app you approve",
+        "No input",
+    ] {
         assert!(question.contains(part), "{part}: {question}");
     }
     let (ask, question) = asked(&case.yes(&ask));
-    assert!(question.contains("send this one picture"));
+    assert!(question.contains("send this one picture") && question.contains("up to 15 more looks"));
     let trace = case.yes(&ask);
-    assert_eq!(
-        trace.iter().filter(|event| event["type"] == "guide").count(),
-        2,
-        "{trace:?}"
-    );
+    assert_eq!(trace.last().unwrap()["type"], "guide", "{trace:?}");
+    assert!(case.engine.walking());
     assert_eq!(case.calls(), ["read"]);
     assert_eq!(case.sent(), [false, true]);
 }

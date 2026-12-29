@@ -34,7 +34,7 @@ fn said() -> (Check, Heard) {
     let mut check = Check::new(&["--local-visual"]);
     let heard = check.listen(true, true);
     check.send(early("act"));
-    assert_eq!(kinds(&check.take()), ["thinking"]);
+    assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
     let Ok(TaskNote::Begun { task, request }) = heard.0.try_recv() else {
         panic!("the task announces itself")
     };
@@ -113,7 +113,7 @@ fn the_first_question_is_the_one_of_the_same_words_typed() {
         let _heard = check.listen(false, false);
         check.send(early(mode));
         let mut trace = check.take();
-        assert_eq!(kinds(&trace), ["thinking"], "{args:?}");
+        assert_eq!(kinds(&trace), ["thinking", "task_model"], "{args:?}");
         trace.extend(pass_on(&mut check));
         trace.retain(|event| event["type"] != "steer");
         for trace in [&mut typed, &mut trace] {
@@ -180,7 +180,7 @@ fn a_stop_is_the_persons_and_no_withdrawal() {
         assert!(check.engine.task.is_none() && !check.voice.whole(WHOLE));
         // Nothing of it is left for the next one.
         check.send(json!({"type":"start","task":"two","mode":"act","text":"Draft B","ui":["confirm_picture"]}));
-        assert_eq!(kinds(&check.take()), ["thinking"]);
+        assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
         assert!(check.voice.open_gate());
         assert_eq!(kinds(&check.wake()), ["confirm"]);
         assert_eq!(goal(&check), "Draft B");
@@ -207,7 +207,7 @@ fn the_next_request_goes_on_from_the_words_that_a_stop_cut_off() {
         let mut first = follow("Earlier task", "One line");
         (first["text"], first["early"]) = (json!(FIRST), json!(true));
         check.send(first);
-        assert_eq!(kinds(&check.take()), ["thinking"]);
+        assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
         if complete {
             // Paused, so the whole sentence is there and has not begun.
             check.send(json!({"type":"pause","task":"one"}));
@@ -223,7 +223,7 @@ fn the_next_request_goes_on_from_the_words_that_a_stop_cut_off() {
         let words = if complete { WHOLE } else { FIRST };
         check.send(json!({"type":"set_mode","mode":"guide"}));
         check.send(follow(words, "Stopped"));
-        assert_eq!(kinds(&check.take()), ["thinking"]);
+        assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
         let turns = &check.engine.task.as_ref().unwrap().earlier.as_ref().unwrap().turns;
         assert_eq!(turns.len(), 2, "{spoken} {complete}: and what came before them");
     }
@@ -392,7 +392,7 @@ fn a_request_that_goes_on_from_the_last_one_starts_early_too() {
             json!({"type":"follow_up","task":"one","text":FIRST,"early":true,"ui":["confirm_picture"],
             "previous_request":"Earlier task","previous_summary":"One line"}),
         );
-        assert_eq!(kinds(&check.take()), ["thinking"]);
+        assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
         assert_eq!(heard.notes(), ["begun"]);
         if paused {
             for kind in ["pause", "resume"] {
@@ -455,7 +455,7 @@ fn only_the_driver_of_an_ordinary_task_is_made_ready() {
         check.engine.warm = warm;
         let _heard = check.listen(false, false);
         check.send(early(mode));
-        assert_eq!(kinds(&check.take()), ["thinking"]);
+        assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
         assert_eq!(WARMED.get(), count, "{args:?}");
         pass_on(&mut check);
         assert_eq!(WARMED.get(), count);

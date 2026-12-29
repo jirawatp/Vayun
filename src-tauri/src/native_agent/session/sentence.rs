@@ -88,6 +88,7 @@ impl<F: Fn(String)> Engine<F> {
         if !self.controls.begin_sentence(id, words) {
             return self.take_back(&task);
         }
+        self.say_model(&task);
         task.deferred = Some(Box::new(hold::Deferred::Sentence(Box::new(sentence))));
         self.warm_up(&task, cancelled);
         self.task = Some(task);
@@ -228,6 +229,7 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         self.simple(task, "thinking");
+        self.say_model(task);
         self.tell_voice(task, request);
     }
 

@@ -72,9 +72,10 @@ fn hosted_recap_requires_one_completed_turn_and_new_network_consent() {
             e.accept(mode(), &token);
             e.accept(follow(), &token);
             let trace = events.take();
-            assert_eq!(trace.len(), 2);
+            assert_eq!(trace.len(), 3);
             assert_eq!(trace[0]["type"], "thinking");
-            let question = &trace[1];
+            assert_eq!(trace[1]["type"], "task_model");
+            let question = &trace[2];
             assert_eq!(question["type"], "confirm");
             assert!(question["id"].as_str().unwrap().starts_with("native-private-"));
             let disclosure = question["question"].as_str().unwrap();
@@ -240,7 +241,11 @@ fn a_follow_up_keeps_the_mode_of_the_turn_that_ended() {
                 assert_eq!(last["type"], "confirm");
                 let question = last["question"].as_str().unwrap();
                 assert!(question.contains("previous request and summary") && !question.contains("Ready"));
-                assert!(question.contains(if name == "dry" { "one dry run" } else { "16 steps" }));
+                assert!(question.contains(if name == "dry" {
+                    "one dry run"
+                } else {
+                    "one step at a time"
+                }));
                 e.accept(
                     json!({"dir":"command","type":"answer","task":"bar","allow":false,"id":last["id"]}),
                     &token,

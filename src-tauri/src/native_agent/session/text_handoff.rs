@@ -49,7 +49,7 @@ impl<F: Fn(String)> Engine<F> {
         if let Some(app) = &self.one_app {
             // Such a question stays on this PC. No client form shows it.
             let scope: String = if task.mode == "guide" {
-                "Up to two requests may include the goal, the app name and one short caption of its window. Ask before reading. Show up to 16 suggestions without sending input.".into()
+                format!("Guide the person one step at a time. Up to {MAX_TURNS} requests may include the goal, the app name, the last {HISTORY} steps shown and short captions of its window. Reading it needs separate approval. No input.")
             } else {
                 format!("Up to {MAX_TURNS} requests may include the goal, the app name, {HISTORY} recent actions with typed text and short captions of its window. Each read and input needs separate approval.")
             };
@@ -59,7 +59,7 @@ impl<F: Fn(String)> Engine<F> {
             ));
         }
         let scope = if task.mode == "guide" {
-            "Up to two requests may include the goal and one short foreground window caption. Ask before reading. Show up to 16 suggestions without sending input.".into()
+            format!("Guide the person one step at a time. Up to {MAX_TURNS} requests may include the goal, the last {HISTORY} steps shown and short foreground window captions. Reading an app needs separate approval. No input.")
         } else {
             format!("Up to {MAX_TURNS} requests may include the goal, {HISTORY} recent actions with typed text and short foreground window captions. Each read and input needs separate approval.")
         };
@@ -84,7 +84,7 @@ impl<F: Fn(String)> Engine<F> {
                 msg["dir"] == "command"
                     && msg["allow"].is_boolean()
                     && msg.as_object().is_some_and(|obj| obj.len() == 5)
-                    && (msg["allow"] == false || task.paused || input_monitor::armed())
+                    && (msg["allow"] == false || task.paused || task.walking() || input_monitor::armed())
             }
             _ => false,
         };
@@ -118,7 +118,7 @@ impl<F: Fn(String)> Engine<F> {
             && (planner::valid_action(data) || (self.gives_lists() && planner::listed_action(data)))
             && if data["kind"] == READ {
                 let view = if self.gives_lists() { "tree" } else { "image" };
-                data["view"] == view && (task.mode == "act" || task.steps == 0)
+                data["view"] == view && (task.mode == "act" || task.steps == 0 || task.walk.is_some())
             } else {
                 task.mode == "act"
             }

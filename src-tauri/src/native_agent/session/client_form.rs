@@ -34,9 +34,21 @@ impl<F: Fn(String)> Engine<F> {
             && !task.checking_plan()
             && match kind {
                 Approval::Model => true,
-                Approval::Operation(op) => wordless(&op.data),
+                // One yes to a guide covers many looks.
+                Approval::Operation(op) => wordless(&op.data) && !self.local_guide(task),
                 _ => false,
             }
+    }
+
+    /// The sentence with the model's words for a step, when the client's form may show the question. The words can be
+    /// copied from a window, so they go beside the question and only the panel here shows them.
+    pub(super) fn words_apart(&self, task: &Task, kind: &Approval) -> Option<String> {
+        let Approval::Operation(op) = kind else { return None };
+        if !self.model_sees(task) || !self.form_may_ask(task, kind) {
+            return None;
+        }
+        let words = self.called(words::of(task, &op.data).as_ref(), op.data["kind"] == READ)?;
+        Some(words::sentence(task, &words))
     }
 }
 

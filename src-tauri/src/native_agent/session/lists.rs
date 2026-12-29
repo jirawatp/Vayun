@@ -38,9 +38,9 @@ impl<F: Fn(String)> Engine<F> {
             && self.captures.is_none()
     }
 
-    /// The modes for lists. A dry run reads nothing, and the older preview worker shows captions.
+    /// The modes for lists. The older preview worker shows captions.
     pub(super) fn lists_fit(&self, task: &Task) -> bool {
-        !self.gives_lists() || task.mode == "act" || self.local_guide(task)
+        !self.gives_lists() || task.mode == "act" || self.local_guide(task) || self.dry_plan()
     }
 
     /// The input is for a control in the last list, or for what has the focus.
@@ -60,6 +60,11 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    /// What one approved read gives away.
+    pub(super) fn list_text(&self) -> &'static str {
+        self.words().text
+    }
+
     /// The part of the first question that says what every request may have.
     fn latest(&self) -> String {
         format!("and the text of the latest approved window: {}", self.words().text)
@@ -70,8 +75,9 @@ impl<F: Fn(String)> Engine<F> {
         let Words { text, names, .. } = self.words();
         if self.local_guide(task) {
             return format!(
-                "One read needs separate approval. It sends {text}. No pictures. Show up to 16 suggestions without \
-                 sending input."
+                "Requests can include the last {HISTORY} steps it showed and the text of the latest approved window: \
+                 {text}. No pictures. The first look at an app needs separate approval, which says what more it \
+                 covers. Steps are only shown. No input."
             );
         }
         let covered = if self.background_planner() { COVERED } else { "" };
@@ -111,8 +117,9 @@ impl<F: Fn(String)> Engine<F> {
             )
         } else if task.mode == "guide" {
             format!(
-                "Let {provider}/{model} on this PC suggest up to 16 steps for {what}? Up to two requests can include the \
-                 task {latest}. {kept} The read needs separate approval. No input."
+                "Let {provider}/{model} on this PC guide you through {what}, one step at a time? Up to {MAX_TURNS} \
+                 requests can include the task, the last {HISTORY} steps it showed, {latest}. {kept} Reading the app \
+                 needs separate approval. No input."
             )
         } else {
             format!(
@@ -157,8 +164,9 @@ impl<F: Fn(String)> Engine<F> {
             )
         } else if task.mode == "guide" {
             format!(
-                "Let {name} suggest up to 16 steps for this {what}{link}? Up to two {paid}requests may send the \
-                 task{before} {latest}. {kept} Reading the window needs separate approval. No input."
+                "Let {name} guide you through this {what}{link}, one step at a time? Up to {MAX_TURNS} {paid}requests \
+                 may send the task{before}, the last {HISTORY} steps it showed, {latest}. {kept} Reading the app needs \
+                 separate approval. No input."
             )
         } else {
             format!(
@@ -227,6 +235,8 @@ impl<F: Fn(String)> Engine<F> {
         let list = match list {
             Ok(list) if background && list.empty() => return self.refuse(task, id, UNREADABLE),
             Ok(list) => list.scrubbed(|text| self.scrubber.text(text)),
+            // The request alone still makes a plan.
+            Err(UNREADABLE) if self.dry_plan() => return self.plan_unseen(task, cancelled),
             // Another read of the same window would find no more.
             Err(UNREADABLE) => return self.refuse(task, id, UNREADABLE),
             Err(reason) if crate::native_agent::desktop::behind(reason) && self.can_reach(task, &op.data) => {

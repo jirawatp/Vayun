@@ -112,7 +112,6 @@ impl Approval {
             #[cfg(all(windows, feature = "native-runtime"))]
             Self::Policy(_) => QuestionKind::Share,
             Self::Model => QuestionKind::Share,
-            Self::Walk => QuestionKind::Read,
             Self::Operation(op) if matches!(op.data["kind"].as_str(), Some(READ | LIST)) => QuestionKind::Read,
             Self::Operation(_) => QuestionKind::Input,
         }
@@ -284,10 +283,12 @@ impl<F: Fn(String)> Engine<F> {
         }
         task.epoch = epoch;
         let asks = task.changes.needs_consent() || self.dry_plan() || task.deferred.is_some();
-        if task.walk.is_some() && !task.changes.needs_consent() && task.deferred.is_none() {
+        if task.step_waits() && !task.changes.needs_consent() && task.deferred.is_none() {
+            // Nothing was under way but the person's own step. The next look asks.
             (task.paused, task.held) = (false, None);
+            task.step_again(cancelled);
             self.simple(task, "resumed");
-            return self.offer_walk(task);
+            return true;
         }
         // A fresh read is the only proposal allowed after a pause.
         // Never retain an approval or repeat the proposed input.
@@ -319,8 +320,8 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn look_again(&mut self, task: &mut Task, next: Resumed, cancelled: &Arc<AtomicBool>) -> bool {
         match next {
-            Resumed::Read(read) if !self.local_guide(task) => self.offer(task, None, None, read, cancelled),
-            _ => self.ask_again(task),
+            Resumed::Read(read) => self.offer(task, None, None, read, cancelled),
+            Resumed::Ask => self.ask_again(task),
         }
     }
 
@@ -414,6 +415,10 @@ impl<F: Fn(String)> Engine<F> {
             return self.cut_short(task, id, cancelled, reason);
         }
         self.invalidate(task);
+        if task.look_later() {
+            return true;
+        }
+        task.end_leave();
         task.refusals += 1;
         let Route::Model(planner) = &mut task.route else {
             return false;
@@ -558,8 +563,7 @@ impl<F: Fn(String)> Engine<F> {
     fn release(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         // The window may have changed during a long sentence. A model then
         // gets a new look, which is asked for, and never an old image.
-        // The list of a guide needs no window. It looks for itself later.
-        let old = task.walk.is_none() && task.look_is_old();
+        let old = task.look_is_old();
         task.walk_on(cancelled);
         match task.deferred.take().map(|work| *work) {
             None => true,

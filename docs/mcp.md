@@ -127,6 +127,9 @@ if the latest observation of Notes shows element 7 as the intended button, send 
 }
 ```
 
+The person sees `title` as your words, in quotes beside the app and the kind of step, and in the question if there is
+one. On Windows the question also shows the action itself. A title that names something sensitive adds a warning.
+
 The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_click`, `scroll`,
 `type`, `key`, `drag` and `point`. For a click, supply either an observed app and element
 or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without
@@ -228,14 +231,15 @@ Settings, with Private mode, with **Send input directly to controls (Windows)** 
 launcher variable. Each question names the model and what it gets:
 
 - **A model that accepts images** gets a picture of each window you approve in Act. The provider can be on this PC or
-  [elsewhere](privacy.md#window-pictures-for-hosted-models). A hosted one gets it in Guide too. In Private mode a local
-  model works from the text of the picked app if that is in front.
+  [elsewhere](privacy.md#window-pictures-for-hosted-models). A hosted one gets it in Guide and Dry run too. In Private
+  mode a local model works from the text of the picked app if that is in front.
 - **A model that takes none** gets [the controls of the window as text](privacy.md#text-of-a-window-for-models-without-pictures),
-  as every local model does in Guide.
-- **Dry run** looks at nothing. The model gets the text of the task alone.
+  as every local model does in Guide and Dry run.
+- **Dry run** may look at one app once, after a question of its own. After a no the plan is made from the task alone.
 
 Act asks before each read and each input. After an input Vayun asks to read the same app again to check the result.
-Guide shows suggestions and sends no input. Start a new request for another task. Saved bar notes and previous turns
+Guide names one step at a time for the person to do, looks again after each and sends no input
+([more](using.md#a-guide-on-windows)). Start a new request for another task. Saved bar notes and previous turns
 stay out. Cloud voice can [pause or stop the task](live-voice.md). The client gets step titles and a summary, never a
 picture or a list. With **Ask in my MCP client first** on, its form gets
 [only some of the questions](#where-to-answer-a-permission-question). Every question about a background window or the
@@ -600,10 +604,14 @@ whenever the question can hold words of that window. In doubt it asks in Vayun.
 | May this model plan the task | Your client's form, if the switch is on |
 | May it read a window, list the running apps, open an app or bring it forward | Your client's form |
 | A click, drag or scroll at a place, a key or shortcut | Your client's form |
+| The look of a guide. One yes there covers up to 16 looks | Vayun |
 | Text to type or paste. The model can have copied it from a window | Vayun |
 | A control by its number. The question gives the name of the control | Vayun |
 | The checks and steps of a checked plan. They give the text that was found | Vayun |
 | All questions once you changed the task in Vayun | Vayun |
+
+The form does not get the words that the model uses for a click, a scroll or a key. The panel in Vayun shows them beside
+the question, and the client gets them in the title of the step once you allowed it. A warning that they bring is in both.
 
 A handoff whose model gets only short captions has read no window. There the form can show proposed text too.
 The first question of each handoff says which of the two applies.

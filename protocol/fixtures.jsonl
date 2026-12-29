@@ -2,12 +2,13 @@
 {"dir":"event","type":"thinking","task":"t1"}
 {"dir":"event","type":"step","task":"t1","n":1,"title":"Clicking Export","dry":false}
 {"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export, top right","shape":"circle","x":1088,"y":295,"w":116,"h":56,"label":"1 · Click here"}
-{"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export","shape":"box","x":1632,"y":442,"w":174,"h":84,"label":"Click Export","next":"guide-1"}
-{"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export","shape":"none","x":0,"y":0,"w":0,"h":0,"label":"Click Export","next":"guide-1","acted":true}
+{"dir":"event","type":"guide","task":"t1","n":1,"total":0,"title":"Click Export, top right","shape":"circle","x":1632,"y":442,"w":72,"h":72,"label":"Click Export, top right","next":"guide-1"}
+{"dir":"event","type":"guide","task":"t1","n":1,"total":0,"title":"Click Export, top right","shape":"none","x":0,"y":0,"w":0,"h":0,"label":"Click Export, top right","next":"guide-1","acted":true}
 {"dir":"event","type":"confirm","task":"t1","id":"c1","question":"Send this reply to Mara?","allow":"Send"}
 {"dir":"event","type":"confirm","task":"t6","id":"c3","question":"Click Save?","allow":"Click","step_id":"s1"}
 {"dir":"command","type":"step","task":"t6","id":"s2","title":"Confirm export","code":"computer.app('Display').element(2).click()","risky":true}
 {"dir":"event","type":"confirm","task":"t6","id":"c3","question":"Click Save?","allow":"Click","client_form":true}
+{"dir":"event","type":"confirm","task":"t1","id":"c4","question":"Allow this one action on the observed window?","allow":"Allow","called":"The model calls this step “Open the File menu”.","client_form":true}
 {"dir":"event","type":"client_answer","task":"t6","id":"c3","decision":"allow"}
 {"dir":"event","type":"client_answer","task":"t6","id":"c3","decision":"local"}
 {"dir":"event","type":"confirm","task":"t1","id":"c2","question":"Click in Board, again and again, a block of about 40x40 px of colour #2f6bff wherever one shows inside the area outlined in the picture; up to 20 clicks within 30 s.","allow":"Allow","preview":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAE0lEQVR4nGPUz/7PAANMcBY6BwA66QGfSfzMgAAAAABJRU5ErkJggg==","screen_text":["Score 12"],"target":"the lit cell"}

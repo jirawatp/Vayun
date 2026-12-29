@@ -1527,7 +1527,10 @@ mod handoff_tests {
             if event["type"] == kind {
                 return;
             }
-            assert!(matches!(event["type"].as_str(), Some("thinking" | "step")));
+            assert!(matches!(
+                event["type"].as_str(),
+                Some("thinking" | "task_model" | "step")
+            ));
         }
     }
 
@@ -1890,7 +1893,7 @@ mod handoff_tests {
         });
         agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#);
         agent.send(r#"{"dir":"command","type":"start","task":"bar","mode":"act","text":"Read Notes","ui":["confirm_picture"]}"#);
-        expect(&rx, "bar", "thinking");
+        expect(&rx, "bar", "task_model");
         let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(prompt["task"], "bar");
         assert_eq!(prompt["type"], "confirm");
@@ -2008,7 +2011,7 @@ mod handoff_tests {
             agent.duplex.stop();
         }
         agent.send_remote(&start.to_string());
-        expect(&rx, "remote", "thinking");
+        expect(&rx, "remote", "task_model");
         let ask = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(ask["type"], "confirm");
         // The client's form may ask about the model, but nothing about a window behind others.
@@ -2042,7 +2045,7 @@ mod handoff_tests {
             let clean = without_saved_context(&with_notes).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&clean).unwrap(), start);
             agent.send_remote(&with_notes);
-            expect(&rx, "remote", "thinking");
+            expect(&rx, "remote", "task_model");
             let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
             assert_eq!(prompt["type"], "confirm");
             assert!(prompt["id"].as_str().unwrap().starts_with("native-visual-"));
@@ -2088,12 +2091,8 @@ mod handoff_tests {
             notes.add("Mail", "Synthetic private preference").unwrap();
             let start = json!({"dir":"command","type":"start","task":"remote","mode":mode,"text":"Read Mail","ui":["confirm_picture"]});
             agent.send_remote(&crate::notes::with_notes(&start.to_string(), &notes, Some("Mail")));
-            expect(&rx, "remote", "thinking");
-            let mut prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if mode == "dry" {
-                assert_eq!(prompt["type"], "task_model");
-                prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            }
+            expect(&rx, "remote", "task_model");
+            let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
             assert_eq!(prompt["type"], "confirm");
             let question = prompt["question"].as_str().unwrap();
             assert!(question.contains("custom/offline-check at 127.0.0.1:9") && question.contains("MCP client"));
@@ -2269,7 +2268,7 @@ mod handoff_tests {
                 "text":"Read Notes","ui":["confirm_picture"]})
                 .to_string(),
             );
-            expect(&rx, "bar", "thinking");
+            expect(&rx, "bar", "task_model");
             let first = next("confirm");
             let generation = agent.generation.load(Ordering::SeqCst);
             if mode == "guide" {

@@ -78,6 +78,13 @@ impl Index {
         Ok(crate::native_agent::commitment::label::risky_visual(label))
     }
 
+    /// Where a line is in the picture, for a circle around it.
+    #[cfg(windows)]
+    pub(super) fn place(&self, id: u64) -> Result<[u32; 4]> {
+        let at = usize::try_from(id).ok().and_then(|v| v.checked_sub(1)).ok_or(BAD)?;
+        self.0.get(at).map(|(_, rect)| *rect).ok_or(BAD)
+    }
+
     pub(super) fn point(&self, id: u64) -> Result<[i32; 2]> {
         let at = usize::try_from(id).ok().and_then(|v| v.checked_sub(1)).ok_or(BAD)?;
         let (label, [x, y, w, h]) = self.0.get(at).ok_or(BAD)?;

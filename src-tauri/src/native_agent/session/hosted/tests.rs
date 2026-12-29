@@ -110,13 +110,20 @@ fn each_mode_says_what_it_sends_where_and_to_whom() {
                     "separate approval",
                 ],
                 Mode::Guide => &[
-                    "16 steps",
-                    "Up to two",
-                    "one short app caption",
+                    "one step at a time",
+                    "Up to 40",
+                    "last 12 steps it showed",
+                    "short app captions",
                     "separate approval",
                     "input.",
                 ],
-                Mode::Dry => &["one dry run", "One ", "No desktop access or input"],
+                Mode::Dry => &[
+                    "one dry run",
+                    "Up to 3 ",
+                    "asked about separately",
+                    "short caption",
+                    "No input.",
+                ],
             };
             for part in says {
                 assert!(question.contains(part), "{part}: {question}");
@@ -237,31 +244,50 @@ fn planning(e: &Engine<impl Fn(String)>, mode: Mode) -> Task {
 }
 
 #[test]
-fn a_dry_run_shows_fixed_titles_and_never_opens_the_desktop() {
+fn a_dry_run_shows_its_plan_and_asks_before_its_one_look() {
     for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode == Mode::Dry) {
         let events = Events::default();
         let mut e = engine(launch(marker, mode, "google/chosen", None), &events);
         let cancelled = token();
         let mut task = planning(&e, mode);
-        let steps = vec!["Preview reading the app window".into(), "Preview a click".into()];
+        let plan = json!({"plan":[
+            {"version":1,"kind":"click","app":"Notes","x":1,"y":1,"title":"Open File"},
+            {"version":1,"kind":"type","app":"Notes","text":"draft words"}]});
+        let Some(Turn::DryPlan(steps)) = planner::dry_plan(&plan.to_string()) else {
+            panic!("a plan was expected")
+        };
         assert!(!e.planned(&mut task, Ok(Turn::DryPlan(steps)), &cancelled));
         let trace = events.take();
-        assert_eq!(trace.iter().filter(|event| event["type"] == "step").count(), 2);
+        let shown: Vec<_> = trace.iter().filter(|event| event["type"] == "step").collect();
+        assert!(shown.iter().all(|event| event["dry"] == true) && shown.len() == 2);
+        // Another agent gets the titles alone, as from the bridge. What would be typed stays here.
+        if marker == "--cloud-bar" {
+            assert_eq!(shown[0]["title"], "Notes · click · “Open File”");
+            assert_eq!(shown[1]["title"], "Notes · type the text “draft words”");
+        } else {
+            assert_eq!(shown[0]["title"], "Open File");
+            assert_eq!(shown[1]["title"], "Preview typing in the focused field");
+        }
         assert_eq!(trace.last().unwrap()["type"], "done");
         assert!(trace.last().unwrap()["summary"]
             .as_str()
             .unwrap()
             .contains("No input was sent"));
-        // A read or an input is refused before it becomes a question.
-        for action in [
-            json!({"version":1,"kind":"read","app":"Notes"}),
-            json!({"version":1,"kind":"click","app":"Notes","x":1,"y":1}),
+        // A look becomes a question, an input or a list of apps is refused before it is one.
+        for (action, asks) in [
+            (json!({"version":1,"kind":"read","app":"Notes"}), true),
+            (json!({"version":1,"kind":"list_apps"}), false),
+            (json!({"version":1,"kind":"activate","app":"Notes"}), false),
+            (json!({"version":1,"kind":"click","app":"Notes","x":1,"y":1}), false),
         ] {
             let mut task = planning(&e, mode);
-            assert!(!e.planned(&mut task, Ok(Turn::Action(action)), &cancelled));
+            assert_eq!(e.planned(&mut task, Ok(Turn::Action(action)), &cancelled), asks);
             let trace = events.take();
-            assert!(trace.iter().all(|event| event["type"] != "confirm"));
-            assert_eq!(trace.last().unwrap()["type"], "failed");
+            assert_eq!(trace.iter().any(|event| event["type"] == "confirm"), asks);
+            let last = trace.last().unwrap();
+            assert_eq!(last["type"], if asks { "confirm" } else { "failed" });
+            let question = last["question"].as_str().unwrap_or_default();
+            assert_eq!(question.contains("the only look of this dry run"), asks, "{question}");
         }
         assert!(!e.has_driver());
     }
@@ -269,30 +295,43 @@ fn a_dry_run_shows_fixed_titles_and_never_opens_the_desktop() {
 
 #[cfg(all(windows, feature = "native-drive"))]
 #[test]
-fn a_guide_asks_before_its_read_and_shows_steps_only_for_a_fresh_one() {
+fn a_guide_asks_before_its_read_and_shows_a_step_only_after_one() {
     for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode == Mode::Guide) {
-        for scenario in ["valid", "no read", "expired", "paused", "private", "act"] {
+        for scenario in ["valid", "slow answer", "no read", "paused", "private", "act"] {
             let events = Events::default();
             let mut e = engine(launch(marker, mode, "deepseek/chosen", None), &events);
             let cancelled = token();
             let mut task = planning(&e, mode);
             if scenario != "no read" {
-                let age = if scenario == "expired" { FRESH } else { Duration::ZERO };
+                let age = if scenario == "slow answer" {
+                    FRESH
+                } else {
+                    Duration::ZERO
+                };
                 task.observation = Some(("Notes".into(), Instant::now() - age));
                 task.steps = 1;
+                task.walk = Some(Default::default());
             }
             task.paused = scenario == "paused";
             e.private = scenario == "private";
             if scenario == "act" {
                 task.mode = "act".into();
             }
-            let steps = vec!["Click File".into(), "Review the current window".into()];
-            assert!(!e.planned(&mut task, Ok(Turn::GuidePlan(steps)), &cancelled));
+            let step = planner::GuideStep {
+                title: "Click File".into(),
+                place: planner::Place::Point([3, 4]),
+                click: true,
+            };
+            // Nothing is sent, so an answer that took long is shown as well.
+            let shows = matches!(scenario, "valid" | "slow answer");
+            assert_eq!(
+                e.planned(&mut task, Ok(Turn::GuideStep(step)), &cancelled),
+                shows,
+                "{scenario}"
+            );
             let trace = events.take();
-            let shown = trace.iter().filter(|event| event["type"] == "guide").count();
-            assert_eq!(shown, if scenario == "valid" { 2 } else { 0 }, "{scenario}");
-            let end = if scenario == "valid" { "done" } else { "failed" };
-            assert_eq!(trace.last().unwrap()["type"], end, "{scenario}");
+            let end = if shows { "guide" } else { "failed" };
+            assert!(trace.iter().all(|event| event["type"] == end), "{scenario} {trace:?}");
             assert!(!e.has_driver());
         }
         let events = Events::default();
@@ -402,7 +441,7 @@ fn a_note_that_must_stay_here_is_named_as_the_reason_and_nothing_is_asked() {
 /// A step is approved in the overlay. The window in front is read only after the overlay let go of the focus.
 #[test]
 fn every_worker_that_uses_the_window_in_front_waits_for_the_overlay() {
-    for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode != Mode::Dry) {
+    for (marker, mode) in workers() {
         let events = Events::default();
         let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
         let task = planning(&e, mode);
@@ -432,8 +471,7 @@ fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_cons
         let cancelled = token();
         monitor.accept(e, crate::native_agent::Message { command, cancelled });
     }
-    // The planner's own test covers Dry run, which reads no window and lists no app.
-    for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode != Mode::Dry) {
+    for (marker, mode) in workers() {
         let events = Events::default();
         let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
         e.running_apps = |_, _| panic!("nothing is listed before the model is approved");
@@ -447,10 +485,12 @@ fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_cons
         let last = trace.last().unwrap();
         assert_eq!(last["type"], "confirm", "{trace:?}");
         let question = last["question"].as_str().unwrap();
-        assert_eq!(
-            question,
-            "Capture Notes for this step? Only a short text result goes to openai/chosen."
-        );
+        let capture = "Capture Notes for this step? Only a short text result goes to openai/chosen.";
+        assert!(question.starts_with(capture), "{question}");
+        // A yes to a look of a guide says what else it covers, and a dry run that there is no other.
+        assert_eq!(question.len() == capture.len(), mode == Mode::Act, "{question}");
+        assert_eq!(question.contains("up to 15 more looks"), mode == Mode::Guide);
+        assert_eq!(question.contains("the only look"), mode == Mode::Dry);
         assert!(trace.iter().all(|event| !event.to_string().contains("Diary")));
         assert!(!e.has_driver(), "a proposal opens no window");
 

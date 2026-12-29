@@ -356,7 +356,7 @@ fn on_this_pc(ask: &Ask<'_>, mode: OverlayMode) -> Route {
     let act = mode == OverlayMode::Act;
     let pictures = act && ask.pictures(LOCAL_PICTURES, why::PICTURES_VALUE)?;
     // The launcher may ask for the older worker that shows one step. In
-    // Private mode a dry run looks at nothing, so it never gets that one.
+    // Private mode a dry run is always a whole plan, so it never gets that one.
     let single = !act
         && ask
             .switch("VAYUN_LOCAL_PREVIEW")
@@ -395,8 +395,8 @@ fn confined(launch: Invocation, app: Option<&str>) -> Route {
     }
 }
 
-/// One picked app. Act and Guide keep to it, with pictures or captions, and a
-/// dry run looks at nothing. The worker holds the exact name in each case.
+/// One picked app. Every mode keeps to it, with pictures or captions. The
+/// worker holds the exact name in each case.
 fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
     let app = picked(ask)?.ok_or(why::NO_PRIVATE_APP)?;
     if mode == OverlayMode::Act {
@@ -642,7 +642,7 @@ pub(crate) fn handoff(ask: &Ask<'_>) -> Route {
     }
     let launch = match ask.switch("VAYUN_NATIVE_HANDOFF_PREVIEW") {
         Some(false) => return Err(why::HANDOFF_PREVIEW),
-        // That worker reads the window in front. In Private mode a dry run looks at nothing.
+        // That worker reads the window in front. In Private mode a dry run is always a whole plan.
         Some(true) if app.is_none() => select(ask.dir, &settings, false, route, ask.command),
         _ if mode == OverlayMode::Dry => dry_handoff(ask.dir, &settings, ask.command, true, false),
         _ => text::handoff(ask.dir, &settings, ask.command, true, false),

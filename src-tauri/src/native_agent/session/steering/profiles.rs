@@ -45,7 +45,7 @@ fn profiles() -> Vec<Profile> {
     let paid = "openai/chosen";
     let input = &["Each read and input needs separate approval"][..];
     let captions = &["No screenshots or OCR", "Each read and input needs separate approval"][..];
-    let nothing = &["No desktop access or input"][..];
+    let nothing = &["One look at an app may come first", "No input."][..];
     let mut all = vec![
         of(From::Bar, &["--local-visual"], local, "act", input),
         of(From::Bar, &["--local-act"], local, "act", captions),
@@ -64,14 +64,14 @@ fn profiles() -> Vec<Profile> {
             &["--cloud-handoff", hosted::DRY],
             paid,
             "dry",
-            &["One paid request"],
+            &["Up to 3 paid requests"],
         ),
         of(
             From::Hosted,
             &["--cloud-handoff", hosted::GUIDE],
             paid,
             "guide",
-            &["Reading the window needs separate approval"],
+            &["Reading the app needs separate approval"],
         ),
     ];
     if !FINAL {
@@ -91,13 +91,7 @@ fn profiles() -> Vec<Profile> {
             &["Only the selected Private app is used"],
         ),
         of(From::Text, &["--handoff-text"], local, "act", &["No images or OCR"]),
-        of(
-            From::Text,
-            &["--handoff-text"],
-            local,
-            "guide",
-            &["without sending input"],
-        ),
+        of(From::Text, &["--handoff-text"], local, "guide", &["one step at a time"]),
         of(From::PrivateText, &["--handoff-text"], local, "act", kept),
         of(From::PrivateText, &["--handoff-text"], local, "guide", kept),
         of(
@@ -120,7 +114,7 @@ fn profiles() -> Vec<Profile> {
             &["--cloud-bar", hosted::DRY],
             paid,
             "dry",
-            &["One paid request"],
+            &["Up to 3 paid requests"],
         ),
         of(From::Bar, &["--realtime-bar"], "omni", "act", &["paid requests"]),
         of(
@@ -128,7 +122,7 @@ fn profiles() -> Vec<Profile> {
             &["--realtime-bar", hosted::DRY],
             "omni",
             "dry",
-            &["One paid request"],
+            &["Up to 3 paid requests"],
         ),
     ]);
     for flag in [

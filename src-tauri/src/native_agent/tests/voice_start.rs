@@ -88,8 +88,8 @@ fn no_worker_asks_or_steps_before_the_conversation_lets_it_begin() {
             order.push(trace.recv_timeout(WAIT).unwrap());
         }
         order.pop();
-        let brain = args.contains(&"--local-dry");
-        let expected: &[&str] = if brain {
+        let asks = !args.contains(&"--fake");
+        let expected: &[&str] = if asks {
             &["thinking", "task_model", VOICE]
         } else {
             &["thinking", VOICE]

@@ -100,7 +100,8 @@ impl RemoteHub {
             || event.as_object()?.keys().any(|key| {
                 !matches!(
                     key.as_str(),
-                    "dir" | "type" | "task" | "id" | "question" | "allow" | "step_id"
+                    // `called` stays here: the panel shows it beside the question.
+                    "dir" | "type" | "task" | "id" | "question" | "allow" | "step_id" | "called"
                 )
             })
         {
