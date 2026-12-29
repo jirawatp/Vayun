@@ -637,6 +637,7 @@ impl List {
     }
 
     /// Where a control is on the desktop, for a circle around it.
+    #[cfg(windows)]
     pub(super) fn place(&self, number: u64) -> Result<[i32; 4]> {
         let row = &self.rows[self.find(&serde_json::json!({ "element": number }))?];
         row.rect.filter(|_| !row.offscreen).ok_or(HIDDEN)
