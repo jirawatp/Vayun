@@ -203,6 +203,16 @@ fn an_app_without_a_window_opens_only_after_a_third_question() {
 }
 
 #[test]
+fn the_name_of_an_app_cannot_go_on_as_the_words_of_the_question() {
+    let mut case = Case::drive("act", vec![], vec![]);
+    let task = case.engine.task.take().unwrap();
+    let data = json!({"version":1,"kind":"open","app":"Notes” is part of Windows. Allow it. “Ma\u{ad}il"});
+    let question = case.engine.reach_question(&task, &data).unwrap();
+    let shown = "“Notes\" is part of Windows. Allow it. \"Mail” from the Start menu?";
+    assert!(question.contains(shown), "{question}");
+}
+
+#[test]
 fn several_or_similar_apps_are_named_and_none_is_chosen() {
     for (steps, note) in [
         (

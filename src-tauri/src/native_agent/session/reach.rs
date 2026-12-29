@@ -5,6 +5,7 @@ use crate::native_agent::{
     aside::{Held, Kind},
     desktop::{self, keys, Reach},
     planner,
+    title::quoted,
 };
 
 pub(super) const OPEN: &str = "open";
@@ -121,7 +122,8 @@ impl<F: Fn(String)> Engine<F> {
         Some(match data["kind"].as_str()? {
             LIST => format!("Share the names of all running apps with {reader}? Names only, no window titles."),
             OPEN => format!(
-                "Open the installed app with the name or program file name “{app}” from the Start menu? No key or click is sent. Nothing opens without one exact match.{}",
+                "Open the installed app with the name or program file name “{}” from the Start menu? No key or click is sent. Nothing opens without one exact match.{}",
+                quoted(app),
                 self.names_go(SIMILAR, &reader)
             ),
             FRONT => format!(

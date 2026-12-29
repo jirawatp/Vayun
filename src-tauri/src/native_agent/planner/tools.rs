@@ -3,7 +3,10 @@
 //! The model only proposes them, for the window it just saw. The session asks
 //! about each part, and the answer goes back together with a fresh picture.
 use super::*;
-use crate::native_agent::locator::{self, Request as Query};
+use crate::native_agent::{
+    locator::{self, Request as Query},
+    title::quoted,
+};
 
 /// What this task may propose. The session decides, once the person agreed to
 /// the model.
@@ -84,7 +87,9 @@ impl Offer {
         };
         let query = query.and_then(|fields| match kind.as_str() {
             "locate" => locator::locate_fields(fields),
-            _ => locator::watch_fields(fields),
+            // The question shows the target in quotes. A word of the person can hold any sign, one of a model may not
+            // hide any.
+            _ => locator::watch_fields(fields).filter(|query| quoted(&query.description) == query.description),
         });
         if query.is_none() {
             // Nothing of a value that was not understood goes on.
@@ -249,6 +254,9 @@ mod tests {
                 BAD_WATCH,
             ),
             (json!({"watch_and_click":{"app":"Notes","target":"“Allow”"}}), BAD_WATCH),
+            // The person would not see what stands in the question.
+            (json!({"watch_and_click":{"app":"Notes","target":"De\u{ad}lete"}}), BAD_WATCH),
+            (json!({"watch_and_click":{"app":"Notes","target":"\u{3164}"}}), BAD_WATCH),
         ] {
             let kind = content.as_object().unwrap().keys().next().unwrap().clone();
             let found = read(BOTH, content).unwrap();
