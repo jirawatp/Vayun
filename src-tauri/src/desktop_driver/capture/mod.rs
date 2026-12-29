@@ -10,6 +10,7 @@
 //! right now gets a reply without pixels, which the client refuses while the
 //! session stays usable. Everything that casts doubt on the window itself, a
 //! stop and a graphics driver that hangs are errors, which end the session.
+pub(super) mod display;
 mod image;
 #[cfg(all(test, windows, feature = "native-runtime"))]
 mod painted;
@@ -31,7 +32,7 @@ use super::{
 use registry::Geometry;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use worker::{Job, Worker};
+use worker::{Job, Subject, Worker};
 
 /// Names the client looks for in `hello`.
 pub(super) const CAPABILITIES: &[&str] = &["nativeCapture", "nativeCaptureKinds"];
@@ -46,7 +47,9 @@ pub(crate) trait Surface: Send + Sync {
     fn frame(&self, window: Hwnd) -> Option<Rect>;
     /// Zero when unknown.
     fn dpi(&self, window: Hwnd) -> u32;
-    /// The program asked Windows to keep this window out of pictures.
+    /// The program asked Windows to keep this window out of pictures. `None`:
+    /// Windows did not say. That is no reason to refuse: Windows itself leaves
+    /// such content out of every picture.
     fn protected(&self, window: Hwnd) -> Option<bool>;
     /// Returns once everything drawn so far is on the screen.
     fn composed(&self);
@@ -57,7 +60,8 @@ const fn unavailable(reason: &'static str) -> Failure {
 }
 
 /// Whether a picture of this window may be taken and can show it. Unknown is
-/// no. Asked again after the pixels, because a program can change both.
+/// no, except for `Surface::protected`. Asked again after the pixels, because a
+/// program can change both.
 pub(crate) fn readable(system: &dyn System, surface: &dyn Surface, window: Hwnd) -> Result<()> {
     if !system.visible(window) || surface.minimized(window) {
         return Err(unavailable("The window is hidden or minimized."));
@@ -65,7 +69,7 @@ pub(crate) fn readable(system: &dyn System, surface: &dyn Surface, window: Hwnd)
     if system.cloaked(window) != Some(false) {
         return Err(unavailable("The window is not shown on this desktop."));
     }
-    if surface.protected(window) != Some(false) {
+    if surface.protected(window) == Some(true) {
         return Err(unavailable("The window does not allow pictures of itself."));
     }
     Ok(())
@@ -113,7 +117,8 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     let settle = cx.last_input.settle(request)?;
     require_interactive(&*desktop, request)?;
 
-    let window = cx.windows.resolve(binding)?;
+    let whole = cx.windows.whole(cx.windows.resolve(binding)?)?;
+    let window = whole.window().clone();
     let system = cx.windows.system().clone();
     let eyes = cx.capture.eyes()?;
     let surface = eyes.surface.clone();
@@ -125,7 +130,14 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     let physical = physical.ok_or(Failure::stale("the window has no rectangle"))?;
     let dpi = surface.dpi(hwnd);
 
-    let taken = eyes.worker.take(Job { window, settle, max }, request)?;
+    let taken = eyes.worker.take(
+        Job {
+            of: Subject::Window(window),
+            settle,
+            max,
+        },
+        request,
+    )?;
 
     // The picture counts only if everything it depends on is still the same.
     let same = cx.windows.resolve(binding)?.hwnd() == hwnd;
@@ -133,6 +145,7 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     if !same || surface.minimized(hwnd) || surface.bounds(hwnd) != Some(physical) {
         return Err(Failure::stale("the window moved or changed size during the capture"));
     }
+    whole.validate()?;
     readable(&*system, &*surface, hwnd)?;
     if desktop.layout()? != layout {
         return Err(Failure::stale("the displays changed during the capture"));
@@ -140,7 +153,9 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     let [width, height] = physical.size().unwrap_or_default();
     Geometry::new([physical.left, physical.top], [width, height], max)?;
     let dpi = if surface.dpi(hwnd) == dpi { dpi } else { 0 };
-    let id = cx.captures.add(binding, taken.geometry, layout, physical, dpi)?;
+    let id = cx
+        .captures
+        .add(binding, taken.geometry, layout, physical, dpi, whole.inner())?;
 
     let [width, height] = taken.geometry.size();
     let mut reply = json!({"kind": "capture", "binding": binding.value(),

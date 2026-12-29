@@ -3,16 +3,28 @@
 use super::{failure::TIMED_OUT, LIMIT};
 use std::time::{Duration, Instant};
 
-/// Proposals in one task, as `max_iterations` in the Python agent. Each model
-/// request takes one. A read that the planner proposes itself takes one too.
+/// Requests to the model in one task, as `max_iterations` in the Python agent.
+/// The look that Vayun proposes after an input takes none. The first look at a
+/// named app and each part of a checked plan take one too, without a request.
 pub(in crate::native_agent) const MAX_TURNS: usize = 40;
 /// Earlier steps that a request may repeat, and their size as JSON. The oldest are left out first.
 pub(in crate::native_agent) const HISTORY: usize = 12;
 pub(super) const HISTORY_BYTES: usize = 16 * 1024;
+/// The words of a request in UTF-8, with the changes made while it runs. The page warns before it sends more
+/// (`REQUEST_LIMIT` in requestLimit.ts).
+pub(crate) const REQUEST_BYTES: usize = 16 * 1024;
+/// What a follow-up tells of the turn before it, apart from its own words: that request had the same room, and its
+/// result needs some.
+pub(crate) const RECAP_BYTES: usize = REQUEST_BYTES + 4 * 1024;
 /// Time for the model and the driver to work. A waiting question does not use it, see `Clock`.
 pub(in crate::native_agent) const TASK_TIME: Duration = Duration::from_secs(900);
 pub(super) const TURN_TIME: Duration = Duration::from_secs(90);
-/// A whole reply. Thinking comes with it and is dropped, the answer itself has its own 4096 bytes.
+/// The final answer in UTF-8, where a Thai or Chinese letter takes three bytes. With the room that `RECAP_BYTES` leaves
+/// for a result, a follow-up can always repeat it.
+pub(super) const ANSWER_BYTES: usize = 4000;
+/// One answer as JSON. The longest text of a step fits, so a text that is too long for its question is told as such.
+pub(super) const STEP_BYTES: usize = 16 * 1024;
+/// A whole reply. Thinking comes with it and is dropped, the answer itself has the two limits above.
 pub(super) const MAX_BODY: usize = 256 * 1024;
 /// An error's text is only matched against known phrases.
 pub(super) const MAX_REFUSAL: usize = 16 * 1024;

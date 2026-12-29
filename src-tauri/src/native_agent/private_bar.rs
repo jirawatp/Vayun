@@ -141,10 +141,11 @@ pub(super) fn admitted(launch: &Invocation, local_bar: bool, dry_handoff: bool, 
         || (local_bar && !dry_handoff && !captures && (scope(launch).is_some() || plain(launch).is_some()))
 }
 
-pub(super) fn allowed(launch: &Invocation, action: &Value) -> bool {
+/// `numbers`: the last picture came with numbered controls.
+pub(super) fn allowed(launch: &Invocation, action: &Value, numbers: bool) -> bool {
     scope(launch).is_some_and(|app| private_drive::allowed(app, action))
         && action["version"] == 1
-        && action.get("element").is_none()
+        && (action.get("element").is_none() || (numbers && action["kind"] != "read"))
         && action.get("full").is_none()
         && (action["kind"] != "read" || action["view"] == "image")
         && Desktop::supports(action)
@@ -297,13 +298,13 @@ mod tests {
             json!({"version":1,"kind":"type","app":"Notes","text":"check"}),
         ] {
             assert_eq!(
-                allowed(&config, &action),
+                allowed(&config, &action, false),
                 cfg!(all(windows, feature = "native-runtime"))
             );
             for other in ["Mail", "notes", "Notes.exe", ""] {
                 let mut changed = action.clone();
                 changed["app"] = json!(other);
-                assert!(!allowed(&config, &changed));
+                assert!(!allowed(&config, &changed, true));
             }
         }
         for forbidden in [
@@ -314,7 +315,12 @@ mod tests {
             json!({"version":1,"kind":"list_apps"}),
             json!({"version":1,"kind":"run_plan","app":"Notes"}),
         ] {
-            assert!(!allowed(&config, &forbidden));
+            // A number means a control of the last picture, if that came with any.
+            assert_eq!(
+                allowed(&config, &forbidden, true),
+                forbidden["element"] == 1 && cfg!(all(windows, feature = "native-runtime"))
+            );
+            assert!(!allowed(&config, &forbidden, false));
         }
     }
 }

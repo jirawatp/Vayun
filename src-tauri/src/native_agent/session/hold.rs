@@ -22,6 +22,8 @@ pub(super) enum Deferred {
     Ask(Prompt),
     Step(Value),
     Script,
+    /// The rest of the sentence that began the task.
+    Sentence(Box<sentence::Sentence>),
 }
 
 // How often in a row a model may look again after a step that did not run.
@@ -48,8 +50,6 @@ impl Task {
         match self.waiting.as_ref().or(deferred).map(|prompt| &prompt.kind) {
             #[cfg(all(windows, feature = "native-runtime"))]
             Some(Approval::Locator(stage)) => stage.untouched(),
-            #[cfg(all(windows, feature = "native-runtime"))]
-            Some(Approval::Policy(_)) => true,
             _ => false,
         }
     }
@@ -108,9 +108,10 @@ impl Approval {
             #[cfg(all(windows, feature = "native-runtime"))]
             Self::Current(_) => QuestionKind::Read,
             #[cfg(all(windows, feature = "native-runtime"))]
-            Self::Policy(_) => QuestionKind::Share,
+            Self::Policy { read: true } => QuestionKind::Read,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            Self::Policy { read: false } => QuestionKind::Share,
             Self::Model => QuestionKind::Share,
-            Self::Walk => QuestionKind::Read,
             Self::Operation(op) if matches!(op.data["kind"].as_str(), Some(READ | LIST)) => QuestionKind::Read,
             Self::Operation(_) => QuestionKind::Input,
         }
@@ -121,11 +122,7 @@ impl<F: Fn(String)> Engine<F> {
     /// The words of a question name what is on screen. In Private mode and for
     /// a task bound to one app they stay out of the shared record.
     pub(super) fn words_may_leave(&self) -> bool {
-        !self.private
-            && !self.scoped_drive
-            && self.one_app.is_none()
-            && !self.private_bar()
-            && !self.policy_image()
+        !self.private && !self.scoped_drive && self.one_app.is_none() && !self.private_bar() && !self.by_policy()
     }
 
     /// The task has said "thinking" and nothing else. A conversation that
@@ -147,6 +144,9 @@ impl<F: Fn(String)> Engine<F> {
     /// Say what became of a change, to the overlay and to voice.
     pub(super) fn steered(&self, task: &Task, words: &Value, taken: bool) {
         self.controls.steered(words.as_str().unwrap_or_default(), taken);
+        if taken {
+            task.log.steered(words.as_str().unwrap_or_default());
+        }
         let state = if taken { "taken" } else { "not_taken" };
         self.event(task, "steer", json!({ "state": state }));
     }
@@ -203,12 +203,10 @@ impl<F: Fn(String)> Engine<F> {
 
     /// Drop what a hold ends. The record already says who holds the task.
     fn halt(&mut self, task: &mut Task, by: Holder, reason: &str) -> bool {
-        let once = task.locating() || self.policy_image();
+        let once = task.locating();
         if once && !task.paused && !task.untouched() {
             // One permission covers one look at one window, or the clicks on
             // what it showed. A look or click cut off is never made again.
-            #[cfg(all(windows, feature = "native-runtime"))]
-            self.close_policy();
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -229,8 +227,14 @@ impl<F: Fn(String)> Engine<F> {
         // fresh read. A request under way was cut and counted before this.
         self.rest_walk(task);
         if !waits {
+            let sentence = task.keep_sentence();
             self.clear(task, "not_run", INTERRUPTED);
-            task.deferred = question.map(|prompt| Box::new(Deferred::Ask(prompt)));
+            task.deferred = sentence.or_else(|| question.map(|prompt| Box::new(Deferred::Ask(prompt))));
+        }
+        // Hands that pause are in the window they want. A pause that is over
+        // already needs no other window either.
+        if matches!(by, Holder::Button | Holder::Voice) && self.controls.standing(&task.id).holder.is_some() {
+            self.return_at_pause(task);
         }
         task.paused = true;
         task.hold();
@@ -255,6 +259,7 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         let epoch = self.controls.resume();
+        task.log.pressed_resume();
         self.go_on(task, epoch, cancelled)
     }
 
@@ -277,10 +282,12 @@ impl<F: Fn(String)> Engine<F> {
         }
         task.epoch = epoch;
         let asks = task.changes.needs_consent() || self.dry_plan() || task.deferred.is_some();
-        if task.walk.is_some() && !task.changes.needs_consent() && task.deferred.is_none() {
+        if task.step_waits() && !task.changes.needs_consent() && task.deferred.is_none() {
+            // Nothing was under way but the person's own step. The next look asks.
             (task.paused, task.held) = (false, None);
+            task.step_again(cancelled);
             self.simple(task, "resumed");
-            return self.offer_walk(task);
+            return true;
         }
         // A fresh read is the only proposal allowed after a pause.
         // Never retain an approval or repeat the proposed input.
@@ -312,8 +319,8 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn look_again(&mut self, task: &mut Task, next: Resumed, cancelled: &Arc<AtomicBool>) -> bool {
         match next {
-            Resumed::Read(read) if !self.local_guide(task) => self.offer(task, None, None, read, cancelled),
-            _ => self.ask_again(task),
+            Resumed::Read(read) => self.offer(task, None, None, read, cancelled),
+            Resumed::Ask => self.ask_again(task),
         }
     }
 
@@ -378,6 +385,31 @@ impl<F: Fn(String)> Engine<F> {
         true
     }
 
+    /// The model could not go on. If its answer only proposed nothing, it may answer again, a few times in a row. The
+    /// person sees why, and nothing is read or sent without the usual question.
+    pub(super) fn unused_answer(&mut self, task: &mut Task, reason: &'static str, cancelled: &Arc<AtomicBool>) -> bool {
+        let next = match &mut task.route {
+            Route::Model(planner) if task.refusals < REFUSALS => {
+                planner.answer_again().map(|next| (next, planner.unused_note()))
+            }
+            _ => None,
+        };
+        let Some((next, note)) = next else {
+            self.end(task, reason);
+            return false;
+        };
+        self.invalidate(task);
+        task.refusals += 1;
+        match next {
+            Resumed::Read(_) => task.refused = Some(reason),
+            Resumed::Ask => task.cut_note = Some(note),
+        }
+        let keep = self.look_again(task, next, cancelled);
+        // A look that a guide may take without a question has nobody to tell.
+        task.refused = None;
+        keep
+    }
+
     /// A step was cut before the desktop got it. Only a model may choose again.
     pub(super) fn cut_short(
         &mut self,
@@ -391,6 +423,12 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         self.refuse(task, id, reason)
+    }
+
+    /// While it lives, a step goes no further once the person speaks.
+    pub(super) fn ears(&self) -> input_monitor::Listening {
+        let controls = self.controls.clone();
+        input_monitor::listen(move || !controls.free())
     }
 
     /// The step certainly sent no input: it was refused before the driver could
@@ -407,11 +445,24 @@ impl<F: Fn(String)> Engine<F> {
             return self.cut_short(task, id, cancelled, reason);
         }
         self.invalidate(task);
-        task.refusals += 1;
+        if task.look_later() {
+            return true;
+        }
+        task.end_leave();
+        // The person spoke first. The step is no mistake of the model, and certainly did not begin.
+        let spoken = reason == input_monitor::SPOKEN;
+        task.refusals += u8::from(!spoken);
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        let next = if task.refusals > REFUSALS || planner.editing() {
+        let editing = planner.editing();
+        let whole = task.apart || spoken;
+        if editing && whole {
+            // The person got in the way of it. It never began, so it is no
+            // part of the edits that the question named.
+            task.background_edits = task.background_edits.saturating_sub(1);
+        }
+        let next = if task.refusals > REFUSALS || (editing && !whole) {
             Err(reason)
         } else {
             planner.step_not_sent(reason).map_err(|_| reason)
@@ -451,13 +502,15 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn withdraw_or_stop(&mut self, task: &mut Task, withdrawn: bool) {
-        #[cfg(all(windows, feature = "native-runtime"))]
-        self.close_policy();
+        if !withdrawn {
+            self.keep_words(task);
+        }
         self.clear(task, "stopped", "Stopped.");
         if withdrawn {
+            self.seat.forget();
             self.event(task, "stopped", json!({"withdrawn":true}));
         } else {
-            self.simple(task, "stopped");
+            self.stopped(task);
         }
     }
 
@@ -467,6 +520,9 @@ impl<F: Fn(String)> Engine<F> {
             if self.settled(&mut task, adrift, cancelled) {
                 self.task = Some(task);
             }
+        }
+        if self.task.is_none() {
+            self.return_at_end();
         }
         self.publish();
     }
@@ -520,6 +576,20 @@ impl<F: Fn(String)> Engine<F> {
         self.task.as_ref().is_some_and(|task| id == task.id.as_str())
     }
 
+    /// A press starts a task, answers its question or lets it go on. What the
+    /// hand does right after it is part of the press.
+    pub(in crate::native_agent) fn let_go_by(&self, command: &Value) -> bool {
+        match (command["type"].as_str(), &self.task) {
+            (Some("start" | "drive"), None) => true,
+            (Some("follow_up"), None) => command["steer"] != true,
+            (Some("resume"), Some(_)) => self.holds(&command["task"]),
+            (Some("answer"), Some(task)) => {
+                command["task"] == task.id && task.waiting.as_ref().is_some_and(|prompt| command["id"] == prompt.id)
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::native_agent) fn adrift(&self) -> bool {
         self.task.as_ref().is_some_and(Task::adrift)
     }
@@ -547,8 +617,7 @@ impl<F: Fn(String)> Engine<F> {
     fn release(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         // The window may have changed during a long sentence. A model then
         // gets a new look, which is asked for, and never an old image.
-        // The list of a guide needs no window. It looks for itself later.
-        let old = task.walk.is_none() && task.look_is_old();
+        let old = task.look_is_old();
         task.walk_on(cancelled);
         match task.deferred.take().map(|work| *work) {
             None => true,
@@ -578,6 +647,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             Some(Deferred::Step(msg)) => self.step(task, &msg, cancelled),
             Some(Deferred::Script) => self.script(task, cancelled),
+            Some(Deferred::Sentence(sentence)) => self.sentence_ends(task, sentence, cancelled),
         }
     }
 

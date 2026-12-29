@@ -53,6 +53,8 @@ export type View = "pill" | "panel";
 
 /** An earlier request in the same conversation, and how it ended. */
 export interface Turn {
+  /** The id it ran under. */
+  task: string;
   request: string;
   summary: string;
 }
@@ -145,11 +147,14 @@ export function partsToSee(confirm: ConfirmRequest): AskPart[] {
   return parts;
 }
 
-/** Both the answer button and keyboard shortcut wait for the same review. */
-export function canAllow(state: OverlayState): boolean {
+/**
+ * Both the answer button and keyboard shortcut wait for the same review. The form of the MCP client shows a question
+ * whole, so a yes there needs none here. No form shows a picture.
+ */
+export function canAllow(state: OverlayState, readInClient = false): boolean {
   const confirm = state.phase === "confirm" ? state.confirm : null;
   if (confirm === null) return false;
-  if (!needsPanelReview(confirm)) return true;
+  if (!needsPanelReview(confirm) || (readInClient && confirm.picture === "none")) return true;
   return (
     readyForReview(confirm) && state.view === "panel" && partsToSee(confirm).every((part) => confirm.seen.includes(part))
   );
@@ -186,6 +191,8 @@ export interface OverlayState {
   instructions: Steering[];
   /** What is in the input: typed, heard so far, or given back. */
   draft: string;
+  /** The most bytes a request may have here (`tooLong`), or `null` where the agent sets no limit. */
+  requestLimit: number | null;
   step: StepRecord | null;
   steps: StepRecord[];
   /** The pointer shown now; `guides` holds the whole sequence. */
@@ -300,7 +307,7 @@ export type UiAction =
   | { type: "ui/toggleDrawer"; drawer: Drawer }
   /** A past request put in the box as a new one, never as a follow-up of the task on screen. */
   | { type: "ui/reuse"; text: string }
-  | { type: "ui/answer"; allow: boolean }
+  | { type: "ui/answer"; allow: boolean; readInClient?: boolean }
   /** Voice said yes to a question that must be read first: the panel shows it. */
   | { type: "ui/review" }
   /** The panel drew the question's picture, or could not. */
@@ -322,7 +329,7 @@ const RUNNING: readonly Phase[] = ["thinking", "working", "guiding", "paused", "
 
 export const isRunning = (phase: Phase): boolean => RUNNING.includes(phase);
 
-export type Preferences = Partial<Pick<OverlayState, "micOn" | "mode" | "defaultView" | "sharing" | "voiceApprovals" | "voiceSound" | "voicePictures">>;
+export type Preferences = Partial<Pick<OverlayState, "micOn" | "mode" | "defaultView" | "sharing" | "voiceApprovals" | "voiceSound" | "voicePictures" | "requestLimit">>;
 
 export function initialState(preferences: Preferences = {}): OverlayState {
   const defaultView = preferences.defaultView ?? "pill";
@@ -341,6 +348,7 @@ export function initialState(preferences: Preferences = {}): OverlayState {
     steering: null,
     instructions: [],
     draft: "",
+    requestLimit: null,
     step: null,
     steps: [],
     guide: null,
@@ -385,6 +393,7 @@ const toIdle = (state: OverlayState): OverlayState => ({
     voiceApprovals: state.voiceApprovals,
     voiceSound: state.voiceSound,
     voicePictures: state.voicePictures,
+    requestLimit: state.requestLimit,
   }),
   micTaken: state.micTaken,
   liveVoice: { ...state.liveVoice, listening: false },
@@ -406,7 +415,7 @@ const stopped = (state: OverlayState): OverlayState =>
   isRunning(state.phase)
     ? {
         ...toIdle(state), phase: "stopped", message: state.liveVoice.on ? STOPPED_WITH_VOICE : STOPPED, view: "pill", fresh: true,
-        turns: state.fromAgent ? [] : [...state.turns, { request: adoptedRequest(state), summary: STOPPED }],
+        turns: state.fromAgent ? [] : [...state.turns, turnOf(state, STOPPED)],
       }
     : toIdle(state);
 
@@ -452,7 +461,7 @@ function submit(state: OverlayState, action: Extract<UiAction, { type: "ui/submi
   }
   // After a stop the task is gone but its turns are kept: the follow-up runs as a new task, so nothing the stopped one
   // still says can reach it.
-  const turns = state.task === null ? state.turns : [...state.turns, { request: adoptedRequest(state), summary: state.message }];
+  const turns = state.task === null ? state.turns : [...state.turns, turnOf(state, state.message)];
   return {
     ...toIdle(state),
     // The microphone session survives a typed task and follow-ups. Its first frame is reported only once.
@@ -488,6 +497,10 @@ export function adoptedRequest(state: OverlayState): string {
   return [state.request, ...read.map((text) => `Changed while it ran: ${text}`)].join("\n\n");
 }
 
+/** The task shown, as the next request tells of it. */
+const turnOf = (state: OverlayState, summary: string): Turn =>
+  ({ task: state.task ?? "", request: adoptedRequest(state), summary });
+
 /** A finished dry run of a request that makes sense alone; one that follows up on others would lose what it is about. */
 export const canRunForReal = (state: OverlayState): boolean =>
   state.phase === "done" && state.turns.length === 0 && state.steps.some((step) => step.dry);
@@ -503,7 +516,7 @@ function steer(state: OverlayState, typed: string): OverlayState {
  * The bridge's answer to a new instruction. Once taken, a question that was open is gone: the bridge answered it no
  * for the agent to plan again, so its Allow can no longer be pressed. A pause stays as it was.
  */
-function steered(state: OverlayState, said: SteerState): OverlayState {
+function steered(state: OverlayState, said: SteerState, whole = false): OverlayState {
   const { steering } = state;
   if (said === "read") {
     // The agent reads every instruction it has taken at once, before its next step.
@@ -514,6 +527,8 @@ function steered(state: OverlayState, said: SteerState): OverlayState {
     return { ...state, steering: last, instructions };
   }
   if (steering === null || steering.state !== "sending") return state;
+  // The questions that follow are about the whole sentence, so it takes the place of its first words.
+  if (whole && said === "taken") return { ...state, request: steering.text, steering: null };
   const answered = { ...steering, state: said };
   if (said === "not_taken") return { ...state, ...giveBack(state, answered.text), steering: answered };
   const next = { ...state, steering: answered, instructions: [...state.instructions, answered] };
@@ -558,9 +573,11 @@ function nextGuide(state: OverlayState): OverlayState {
 }
 
 function addGuide(state: OverlayState, mark: GuideMark): OverlayState {
-  if (mark.next !== undefined && state.guides[mark.n - 1] !== undefined) return followGuide(state, mark);
+  if (mark.next !== undefined && state.guides.some((shown) => shown.n === mark.n)) return followGuide(state, mark);
   const guides = [...state.guides, mark];
-  return { ...state, phase: "guiding", guides, guide: guides[state.guideIndex] ?? mark };
+  // The agent names one step at a time: this one follows the step that the person did.
+  const guideIndex = state.guides[state.guideIndex]?.acted === true ? state.guideIndex + 1 : state.guideIndex;
+  return { ...state, phase: "guiding", guides, guideIndex, guide: guides[guideIndex] ?? mark };
 }
 
 /**
@@ -568,7 +585,8 @@ function addGuide(state: OverlayState, mark: GuideMark): OverlayState {
  * on when the person did the step. It never goes back to a step the person has left.
  */
 function followGuide(state: OverlayState, mark: GuideMark): OverlayState {
-  const at = mark.n - 1;
+  // After a change of the task the first step here is not number one.
+  const at = state.guides.findIndex((shown) => shown.n === mark.n);
   const guides = state.guides.map((shown, index) => (index === at ? mark : shown));
   const guideIndex = mark.acted === true ? Math.max(state.guideIndex, at) : state.guideIndex;
   // A hold keeps the screen as it is until "resumed".
@@ -583,7 +601,8 @@ export function guideAnswer(state: OverlayState): string | null {
 }
 
 function finish(state: OverlayState, summary: string): OverlayState {
-  if (state.phase === "guiding") return { ...state, message: summary };
+  // A step the person has yet to do stays on screen.
+  if (state.phase === "guiding" && state.guide?.acted !== true) return { ...state, message: summary };
   return { ...state, phase: "done", fresh: true, message: summary, detail: "", guide: null, confirm: null };
 }
 
@@ -677,7 +696,7 @@ function reduceUi(state: OverlayState, action: UiAction): OverlayState {
     case "ui/reuse":
       return reuse(state, action.text);
     case "ui/answer":
-      if (state.phase !== "confirm" || (action.allow && !canAllow(state))) return state;
+      if (state.phase !== "confirm" || (action.allow && !canAllow(state, action.readInClient))) return state;
       return { ...state, phase: "thinking", confirm: null, view: state.confirm?.returnTo ?? state.view };
     case "ui/review":
       return review(state);
@@ -751,7 +770,7 @@ function confirmOf(event: Extract<AgentEvent, { type: "confirm" }>): Omit<Confir
   const picture = !sent ? "none" : preview === null ? "missing" : "pending";
   return {
     id: event.id,
-    question: event.question,
+    question: event.called === undefined ? event.question : `${event.question} ${event.called}`,
     allow: event.allow,
     preview,
     picture,
@@ -813,7 +832,7 @@ function reduceTaskEvent(
     case "pointer":
       return state;
     case "steer":
-      return steered(state, event.state);
+      return steered(state, event.state, event.whole);
     case "task_model":
       return { ...state, taskModel: { model: event.model, brain: event.brain } };
     case "undone":

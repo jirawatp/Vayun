@@ -327,6 +327,24 @@ fn gestures_require_an_approved_frame_and_a_read_after_input() {
     }
 }
 
+/// The limit counts requests to the model, as `max_iterations` did. With the looks in it a task ended at half of that.
+#[test]
+fn a_look_after_an_input_takes_none_of_the_requests() {
+    let mut planner = Planner::new(&launch("ollama"), GOAL).unwrap();
+    let go = AtomicBool::new(false);
+    let read = json!({"action":{"version":1,"kind":"read","app":"Notes"}});
+    wire(&mut planner, None, None, read).unwrap();
+    let click = |y: usize| json!({"action":{"version":1,"kind":"click","app":"Notes","x":25,"y":y}});
+    // One request asked for the first look. One is kept for the look after the last input, and one to end the task.
+    for y in 0..MAX_TURNS - 3 {
+        wire(&mut planner, Some(LABEL), Some(image("Notes")), click(y)).unwrap();
+        planner.verification("Clicked.", &go).unwrap();
+        assert_eq!(planner.remaining, MAX_TURNS - 2 - y);
+    }
+    let last = wire(&mut planner, Some(LABEL), Some(image("Notes")), click(99));
+    assert!(matches!(last, Err(LIMIT)));
+}
+
 #[test]
 fn steering_discards_an_unexecuted_gesture_without_extending_its_budget() {
     for action in gestures() {
@@ -665,7 +683,7 @@ mod checked_batch {
     }
 
     #[test]
-    fn an_untrusted_title_cannot_drop_a_caution_or_become_a_prompt() {
+    fn an_untrusted_title_cannot_drop_a_caution_or_enter_the_history() {
         let c = std::sync::Arc::new(AtomicBool::new(false));
         let mut p = prepare(true);
         let mut proposal = plan();
@@ -674,6 +692,8 @@ mod checked_batch {
         check_read(wire(&mut p, Some(LABEL), Some(image("Notes")), proposal).unwrap(), true);
         p.local_check(&frame(10), INITIAL, &c).unwrap();
         assert_eq!(p.pending_risk(), Some(true));
+        // The question shows it as the model's words, see `session/words.rs`.
+        assert_eq!(p.words(&json!({})), Some("Enter password"));
         assert!(!serde_json::to_string(&p.conversation.history)
             .unwrap()
             .contains("password"));
@@ -692,9 +712,9 @@ mod checked_batch {
             assert_eq!(input, json!({"kind":"click","element":i+1,"version":1,"app":"Notes"}));
             assert!(Desktop::supports(&input) && action::render(&input).is_some());
             assert_eq!(p.pending_risk(), Some(i == 1));
-            assert!(!p.needs_origin());
+            assert!(!p.needs_origin() && p.words(&input).is_some());
             check_read(p.verification("Dispatch-only private receipt", &cancel).unwrap(), true);
-            assert_eq!(p.pending_risk(), None);
+            assert_eq!((p.pending_risk(), p.words(&input)), (None, None));
         }
         check_read(p.local_check(&frame(12), None, &cancel).unwrap(), false);
         assert!(!p.checking_plan());
@@ -927,6 +947,11 @@ mod plan_comparison {
                     p.enable_bar_plans()
                 }
                 let mut costs = [0; 3];
+                let mut approvals = 0;
+                let mut check = |turn, kind, view, number| {
+                    approvals += 1;
+                    self::check(turn, kind, view, number);
+                };
                 check(mock(&mut p, None, &open, &mut costs), "read", None, 0);
                 if batch {
                     check(mock(&mut p, images.pop(), &group, &mut costs), "read", Some("tree"), 0);
@@ -954,7 +979,6 @@ mod plan_comparison {
                         0,
                     );
                 }
-                let approvals = MAX_TURNS - p.remaining;
                 assert!(matches!(
                     mock(&mut p, images.pop(), &final_reply, &mut costs),
                     Turn::Done(_)

@@ -74,6 +74,26 @@ class RunTimesTest(unittest.TestCase):
         # The steps median is over the one run that had a plan, not halved by the run without.
         self.assertEqual(rows["median"], ["median", "1.25", "3.50", "3.00", "4.00", "8.25"])
 
+    def test_reads_the_log_of_the_native_windows_agent(self) -> None:
+        # The lines that src-tauri/src/native_agent/run_log.rs writes. Each step of its plan is a tool call of its own.
+        path = write_log(self.folder, "20261229-090000-4711-000003.jsonl", [
+            {"event": "task_received", "model": "chosen-model", "query_len": 13, "t_ms": 0.0},
+            {"event": "model_call_started", "n": 1, "t_ms": 1500.0},
+            {"event": "model_call_ended", "ms": 2000.0, "n": 1, "t_ms": 3500.0},
+            {"event": "tool_call", "ms": 300.0, "name": "read", "t_ms": 5000.0},
+            {"event": "tool_call", "ms": 200.0, "name": "type", "t_ms": 6000.0},
+            {"event": "paused", "by": "user_input", "t_ms": 6500.0},
+            {"event": "resumed", "by": "resume_button", "t_ms": 7000.0},
+            {"event": "tool_call", "ms": 400.0, "name": "read", "t_ms": 8000.0},
+            {"before": {"tree_ms": 300.0}, "event": "plan", "t_ms": 8100.0, "steps": [
+                {"check_ms": 400.0, "execute_ms": 200.0, "kind": "type", "text_len": 5}]},
+            {"event": "run_ended", "result": "answered", "t_ms": 9000.0},
+        ])
+        result = self.run_script(str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["20261229-090000-4711-000003", "answered", "1.50", "2.00", "0.90", "0.60", "9.00", "1", "1"],
+                      [line.split() for line in result.stdout.splitlines()])
+
     def test_reads_the_folder_the_run_logs_variable_names_and_limits_to_the_latest(self) -> None:
         result = self.run_script("--limit", "1", env={"VAYUN_RUN_LOGS": str(self.folder)})
         self.assertEqual(result.returncode, 0, result.stderr)

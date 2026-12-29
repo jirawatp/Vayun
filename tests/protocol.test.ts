@@ -44,6 +44,14 @@ describe("parseEvent", () => {
     expect(read({ type: "resumed", task: "t5", withdrawn: true })).toEqual({ type: "resumed", task: "t5" });
   });
 
+  it("keeps the whole mark of an instruction only when it is true, and of no other event", () => {
+    const read = (event: object) => parseEvent(JSON.stringify({ dir: "event", ...event }));
+    const taken = { type: "steer", task: "t5", state: "taken" };
+    expect(read({ ...taken, whole: true })).toEqual({ ...taken, whole: true });
+    for (const whole of [false, "true", 1]) expect(read({ ...taken, whole })).toEqual(taken);
+    expect(read({ type: "resumed", task: "t5", whole: true })).toEqual({ type: "resumed", task: "t5" });
+  });
+
   it("keeps what a guide that follows along adds, and of no other event", () => {
     const read = (event: object) => parseEvent(JSON.stringify({ dir: "event", ...event }));
     const guide = { type: "guide", task: "t1", n: 1, total: 2, title: "Click File", shape: "none", x: 0, y: 0, w: 0, h: 0, label: "Click File" };
@@ -119,6 +127,22 @@ describe("a confirm's preview", () => {
   it("is not taken from any other event", () => {
     const line = JSON.stringify({ dir: "event", type: "thinking", task: "t1", preview: PNG });
     expect(parseEvent(line)).toEqual({ type: "thinking", task: "t1" });
+  });
+});
+
+describe("the model's words beside a question", () => {
+  const confirm = (called: unknown): string =>
+    JSON.stringify({ dir: "event", type: "confirm", task: "t1", id: "c1", question: "Allow this click?", allow: "Allow", called });
+
+  it("keeps one sentence, also when the client is asked", () => {
+    const said = `The model calls this step “${"é".repeat(160)}”.`;
+    expect(parseEvent(confirm(said))).toMatchObject({ question: "Allow this click?", called: said });
+    const line = fixtures.find((f) => f.line.includes('"called"'))?.line ?? "";
+    expect(parseEvent(line)).toMatchObject({ client_form: true, called: "The model calls this step “Open the File menu”." });
+  });
+
+  it.each([["nothing", ""], ["a long text", "a".repeat(241)], ["a list", ["Open"]]])("leaves out %s", (_, called) => {
+    expect(parseEvent(confirm(called))).not.toHaveProperty("called");
   });
 });
 

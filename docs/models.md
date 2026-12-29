@@ -16,7 +16,10 @@ as `qwen3.5:9b` in Ollama; see [what we tested](#run-the-agent-on-a-local-model)
 For **Custom server**, enter the address up to the version, such as `http://localhost:8000/v1`. With no address
 entered, the app uses `VAYUN_API_BASE` from your shell. The address is kept in the settings file as plain text.
 An address with a user name, a password, `?` or `#` is refused. Do not put a key in its path. Use `https://` for a
-server on another computer: over `http://`, others on the network can read the key and the screenshots.
+server on another computer: over `http://`, others on the network can read and change the key, the requests and the
+screenshots. Settings warns of such an address, and in the native Windows build so does the first question of every task.
+Only a custom server can be used over `http://`. The other providers always use `https://`, apart from Ollama and LM
+Studio on this computer.
 
 ![Setup with Custom server chosen: provider, address, model and an optional key](../assets/appearance/setup-custom.png)
 
@@ -109,7 +112,7 @@ In the installed Mac app, what runs the model is built for macOS 26.2 or later.
 The Linux installer includes neither the model's files nor PyTorch, which only the local model uses.
 [docs/local-model.md](local-model.md#with-the-installed-app) gives the steps for both: PyTorch into the
 installed app's own runtime, then the same download. They have not been verified yet. The Windows app has its own
-[Rust search on the CPU](local-model.md#read-only-search-in-the-native-windows-build), off by default. It uses the
-same model files and no PyTorch.
+[Rust search on the CPU](local-model.md#read-only-search-in-the-native-windows-build), on when the same model files are
+there. It needs no PyTorch. Its repeated clicks are off by default.
 
 [The agent (v2), the classic agent (v1), `locate` and `watch_and_click`](jiuwen-agent.md) · [The local model's settings and limits](local-model.md)

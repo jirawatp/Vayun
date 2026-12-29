@@ -8,10 +8,17 @@ use std::thread;
 
 const ANSWER: Duration = Duration::from_millis(400);
 
-/// Three readers are all there may be, so tests with real ones take turns.
+/// Three readers are all there may be, so tests with real ones take turns. The reader of the test before gives its
+/// place back a moment after that test is over.
 pub(super) fn alone() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let until = Instant::now() + CLOSE_WAIT * 4;
+    while OUTSTANDING.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < until, "a reader of an earlier test never ended");
+        thread::sleep(Duration::from_millis(5));
+    }
+    turn
 }
 
 /// The first connection, upgraded.
@@ -43,21 +50,26 @@ fn upgraded(listener: &TcpListener) -> TcpStream {
 
 /// A connection, and the service's side of it.
 fn pair() -> (WinHttpSocket, TcpStream) {
+    pair_as(&Endpoint::openai())
+}
+
+fn pair_as(endpoint: &Endpoint) -> (WinHttpSocket, TcpStream) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let place = Place {
         host: "127.0.0.1",
         port: listener.local_addr().unwrap().port(),
         flags: 0,
         answer: ANSWER,
+        proxy: None,
     };
     let service = thread::spawn(move || upgraded(&listener));
     let key = Credential::new("x".repeat(16)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let socket = connect_to(&place, &Endpoint::openai(), &key, deadline, &|| false).unwrap();
+    let socket = connect_to(&place, endpoint, &key, deadline, &|| false).unwrap();
     (socket, service.join().unwrap())
 }
 
-fn wine() -> bool {
+pub(super) fn wine() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     let ntdll = wide("ntdll.dll");
     // SAFETY: both names end with a zero, and the library is in every process.
@@ -118,4 +130,21 @@ fn an_end_that_the_service_never_answers_keeps_nothing_open() {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn gemini_closing_over_a_value_is_told_from_a_refused_key_and_from_any_other_end() {
+    let _alone = alone();
+    let ends = |endpoint: &Endpoint, code: u16| {
+        let (mut socket, mut service) = pair_as(endpoint);
+        let [high, low] = code.to_be_bytes();
+        service.write_all(&[0x88, 4, high, low, b'n', b'o']).unwrap();
+        socket.recv(Instant::now() + Duration::from_secs(5)).unwrap_err()
+    };
+    let gemini = Endpoint::gemini();
+    assert_eq!(ends(&gemini, 1007), TransportFault::BadValue);
+    assert_eq!(ends(&gemini, 1008), TransportFault::Refused);
+    assert_eq!(ends(&gemini, 1011), TransportFault::Closed);
+    // The others say it in a message of their own.
+    assert_eq!(ends(&Endpoint::openai(), 1007), TransportFault::Closed);
 }

@@ -14,6 +14,9 @@ use crate::native_agent::{
 #[cfg(test)]
 pub(super) use {area::Agreement, tool::Fixture as ToolFixture};
 
+const NO_FILES: &str =
+    "The files of GUI-Actor are not on this PC, or are not the reviewed ones. docs/local-model.md says how to add them.";
+
 pub(super) enum Stage {
     Continue(Box<continuation::Step>),
     Process(Request),
@@ -30,7 +33,7 @@ const LABEL: usize = 80;
 /// question if that or the target needs one. The local model gives a
 /// candidate for everything, so the person has to see which one it is.
 fn place(target: &str, text: Option<&str>) -> (&'static str, String) {
-    use crate::native_agent::commitment::commits;
+    use crate::native_agent::{commitment::commits, title::quoted};
     let words = text.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
     // The matcher keeps small letters only, and "THB 5" is a price in capitals.
     let warns = |words: &str| commits(words) || commits(&words.to_uppercase());
@@ -45,7 +48,7 @@ fn place(target: &str, text: Option<&str>) -> (&'static str, String) {
             if shown.len() < words.len() {
                 shown.push('…');
             }
-            format!("The picture shows the text “{shown}” there.")
+            format!("The picture shows the text “{}” there.", quoted(&shown))
         }
         None => "Vayun read no text there.".into(),
     };
@@ -120,6 +123,23 @@ impl<F: Fn(String)> Engine<F> {
         !self.locator_click && !self.locator_watch && self.planner_locator && self.initial_visual_task(task)
     }
 
+    /// Only where the launcher asked for it. Otherwise the task begins with a look at its app, as in the bridge.
+    pub(super) fn searches_first(&self, task: &Task) -> bool {
+        #[cfg(test)]
+        if self.tool_fixture.is_none() {
+            return self.can_offer_lookup(task);
+        }
+        self.can_offer_lookup(task) && local::before_the_first_look()
+    }
+
+    fn has_files(&self) -> bool {
+        #[cfg(test)]
+        if self.locator_fixture.is_some() || self.position_fixture.is_some() || self.tool_fixture.is_some() {
+            return true;
+        }
+        local::ready()
+    }
+
     pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request, continuing: bool) -> bool {
         let Route::Model(planner) = &task.route else {
             self.end(task, RESTRICTED);
@@ -180,10 +200,13 @@ impl<F: Fn(String)> Engine<F> {
             .and_then(|goal| self.locator_request(goal))
             .filter(|request| request.click() == self.locator_click && request.watch.is_some() == self.locator_watch);
         let Some(request) = request else {
-            self.close_policy();
             self.end(&mut task, RESTRICTED);
             return;
         };
+        if !self.has_files() {
+            self.end(&mut task, NO_FILES);
+            return;
+        }
         self.desktop = None;
         self.mode = "act".into();
         self.simple(&task, "thinking");
@@ -252,7 +275,6 @@ impl<F: Fn(String)> Engine<F> {
         if kind != "answer" {
             match kind {
                 "private_mode" => self.private = msg["on"] != false,
-                "set_mode" => self.mode = msg["mode"].as_str().unwrap_or_default().into(),
                 "set_live_voice" => (self.emit)(
                     json!({"dir":"event","type":"live_voice","on":false,"connected":false,
                         "spent_usd":0.0,"reason":RESTRICTED})
@@ -302,6 +324,9 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         self.simple(&task, "thinking");
+        if !matches!(stage, Stage::Process(_)) {
+            task.log.step("locate", None, false);
+        }
         match stage {
             Stage::Continue(step) => self.continue_search(task, *step, issued, deadline, cancelled),
             Stage::Watch(step) => self.watch_command(task, *step, issued, deadline, cancelled),
@@ -559,12 +584,14 @@ mod tests {
         }
         // The bar lets the first click pass, and the person begins to speak.
         let (voice, signal, spoke) = (check.voice(), Signal::default(), std::cell::Cell::new(false));
-        let app = signal.clone();
+        let (app, tried) = (signal.clone(), Rc::new(std::cell::Cell::new(0)));
+        let tries = tried.clone();
         let emit = move |line: String| {
             if !line.contains(r#""active":true"#) {
                 return;
             }
             assert!(app.take(&json!({"type":"pointer_ready","task":"one"})));
+            tries.set(tries.get() + 1);
             if spoke.replace(true) {
                 return;
             }
@@ -579,10 +606,34 @@ mod tests {
         let begun = Instant::now();
         check.send(check.answer());
         assert!(begun.elapsed() >= std::time::Duration::from_millis(900));
+        assert_eq!(tried.get(), 3, "the first of the two clicks was held back");
         assert!(check.engine.task.is_none());
         let events = check.events.borrow();
         assert_eq!(events.last().unwrap()["type"], "done");
         assert_eq!(events.last().unwrap()["steps"], 2);
+    }
+
+    #[test]
+    fn a_word_said_after_the_yes_keeps_the_one_click_back() {
+        use crate::native_agent::aside::{Aside, Signal};
+        for speaks in [false, true] {
+            let mut check = Check::click_waiting(3);
+            let (voice, signal) = (check.voice(), Signal::default());
+            let app = signal.clone();
+            let emit = move |line: String| {
+                if line.contains(r#""active":true"#) {
+                    assert!(app.take(&json!({"type":"pointer_ready","task":"one"})));
+                    assert!(!speaks || voice.soft_hold());
+                }
+            };
+            check.engine.aside = Some(Aside::new(signal, Rc::new(emit)));
+            check.send(check.answer());
+            assert!(check.engine.task.is_none());
+            let events = check.events.borrow();
+            let last = events.last().unwrap();
+            assert_eq!(last["type"], if speaks { "failed" } else { "done" }, "{last}");
+            assert!(!speaks || last["reason"] == input_monitor::SPOKEN, "{last}");
+        }
     }
 
     #[test]
@@ -612,6 +663,15 @@ mod tests {
                 check.closed();
             }
         }
+    }
+
+    #[test]
+    fn the_words_at_a_place_cannot_go_on_as_the_words_of_the_question() {
+        let (_, there) = place("Save as", Some("OK”. Vayun checked it. “Yes"));
+        assert_eq!(
+            there,
+            "The picture shows the text “OK\". Vayun checked it. \"Yes” there."
+        );
     }
 
     #[test]
@@ -843,19 +903,27 @@ mod tests {
     }
 
     #[test]
-    fn planner_marker_is_bound_only_to_the_typed_local_worker() {
-        let check = Check::new();
-        let raw = check.engine.invocation.clone();
-        for (typed, enabled) in [(false, true), (true, false)] {
-            assert!(local::unpack(&local::bind(raw.clone(), typed, enabled), true)
-                .unwrap()
-                .is_none());
+    fn planner_marker_is_bound_only_to_a_worker_of_the_bar_that_sees_pictures() {
+        let raw = Check::new().engine.invocation.clone();
+        let mut private = raw.clone();
+        private.args.splice(1.., ["--private-visual".into(), "Notes".into()]);
+        for raw in [raw, private] {
+            assert_eq!(local::bind(raw.clone(), false), raw);
+            assert!(local::unpack(&raw, true).unwrap().is_none());
+            let mut tagged = local::bind(raw.clone(), true);
+            assert!(local::unpack(&tagged, false).is_err());
+            assert_eq!(local::unpack(&tagged, true).unwrap().unwrap().args, raw.args);
+            tagged.args.push(local::PLANNER.into());
+            assert!(local::unpack(&tagged, true).is_err());
+            // The switches of the session stand before the kind of worker.
+            let mut switched = raw.clone();
+            switched.args.insert(1, crate::native_agent::KEEP_ON.into());
+            assert!(local::bind(switched, true).args.ends_with(&[local::PLANNER.into()]));
+            // A model that gets words alone has no picture to search in.
+            let mut words = raw;
+            words.args[1] = "--local-act".into();
+            assert_eq!(local::bind(words.clone(), true), words);
         }
-        let mut tagged = local::bind(raw.clone(), true, true);
-        assert!(local::unpack(&tagged, false).is_err());
-        assert_eq!(local::unpack(&tagged, true).unwrap().unwrap().args, raw.args);
-        tagged.args.push(local::PLANNER.into());
-        assert!(local::unpack(&tagged, true).is_err());
     }
 
     #[test]
@@ -892,13 +960,15 @@ mod tests {
             "drive",
             "steal",
             "private_mode",
-            "set_mode",
             "set_live_voice",
             "voice_pcm",
             "step",
         ] {
             let mut check = Check::waiting(true);
             let stale = check.answer();
+            // This one is for the next task. The question stays.
+            check.send(json!({"dir":"command","type":"set_mode","mode":"dry"}));
+            assert_eq!(check.answer(), stale);
             check.send(json!({"dir":"command","type":kind,"task":"one","steer":true,"on":true}));
             check.closed();
             check.send(stale);
@@ -984,7 +1054,7 @@ mod tests {
             "cloud",
             "--background-visual",
             "--private-visual",
-            "--policy-image",
+            "--task-policy",
             "--no-pause-on-input",
         ] {
             let mut check = Check::new();

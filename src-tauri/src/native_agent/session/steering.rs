@@ -10,7 +10,8 @@ use crate::native_agent::{
 };
 
 /// Changes of one task. Each needs an answer of its own.
-const CHANGES: u8 = 8;
+pub(super) const CHANGES: u8 = 8;
+pub(super) const NOT_APPLIED: &str = "Change not applied. Resume the original task or stop to start again.";
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -28,6 +29,16 @@ impl Changes {
 
     pub(super) fn needs_consent(&self) -> bool {
         self.consent
+    }
+
+    pub(super) fn add(&mut self, text: &str) {
+        if !self.words.is_empty() {
+            self.words.push('\n');
+        }
+        self.words.push_str(text);
+        self.count += 1;
+        self.unread = true;
+        self.consent = true;
     }
 
     pub(super) fn consented(&mut self) {
@@ -53,13 +64,13 @@ impl Changes {
 }
 
 // Every bar worker with a model of its own. Classic has a fixed set of steps.
-fn model(launch: &Invocation) -> Option<(&str, &str)> {
+pub(super) fn model(launch: &Invocation) -> Option<(&str, &str)> {
     follow_up_model(launch)
         .or_else(|| hosted_follow_up_model(launch))
         .or_else(|| visual_model(launch))
 }
 
-fn instruction<'a>(tag: Option<&str>, msg: &'a Value) -> Option<&'a str> {
+pub(super) fn instruction<'a>(tag: Option<&str>, msg: &'a Value) -> Option<&'a str> {
     if msg["dir"] != "command"
         || msg["type"] != "follow_up"
         || msg["steer"] != true
@@ -83,13 +94,13 @@ fn instruction<'a>(tag: Option<&str>, msg: &'a Value) -> Option<&'a str> {
 impl<F: Fn(String)> Engine<F> {
     // Every task with a planner. Its app, mode and permissions stay as they
     // are, and the changed words go nowhere before the person agrees.
-    fn takes_changes(&self) -> bool {
+    pub(super) fn takes_changes(&self) -> bool {
         !self.fake
             && !self.private
             && !self.classic
             && !self.scoped_drive
             && !self.background_read
-            && !self.policy_image()
+            && !self.by_policy()
             && if self.local_bar.is_some() {
                 model(&self.invocation).is_some() && (self.cloud.is_none() || self.direct_hosted())
             } else {
@@ -122,41 +133,48 @@ impl<F: Fn(String)> Engine<F> {
         self.takes_changes() && task.planning() && task.changes.count < CHANGES
     }
 
-    fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
-        if !self.steerable(task) || task.id != msg["task"].as_str()? {
-            return None;
-        }
-        let selected = self.consume_notes(&mut msg).ok()?;
+    /// The words of a change in its exact shape, without notes.
+    pub(super) fn instructs<'a>(&self, msg: &'a Value) -> Option<&'a str> {
         // A request of an MCP client has no reply language of its own.
         let tag = match &self.local_bar {
             Some(_) => reply::language(&self.invocation)?.tag(),
             None => None,
         };
-        let text = instruction(tag, &msg)?;
-        if self.scrubber.text(text) != text {
+        instruction(tag, msg)
+    }
+
+    /// The words of a change that may be added, with the notes for them.
+    fn checked<'a>(&self, msg: &'a mut Value) -> Option<(&'a str, Option<Box<Value>>)> {
+        let selected = self.consume_notes(msg).ok()?;
+        let text = self.instructs(msg)?;
+        (self.scrubber.text(text) == text).then_some((text, selected))
+    }
+
+    pub(super) fn is_change(&self, msg: &Value) -> bool {
+        self.checked(&mut msg.clone()).is_some()
+    }
+
+    pub(super) fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
+        if !self.steerable(task) || task.id != msg["task"].as_str()? {
             return None;
         }
-        let (goal, recap) = match &mut task.route {
-            Route::PlannerConsent(goal, recap) => (goal, recap.as_deref()),
-            Route::Model(planner) => planner.editable()?,
+        let (text, selected) = self.checked(&mut msg)?;
+        let goal = match &mut task.route {
+            Route::PlannerConsent(goal, _) => goal,
+            Route::Model(planner) => planner.editable()?.0,
             _ => return None,
         };
         // Match adoptedRequest in overlayState.ts. User text stays in the
         // JSON goal, never in a system instruction, approval or event.
         let revised = format!("{goal}\n\nChanged while it ran: {text}");
-        let previous = recap.map_or(0, |r| r.request.len() + r.summary.len());
-        if previous + revised.len() > 4096 || !preview_goal(&revised) || self.scrubber.text(&revised) != revised {
+        if !preview_goal(&revised) || self.scrubber.text(&revised) != revised {
             return None;
         }
-        *goal = revised;
+        // Until the model is asked with them, these words are no part of the request.
+        let before = std::mem::replace(goal, revised);
+        task.asked.get_or_insert(before);
         task.notes = selected;
-        if !task.changes.words.is_empty() {
-            task.changes.words.push('\n');
-        }
-        task.changes.words.push_str(text);
-        task.changes.count += 1;
-        task.changes.unread = true;
-        task.changes.consent = true;
+        task.changes.add(text);
         Some(())
     }
 
@@ -165,13 +183,11 @@ impl<F: Fn(String)> Engine<F> {
         let taken = !interrupted(cancelled) && self.amend(task, msg).is_some();
         if !taken {
             self.steered(task, &words, false);
-            return self.pause_for_review(
-                task,
-                "Change not applied. Resume the original task or stop to start again.",
-            );
+            return self.pause_for_review(task, NOT_APPLIED);
         }
         self.clear(task, "not_run", INTERRUPTED);
-        // The list was for the task as it was.
+        // The step and the yes to its looks were for the task as it was.
+        self.rest_walk(task);
         task.walk = None;
         self.steered(task, &words, true);
         task.paused || self.consent(task)
@@ -201,7 +217,7 @@ impl<F: Fn(String)> Engine<F> {
         let detail = if self.gives_lists() {
             listed = self.lists_detail(task);
             &listed
-        } else if self.background_planner() {
+        } else if self.background_worker() {
             "Recent actions can include typed text. The latest approved image of the background window goes along even if covered. Each image and input needs separate approval."
         } else if self.private_bar() {
             "Only the selected Private app is used. The app name, recent actions with typed text and the latest approved image of it can go along. Each read and input needs separate approval."
@@ -209,6 +225,8 @@ impl<F: Fn(String)> Engine<F> {
             "Recent actions can include typed text and the latest approved window image. Each read and input needs separate approval."
         } else if self.text_act() {
             "Recent actions can include typed text and short app captions. No screenshots or OCR. Each read and input needs separate approval."
+        } else if self.local_guide(task) {
+            "The steps shown and short app captions can go along. The next look needs separate approval. No input will be sent."
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
         };
@@ -217,7 +235,7 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn review_change(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         task.changes.consented();
-        let (guide, dry) = (self.local_guide(task), self.dry_plan());
+        let dry = self.dry_plan();
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
@@ -225,13 +243,9 @@ impl<F: Fn(String)> Engine<F> {
         if !dry {
             planner.set_notes(task.notes.take());
         } else {
-            // A correction or resume gets one freshly approved text request.
-            // There is no observation to repeat and no operation to approve.
-            return self.plan(task, None, None, cancelled);
-        }
-        if guide {
-            planner.forget_steps();
-            (task.steps, task.guided) = (0, 0);
+            // A correction or resume starts the plan again under this new
+            // yes. An earlier look at an app is not sent again.
+            planner.plan_afresh();
             return self.plan(task, None, None, cancelled);
         }
         // Replace the discarded proposal. Even an approved correction
@@ -250,6 +264,7 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn read_changes(&self, task: &mut Task) {
         if task.changes.unread && !task.changes.consent {
             task.changes.unread = false;
+            task.asked = None;
             self.event(task, "steer", json!({"state":"read"}));
         }
     }
@@ -469,6 +484,23 @@ mod tests {
     }
 
     #[test]
+    fn a_long_change_is_shown_whole() {
+        let events = Events::default();
+        let mut e = local(&events, "dry");
+        e.accept(start("dry"), &token());
+        prompt(&events);
+        let mut change = edit();
+        // The task, the words between and this change fill the 16 KiB.
+        let words = "x".repeat(REQUEST_BYTES - "Draft A\n\nChanged while it ran: ".len());
+        change["text"] = json!(words);
+        e.accept(change, &token());
+        let trace = events.take();
+        assert_eq!(trace[0]["state"], "taken");
+        let question = trace.last().unwrap()["question"].as_str().unwrap();
+        assert!(question.contains(&format!("“{words}”")), "{}", question.len());
+    }
+
+    #[test]
     fn only_the_current_local_bar_can_change_a_plain_goal() {
         for (key, bad) in [
             ("dir", json!("event")),
@@ -480,7 +512,8 @@ mod tests {
             ("ui", json!([])),
             ("text", json!(" ")),
             ("text", json!("data:image/not-a-picture")),
-            ("text", json!("x".repeat(4080))),
+            // With the task and the words between them it is one byte too long.
+            ("text", json!("x".repeat(REQUEST_BYTES))),
             ("app_notes", json!({})),
         ] {
             let events = Events::default();

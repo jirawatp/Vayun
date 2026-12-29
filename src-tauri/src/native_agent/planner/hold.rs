@@ -6,6 +6,9 @@ use super::*;
 
 const UNSURE: &str = "Interrupted. The input may already have been sent. Do not repeat it. Check the window first.";
 const UNREAD: &str = "Interrupted before the result was read. Check the window first.";
+/// For the model, whose answer proposed nothing.
+const NOT_USED: &str =
+    "Not used, and nothing was done. It was not one JSON object as the rules describe. Answer with that object alone.";
 
 #[derive(Default)]
 pub(super) struct Held {
@@ -15,6 +18,10 @@ pub(super) struct Held {
     pub(super) sent: bool,
     // A request was cut since the person last agreed to one.
     cut: bool,
+    /// Its answer proposed nothing at all.
+    pub(super) garbled: bool,
+    /// When the last request left and how long it took, until the session has written it down.
+    pub(super) call: Option<(Instant, Duration)>,
     // The approved step that began, so it never passes for a proposal.
     pub(super) begun: Option<Value>,
 }
@@ -37,19 +44,43 @@ impl Planner {
         self.held.cut |= sent;
     }
 
+    pub(in crate::native_agent) fn take_call(&mut self) -> Option<(Instant, Duration)> {
+        self.held.call.take()
+    }
+
     /// Said before the question that lets the model be asked again.
     pub(in crate::native_agent) fn cut_note(&self) -> Option<String> {
         if !self.held.cut {
             return None;
         }
-        let left = if self.guide {
-            String::new()
-        } else {
-            format!(" It counts, so {} of {MAX_TURNS} requests are left.", self.remaining)
-        };
         Some(format!(
-            "The last request was interrupted and may have been received.{left} "
+            "The last request was interrupted and may have been received. It counts, so {} of {MAX_TURNS} requests are \
+             left. ",
+            self.remaining
         ))
+    }
+
+    /// The model answered, but proposed nothing, and nothing was done. The bridge told its models so and went on, so
+    /// this does too: from a new look at the app, or after a new yes if there was none yet. The request counts. None
+    /// for everything else, also for a step that is not allowed: that ends the task.
+    pub(in crate::native_agent) fn answer_again(&mut self) -> Option<Resumed> {
+        if self.dry || !std::mem::take(&mut self.held.garbled) {
+            return None;
+        }
+        let cut = self.held.cut;
+        self.cut_off();
+        self.held.cut = cut;
+        let next = self.resume().ok()?;
+        self.conversation.unused = Some(NOT_USED);
+        Some(next)
+    }
+
+    /// Said before the question that lets the model be asked again after such an answer.
+    pub(in crate::native_agent) fn unused_note(&self) -> String {
+        format!(
+            "Vayun could not use the model's last answer. It counts, so {} of {MAX_TURNS} requests are left. ",
+            self.remaining
+        )
     }
 
     pub(in crate::native_agent) fn ask_agreed(&mut self) {
@@ -62,11 +93,15 @@ impl Planner {
     }
 
     /// The step was refused before any input. Tell the model why and look
-    /// again. An edit in a background window is dropped instead: the record of
-    /// it is what keeps the promise about how many edits there are.
+    /// again. A step in a background window is dropped instead, and an edit is
+    /// then no part of the promise about how many edits there are.
     pub(in crate::native_agent) fn step_not_sent(&mut self, reason: &str) -> Result<Resumed, &'static str> {
-        self.held.begun = None;
-        if !self.background {
+        let begun = self.held.begun.take();
+        if self.background {
+            if let Some(edit) = begun.filter(visual::edit) {
+                self.background_editor.never_began(&listed::unplaced(&edit));
+            }
+        } else {
             if let Some(last) = self.conversation.history.back_mut() {
                 if last["action"]["kind"] != "read" && last.get("feedback").is_none() {
                     last["feedback"] = json!(format!("Not run. No input was sent. {reason}"));
@@ -122,6 +157,9 @@ impl Planner {
         };
         let action = &last["action"];
         let ran = last.get("feedback").is_some() || begun.as_ref() == Some(action);
+        if action["kind"] == "guide" {
+            return self.step_left().map(Resumed::Read);
+        }
         if action["kind"] == "read" {
             if let Some(item) = last.as_object_mut() {
                 item.remove("feedback");
@@ -157,7 +195,7 @@ impl Planner {
         let app = self.conversation.last_app().ok_or(READ_FIRST)?;
         let read = self.conversation.look(&app);
         self.conversation.check(&Turn::Action(read.clone()), remaining)?;
-        self.remaining = remaining - 1;
+        self.remaining = remaining;
         Ok(Resumed::Read(read))
     }
 }
@@ -271,7 +309,7 @@ mod tests {
             assert!(fresh(&mut planner));
             let expected = [json!({"action":click(),"feedback":note}), json!({"action":read()})];
             assert_eq!(planner.conversation.history, expected);
-            assert_eq!(planner.remaining, MAX_TURNS - 1);
+            assert_eq!(planner.remaining, MAX_TURNS);
             assert!(fresh(&mut planner), "a second pause replaces only the read");
             assert_eq!(planner.conversation.history, expected);
         }

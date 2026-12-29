@@ -65,7 +65,10 @@ function brainHint(id: BrainId, status: BrainStatus, settings: Settings, platfor
       "ส่งคำสั่ง ข้อความและภาพหน้าต่างแอปไปยัง Alibaba Cloud Model Studio คิดค่าบริการผ่านคีย์ DashScope",
     ) + " " + spend(status, t);
   }
-  const what = t("Faster, but it may get steps wrong.", "ตอบสนองเร็วขึ้น แต่อาจทำผิดขั้นตอน");
+  // On Windows it opens a session for each step, so it is not known to be faster there.
+  const what = platform === "windows"
+    ? t("It may get steps wrong. Voice and tasks have a session each.", "อาจทำผิดขั้นตอน เสียงและงานใช้คนละเซสชัน")
+    : t("Faster, but it may get steps wrong.", "ตอบสนองเร็วขึ้น แต่อาจทำผิดขั้นตอน");
   const details = status.missing.length > 0 ? t(
     `Needs a Gemini API key. Get one at ${GOOGLE.keyPage}.`,
     `ต้องใช้คีย์ Gemini API สร้างได้ที่ ${GOOGLE.keyPage}`,

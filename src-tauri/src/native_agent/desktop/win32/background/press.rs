@@ -19,7 +19,7 @@ use windows_sys::Win32::{
 };
 
 const ANSWER_MS: u32 = 500;
-const MOUSE_BUTTONS: [i32; 5] = [1, 2, 4, 5, 6];
+pub(super) const MOUSE_BUTTONS: [i32; 5] = [1, 2, 4, 5, 6];
 
 /// What the check asks Windows. A test has a made-up desktop.
 pub(in crate::native_agent::desktop) trait Windows {
@@ -38,6 +38,8 @@ pub(in crate::native_agent::desktop) trait Windows {
 pub(in crate::native_agent::desktop) struct Press {
     root: usize,
     window: usize,
+    /// Who owns the root. For a store app not the program of the window.
+    owner: u32,
     pid: u32,
     thread: u32,
     created: u64,
@@ -54,6 +56,7 @@ impl Press {
         let press = Self {
             root: target.hwnd,
             window: layer.hwnd,
+            owner: target.pid,
             pid: layer.pid,
             thread: layer.thread,
             created: windows.created(layer.pid).ok_or(STALE)?,
@@ -69,7 +72,7 @@ impl Press {
             .iter()
             .all(|window| windows.root(*window) == self.root)
             && windows.owner(self.window) == owner
-            && windows.owner(self.root).1 == self.pid
+            && windows.owner(self.root).1 == self.owner
             && windows.created(self.pid) == Some(self.created)
     }
 
@@ -79,7 +82,7 @@ impl Press {
         (self.same(windows)
             && windows.root(holder) == self.root
             && windows.owner(holder) == (self.thread, self.pid)
-            && !windows.in_use(self.pid))
+            && !windows.in_use(self.owner))
         .then_some(holder)
     }
 }
@@ -171,6 +174,7 @@ pub(in crate::native_agent::desktop) mod tests {
         let press = Press {
             root: 1,
             window: 2,
+            owner: 7,
             pid: 7,
             thread: 9,
             created: 50,
@@ -241,6 +245,7 @@ pub(in crate::native_agent::desktop) mod tests {
         let target = BackgroundWindow {
             hwnd: 1,
             pid: 7,
+            app: None,
             title: "Offline".into(),
             process: "example".into(),
             rect: [0, 0, 50, 50],

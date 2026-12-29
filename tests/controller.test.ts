@@ -4,6 +4,7 @@ import { takesDictation, type OverlayState, type Preferences, type Sharing } fro
 import type { Intent } from "../src/core/intent";
 import { routeRemote } from "../src/core/remoteRouter";
 import { windowEffects } from "../src/core/windowEffects";
+import { notStarted } from "../src/core/voiceRefusal";
 import type { AgentTransport, EventListener } from "../src/transport/transport";
 import { Controller, DRAFT_KEPT, NOTICE_MS, VOICE_ALERT_MS, VOICE_CONNECT_MS } from "../src/ui/controller";
 
@@ -120,6 +121,24 @@ describe("Controller", () => {
       result("allow");
       expect(answers()).toEqual([{ type: "answer", id: "c1", task: "t1", allow: decision === "allow" }]);
       expect(shown.some((s) => s.phase === "confirm")).toBe(false);
+    });
+
+    it.each(["native-visual-1", "native-recap-1"])("takes the yes to %s, which the panel would show whole first", (id) => {
+      ask();
+      transport.deliver({ ...question, id });
+      result("allow", "t1", id);
+      expect(answers()).toEqual([{ type: "answer", id, task: "t1", allow: true }]);
+      expect(shown.some((s) => s.phase === "confirm")).toBe(false);
+      expect(last().phase).toBe("thinking");
+    });
+
+    it("asks for the review here once such a question is back", () => {
+      ask();
+      transport.deliver({ ...question, id: "native-visual-1" });
+      result("local", "t1", "native-visual-1");
+      controller.handle({ type: "answer", allow: true });
+      expect(last().phase).toBe("confirm");
+      expect(answers()).toHaveLength(0);
     });
 
     it("falls back to the same local question and drops a late client answer", () => {
@@ -489,12 +508,22 @@ describe("Controller", () => {
     controller.handle({ type: "open" });
     controller.handle({ type: "submit", text: "Try the File menu" });
     expect(transport.sent.at(-1)).toMatchObject({
-      type: "follow_up", task: "t2", text: "Try the File menu", previous_request: "Export this report", previous_summary: "Stopped",
+      type: "follow_up", task: "t2", text: "Try the File menu", previous_task: "t1", previous_request: "Export this report",
+      previous_summary: "Stopped",
     });
     controller.handle({ type: "stop" });
     controller.handle({ type: "open" });
     controller.handle({ type: "submit", text: "Leave it open" });
-    expect(transport.sent.at(-1)).toMatchObject({ type: "follow_up", task: "t3", previous_request: "Try the File menu" });
+    expect(transport.sent.at(-1)).toMatchObject({ type: "follow_up", task: "t3", previous_task: "t2", previous_request: "Try the File menu" });
+  });
+
+  it("goes on from a failed task under its own id, so it names no other", () => {
+    start();
+    transport.deliver({ type: "failed", task: "t1", reason: "Timed out", detail: "" });
+    controller.handle({ type: "submit", text: "Try again" });
+    const sent = transport.sent.at(-1);
+    expect(sent).toMatchObject({ type: "follow_up", task: "t1", previous_request: "Export this report", previous_summary: "Timed out" });
+    expect(sent).not.toHaveProperty("previous_task");
   });
 
   it("stops the task, says so for a few seconds, then goes idle", () => {
@@ -885,11 +914,35 @@ describe("cloud voice", () => {
     });
   });
 
-  it("starts no spoken task while one runs", () => {
+  it("starts no spoken task while one runs, and says so for a few seconds", () => {
+    on();
     start();
     const sent = transport.sent.length;
-    transport.deliver({ type: "voice_request", text: "Delete everything", heard: "delete everything", submit: true });
+    const asks = (text: string, more: { early?: true } = {}): void =>
+      transport.deliver({ type: "voice_request", text, heard: text, submit: true, ...more });
+    // What follows the first words of a sentence is still to come, and is asked for again as a whole.
+    asks("Delete every", { early: true });
+    expect([last().voiceAlert, last().phase]).toEqual(["", "thinking"]);
+    asks("Delete everything");
+    expect(last()).toMatchObject({ phase: "thinking", request: "Export this report", voiceAlert: notStarted("Delete everything") });
+    vi.advanceTimersByTime(VOICE_ALERT_MS);
+    expect(last().voiceAlert).toBe("");
     expect(transport.sent.length).toBe(sent);
+  });
+
+  it("says so too while the person still goes through a finished guide", () => {
+    on();
+    start();
+    transport.deliver({ type: "guide", task: "t1", n: 1, total: 1, title: "Click File", shape: "none", x: 0, y: 0, w: 0, h: 0, label: "1" });
+    transport.deliver({ type: "done", task: "t1", summary: "That's how", steps: 0 });
+    expect(last().phase).toBe("guiding");
+    transport.deliver({ type: "voice_request", text: "Open Mail", heard: "open mail", submit: true });
+    expect(last()).toMatchObject({ phase: "guiding", voiceAlert: notStarted("Open Mail") });
+  });
+
+  it("names a long request by its beginning, on one line", () => {
+    const shown = `${"a ".repeat(30).trim()}…`;
+    expect(notStarted(`  ${"a\n".repeat(80)}`)).toBe(`Not started: “${shown}”. Say it again when this task ends`);
   });
 
   it("shows what was heard and what voice did with it", () => {
@@ -1200,15 +1253,15 @@ describe("cloud voice", () => {
       expect(transport.sent.some((c) => c.type === "start")).toBe(false);
     });
 
-    it("changes nothing in a running, paused or asking task, and may follow a finished one", () => {
+    it("changes nothing in a running, paused or asking task and says so, and may follow a finished one", () => {
       controller.handle({ type: "open" });
       connected();
       start();
       const sent = transport.sent.length;
       const quiet = (): void => {
-        const before = last();
+        const before = { ...last(), voiceAlert: "" };
         draft("Delete everything");
-        expect(last()).toEqual(before);
+        expect(last()).toEqual({ ...before, voiceAlert: notStarted("Delete everything") });
         expect(transport.sent.length).toBe(sent);
       };
       quiet();

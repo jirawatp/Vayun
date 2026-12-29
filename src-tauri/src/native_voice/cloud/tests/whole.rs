@@ -6,6 +6,7 @@ use crate::agent::Agent;
 use crate::backend::Invocation;
 use crate::native_agent::holds::VoiceFeed;
 
+mod early;
 mod stories;
 
 const REQUEST: &str = "open the notes";
@@ -13,6 +14,7 @@ const SILENT: Shares = Shares {
     answers: true,
     task: false,
     idle: false,
+    early: false,
 };
 
 /// Asks before each input, and paints what it would do.
@@ -47,6 +49,7 @@ fn voice(shares: Shares) -> Invocation {
         ("--voice-answers", shares.answers),
         ("--voice-task-picture", shares.task),
         ("--voice-screen", shares.idle),
+        ("--voice-early", shares.early),
     ];
     let marks = marks.into_iter().filter(|(_, on)| *on).map(|(mark, _)| mark);
     let args: Vec<&str> = ["--native-agent", "--realtime-voice"]

@@ -18,8 +18,9 @@ import { OVERLAY_UI, agentMode, isVoiceEar, type AgentCommand, type AgentEvent, 
 import type { AgentTransport } from "../transport/transport";
 import type { Intent, Pane, PanelIntent } from "../core/intent";
 import { routeRemote, type RemoteRequest } from "../core/remoteRouter";
+import { tooLong } from "../core/requestLimit";
 import { routeShortcut } from "../core/shortcutRouter";
-import { aboutQuestion, answerRefusal, steerRefusal, unreadAlert } from "../core/voiceRefusal";
+import { aboutQuestion, answerRefusal, notStarted, steerRefusal, unreadAlert } from "../core/voiceRefusal";
 import { reasonOf } from "./voiceChecklist";
 
 const TICK_MS = 1000;
@@ -67,11 +68,12 @@ function withoutStaleAlert(before: OverlayState, next: OverlayState): OverlaySta
   return reduce(next, { type: "ui/voiceAlertExpired", text: next.voiceAlert });
 }
 
-/** What a follow-up tells the agent about the task before it: the last turn kept. */
-function recap(state: OverlayState): { previous_request: string; previous_summary: string } {
+/** What a follow-up tells the agent about the task before it: the last turn kept, and its id if that is another one. */
+function recap(state: OverlayState): { previous_request: string; previous_summary: string; previous_task?: string } {
   const turn = state.turns.at(-1);
   if (turn === undefined) throw new Error("A follow-up needs an earlier turn");
-  return { previous_request: turn.request, previous_summary: turn.summary };
+  const named = turn.task === state.task ? {} : { previous_task: turn.task };
+  return { previous_request: turn.request, previous_summary: turn.summary, ...named };
 }
 
 const soundField = (state: OverlayState): { voice_sound?: false } => (state.voiceSound ? {} : { voice_sound: false });
@@ -379,6 +381,8 @@ export class Controller {
    * Only the person's own words change a running task's course; another agent's request never does.
    */
   private submit(text: string, driven: boolean, remote?: string, more: { early?: true } = {}, fromAgent = driven || remote !== undefined): void {
+    // The words stay in the box, which says that they are too long. Those of another agent are the core's to refuse.
+    if (!fromAgent && tooLong(this.state, text) !== "") return this.apply({ type: "ui/typed", text });
     if (!driven && remote === undefined && takesSteering(this.state)) return this.steer(text);
     const before = this.state;
     this.apply({ type: "ui/submit", task: this.deps.newTaskId(), text, at: this.deps.clock(), fromAgent });
@@ -473,10 +477,14 @@ export class Controller {
     if (liveVoice.on || liveVoice.opening) this.deps.transport.send({ type: "voice_sound", on: voiceSound });
   }
 
-  /** A task asked for aloud: the same path as typed text, so the same mode, sharing and questions. */
+  /**
+   * A task asked for aloud: the same path as typed text, so the same mode, sharing and questions. One that comes as the
+   * bar has a task open is not lost in silence: voice sent it before it knew. The first words of a sentence are, for the
+   * whole of it is still to come.
+   */
   private spoken(text: string, submit: boolean, early?: true): void {
-    if (this.closingVoice || !this.state.liveVoice.on || this.state.sharing.kind !== "all") return;
-    if (isRunning(this.state.phase) || text.trim() === "") return;
+    if (this.closingVoice || !this.state.liveVoice.on || this.state.sharing.kind !== "all" || text.trim() === "") return;
+    if (isRunning(this.state.phase)) return early ? undefined : this.alertVoice(notStarted(text));
     this.apply({ type: "ui/open" });
     if (submit) this.submit(text.trim(), false, undefined, early ? { early } : {});
     else this.apply({ type: "ui/draft", text: text.trim() });
@@ -490,7 +498,8 @@ export class Controller {
     const { draft, hands, liveVoice, phase, sharing } = this.state;
     if (submit || early || this.closingVoice || !liveVoice.on || !liveVoice.connected || sharing.kind !== "all") return;
     const words = text.trim();
-    if (isRunning(phase) || hands !== null || words === "" || draft.trim() === words) return;
+    if (words === "" || draft.trim() === words) return;
+    if (isRunning(phase) || hands !== null) return this.alertVoice(notStarted(words));
     if (draft.trim() !== "") return this.alertVoice(DRAFT_KEPT);
     this.apply({ type: "ui/open" });
     this.apply({ type: "ui/draft", text: words });
@@ -553,7 +562,8 @@ export class Controller {
       } else {
         // Apply the same approval checks and state transition without rendering a second prompt.
         this.state = reduce(state, question);
-        this.answer(event.decision === "allow");
+        // The form showed the whole question, and `routeQuestion` lets none with a picture go there.
+        this.answer(event.decision === "allow", true);
       }
       return true;
     } else if (event.type === "stopped" || event.type === "done" || event.type === "failed" ||
@@ -564,15 +574,15 @@ export class Controller {
     return false;
   }
 
-  private answer(allow: boolean): void {
+  private answer(allow: boolean, readInClient = false): void {
     const { confirm } = this.state;
     if (confirm === null) return;
     // No allow goes out for a question whose picture is not on screen, whoever asks.
-    if (allow && !canAllow(this.state)) return;
+    if (allow && !canAllow(this.state, readInClient)) return;
     // A new instruction is on its way: the question it may withdraw is not allowed meanwhile.
     if (allow && this.state.steering?.state === "sending") return;
     this.sendForTask((task) => ({ type: "answer", task, id: confirm.id, allow }));
-    this.apply({ type: "ui/answer", allow });
+    this.apply({ type: "ui/answer", allow, readInClient });
   }
 
   /** The list moves on here at once. An agent that follows along hears that the step is done, also a step it cannot see. */

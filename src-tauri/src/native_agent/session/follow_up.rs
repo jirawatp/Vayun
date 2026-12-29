@@ -1,7 +1,7 @@
 //! Parse a single completed turn as plain context, never as a proposal.
 //! The caller and worker both require an explicit mode for this new turn.
 use super::{Recap, Scrubber, Value};
-use crate::native_agent::preview_goal;
+use crate::native_agent::{planner::limits::RECAP_BYTES, preview_goal};
 
 // Shared with the bar selector. This checks the wire shape only. No
 // credential, profile or previous task lookup belongs in the selector.
@@ -32,7 +32,8 @@ pub(super) fn fields(command: &Value) -> Option<[&str; 3]> {
     let request = command["previous_request"].as_str()?;
     let summary = command["previous_summary"].as_str()?;
     let fields = [goal, request, summary];
-    (goal.len() + request.len() + summary.len() <= 4096 && fields.iter().copied().all(preview_goal)).then_some(fields)
+    // What came before is counted apart, so a long answer leaves the new words all their room.
+    (request.len() + summary.len() <= RECAP_BYTES && fields.iter().copied().all(preview_goal)).then_some(fields)
 }
 
 pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> {
@@ -49,6 +50,8 @@ pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> 
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::RECAP_BYTES;
+    use crate::native_agent::planner::limits::REQUEST_BYTES;
     use std::cell::RefCell;
     fn command() -> Value {
         json!({"dir":"command","type":"follow_up","task":"t","text":"What changed?",
@@ -98,12 +101,13 @@ mod tests {
                 engine.accept(command(), &flag);
                 let trace = events.take();
                 assert_eq!(trace[0]["type"], "thinking");
-                assert_eq!(trace[1]["type"], "confirm");
-                let question = trace[1]["question"].as_str().unwrap();
+                assert_eq!(trace[1]["type"], "task_model");
+                assert_eq!(trace[2]["type"], "confirm");
+                let question = trace[2]["question"].as_str().unwrap();
                 assert!(question.contains("previous request and summary") && question.contains("ollama/offline-check"));
                 assert!(!question.contains("draft"));
-                assert!(trace[1]["id"].as_str().unwrap().starts_with("native-recap-"));
-                assert_ne!(last, trace[1]["id"]);
+                assert!(trace[2]["id"].as_str().unwrap().starts_with("native-recap-"));
+                assert_ne!(last, trace[2]["id"]);
                 if !last.is_null() {
                     engine.accept(
                         json!({"dir":"command","type":"answer","id":last,"task":"t","allow":false}),
@@ -111,7 +115,7 @@ mod tests {
                     );
                     assert!(events.take().is_empty());
                 }
-                last = trace[1]["id"].clone();
+                last = trace[2]["id"].clone();
                 assert!(engine.desktop.is_none());
                 assert!(engine.task.as_ref().unwrap().observation.is_none());
                 engine.accept(stop.clone(), &flag);
@@ -119,6 +123,19 @@ mod tests {
                 assert!(engine.task.is_none());
             }
         }
+    }
+
+    #[test]
+    fn a_long_answer_leaves_the_new_words_all_their_room() {
+        let scrubber = Scrubber::new();
+        let mut message = command();
+        message["text"] = json!("ก".repeat(REQUEST_BYTES / 3));
+        message["previous_request"] = json!("a".repeat(REQUEST_BYTES));
+        let left = RECAP_BYTES - REQUEST_BYTES;
+        message["previous_summary"] = json!("b".repeat(left));
+        assert_eq!(super::parse(&message, &scrubber).unwrap().summary.len(), left);
+        message["previous_summary"] = json!("b".repeat(left + 1));
+        assert!(super::parse(&message, &scrubber).is_none());
     }
 
     #[test]
@@ -137,7 +154,8 @@ mod tests {
             ("ui", json!([])),
             ("remote", json!("s")),
             ("previous_request", json!("  ")),
-            ("previous_request", json!("a".repeat(4096))),
+            ("text", json!("a".repeat(REQUEST_BYTES + 1))),
+            ("previous_request", json!("a".repeat(REQUEST_BYTES + 1))),
             ("previous_summary", json!({"action":"type"})),
             ("previous_summary", json!("data:image/png;base64,")),
             ("previous_summary", json!(r"C:\Users\Example\Desktop\draft.txt")),

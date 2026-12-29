@@ -129,7 +129,7 @@ impl Desk {
         };
         let geometry = Geometry::new([100, 100], [800, 600], 1280).unwrap();
         let layout = cx.desktop.layout().unwrap();
-        let picture = cx.captures.add(&binding, geometry, layout, PLACE, 96).unwrap();
+        let picture = cx.captures.add(&binding, geometry, layout, PLACE, 96, None).unwrap();
         binding.capture = Some(picture);
         Self {
             cx,
@@ -246,6 +246,68 @@ fn a_click_is_one_batch_and_a_double_click_two() {
     assert_eq!(desk.sent(), ["@300,300 L+ L-"; 2]);
     assert_eq!(desk.clock.waits(), [ms(60)]);
     assert!(desk.cx.last_input.settle(&desk.clock.request(ms(900)).0).unwrap());
+}
+
+/// The window as the frame of a store app, whose program owns `CHILD`.
+fn store_app() -> Desk {
+    let mut desk = Desk::new();
+    desk.world.directory.process(6, "CalculatorApp");
+    desk.world.directory.inside(CHILD.0, WINDOW.0, 6);
+    desk.world.directory.desk().apps.insert(WINDOW, CHILD);
+    edit(&desk.world, CHILD, |window| window.pid = 6);
+    let window = desk.cx.windows.resolve(&desk.binding).unwrap();
+    let inner = desk.cx.windows.whole(window).unwrap().inner();
+    let old = desk.cx.captures.find(&desk.binding).unwrap();
+    let (geometry, layout) = (old.geometry, old.layout.clone());
+    let picture = desk.cx.captures.add(&desk.binding, geometry, layout, PLACE, 96, inner);
+    desk.binding.capture = Some(picture.unwrap());
+    desk
+}
+
+#[test]
+fn a_store_app_gets_every_input_through_its_frame() {
+    let mut desk = store_app();
+    confirmed(desk.run("click", &desk.click("left", 1)));
+    for (kind, parameters) in [
+        ("scroll", scroll("down", 1.0)),
+        ("drag", drag()),
+        ("insert", insert("a")),
+        ("key", key("Return")),
+    ] {
+        confirmed(store_app().run(kind, &parameters));
+    }
+    // The title of the frame belongs to the frame's own program.
+    let mut desk = store_app();
+    confirmed(desk.run("click", &desk.click_at("left", 1, 200, 10)));
+    // Any other window with two programs stays refused, and so does an app
+    // that is not the one in the picture.
+    let changes: &[Change] = &[
+        ("no store app", |w| w.directory.desk().apps.clear(), Code::StaleTarget),
+        (
+            "a third program",
+            |w| edit(w, CHILD, |w| w.pid = 5),
+            Code::InputUnavailable,
+        ),
+        ("the app ended", |w| w.directory.destroy(CHILD), Code::StaleTarget),
+        (
+            "higher rights",
+            |w| w.input.state().elevated.push(6),
+            Code::InputUnavailable,
+        ),
+    ];
+    for (what, change, code) in changes {
+        let mut desk = store_app();
+        let click = desk.click("left", 1);
+        let mut operation = desk.begin("click", &click).ok().unwrap();
+        change(&desk.world);
+        refused(desk.execute(&mut *operation), *code);
+        assert!(desk.sent().is_empty(), "{what} between");
+        let mut desk = store_app();
+        change(&desk.world);
+        let click = desk.click("left", 1);
+        refused(desk.run("click", &click), *code);
+        assert!(desk.sent().is_empty(), "{what} before");
+    }
 }
 
 /// IntentTests.cs: a click that Windows accepts in part.
@@ -552,6 +614,128 @@ fn the_second_click_needs_everything_the_first_one_needed() {
     let receipt = desk.run("click", &desk.click("left", 2));
     stopped(receipt, Dispatch::Partial, Code::InputUnavailable);
     assert_eq!(desk.sent().len(), 1);
+}
+
+// ---- click on a picture of the whole screen ----
+
+/// `OTHER` is beside the window in front and is not brought there. Its
+/// program is the one the person was told about.
+fn on_screen(desk: &mut Desk) -> Value {
+    let layout = desk.cx.desktop.layout().unwrap();
+    let area = rect(0, 0, 1920, 1080);
+    let id = desk.cx.screens.add(area, layout).unwrap();
+    json!({"button": "left", "count": 1,
+        "screenPoint": {"capture": id, "x": 1000, "y": 20, "window": OTHER.0, "process": 5}})
+}
+
+#[test]
+fn a_click_on_the_whole_screen_goes_to_the_named_window_alone() {
+    let mut desk = Desk::new();
+    let click = on_screen(&mut desk);
+    confirmed(desk.run("click", &click));
+    assert_eq!(desk.sent(), ["@1000,20 L+ L-"]);
+    let parts: [(&str, &str, Value, Code); 8] = [
+        ("another window", "window", json!(WINDOW.0), Code::StaleTarget),
+        ("another program", "process", json!(PID), Code::StaleTarget),
+        ("another place", "x", json!(300), Code::InputUnavailable),
+        ("off the picture", "x", json!(1920), Code::InvalidRequest),
+        ("no such picture", "capture", json!("display:0"), Code::SnapshotExpired),
+        (
+            "a window's picture",
+            "capture",
+            json!(desk.binding.capture),
+            Code::SnapshotExpired,
+        ),
+        ("no window", "window", json!(0), Code::InvalidRequest),
+        ("no process", "process", Value::Null, Code::InvalidRequest),
+    ];
+    for (what, key, value, code) in parts {
+        let mut desk = Desk::new();
+        let mut click = on_screen(&mut desk);
+        click["screenPoint"][key] = value;
+        assert_eq!(desk.run("click", &click).err().map(|f| f.code), Some(code), "{what}");
+        assert!(desk.sent().is_empty(), "{what}");
+    }
+    let mut both = on_screen(&mut desk);
+    both["windowPoint"] = desk.click("left", 1)["windowPoint"].clone();
+    refused(desk.run("click", &both), Code::InvalidRequest);
+}
+
+#[test]
+fn whatever_changes_on_the_screen_stops_the_click() {
+    let changes: &[Change] = &[
+        (
+            "covered",
+            |w| {
+                let over = (rect(990, 0, 1010, 40), WINDOW);
+                w.input.state().hits.insert(0, over);
+            },
+            Code::InputUnavailable,
+        ),
+        (
+            "hidden",
+            |w| edit(w, OTHER, |w| w.shown = false),
+            Code::InputUnavailable,
+        ),
+        (
+            "blocked",
+            |w| edit(w, OTHER, |w| w.enabled = false),
+            Code::InputUnavailable,
+        ),
+        (
+            "protected",
+            |w| edit(w, OTHER, |w| w.protected = true),
+            Code::InputUnavailable,
+        ),
+        (
+            "higher rights",
+            |w| w.input.state().elevated.push(5),
+            Code::InputUnavailable,
+        ),
+        (
+            "higher rights in front",
+            |w| w.input.state().elevated.push(PID),
+            Code::InputUnavailable,
+        ),
+        (
+            "a menu of another program",
+            |w| capture(w, Some(CHILD)),
+            Code::InputUnavailable,
+        ),
+        ("a held key", |w| w.input.state().held.push(17), Code::InputUnavailable),
+        ("displays", |w| displays(w, 1920, 1200), Code::InputUnavailable),
+        ("ended", |w| w.directory.destroy(OTHER), Code::StaleTarget),
+        (
+            "locked",
+            |w| w.screen.0.borrow_mut().interactive = false,
+            Code::DesktopUnavailable,
+        ),
+    ];
+    for (what, change, code) in changes {
+        let mut desk = Desk::new();
+        let click = on_screen(&mut desk);
+        let mut operation = desk.begin("click", &click).ok().unwrap();
+        change(&desk.world);
+        assert_eq!(
+            desk.execute(&mut *operation).err().map(|f| f.code),
+            Some(*code),
+            "{what} between"
+        );
+        assert!(desk.sent().is_empty(), "{what} between");
+        let mut desk = Desk::new();
+        let click = on_screen(&mut desk);
+        change(&desk.world);
+        assert!(
+            desk.run("click", &click).is_err() && desk.sent().is_empty(),
+            "{what} before"
+        );
+    }
+    // Its own open menu may hold the mouse, and another window may be in front.
+    let mut desk = Desk::new();
+    let click = on_screen(&mut desk);
+    capture(&desk.world, Some(OTHER));
+    desk.state().foreground = Some(CHILD);
+    confirmed(desk.run("click", &click));
 }
 
 #[test]

@@ -26,6 +26,18 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) control: Option<&'static str>,
     /// The rows of the last list. Numbers count in it alone.
     pub(in crate::native_agent) listed: &'static str,
+    /// What becomes of each takeover. One without an answer here works.
+    pub(in crate::native_agent) forward: std::collections::VecDeque<Result<()>>,
+    /// The person has gone to another window since.
+    pub(in crate::native_agent) away: bool,
+    /// The rows that go with each picture, if the read asked for them.
+    pub(in crate::native_agent) beside: std::collections::VecDeque<&'static str>,
+    pub(in crate::native_agent) numbered: bool,
+    /// Whose window the last picture was.
+    pub(in crate::native_agent) pictured: String,
+    /// Whose window is under each point of the whole screen that is asked about.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(in crate::native_agent) under: std::collections::VecDeque<Result<&'static str>>,
 }
 
 #[cfg(test)]
@@ -50,6 +62,11 @@ impl Script {
         const PNG: &str =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
         let text = self.next(action)?;
+        self.listed = match self.numbered {
+            true => self.beside.pop_front().unwrap_or_default(),
+            false => "",
+        };
+        self.pictured = action["app"].as_str().unwrap().into();
         let image = super::WindowImage::fixture(action["app"].as_str().unwrap(), PNG.into())?;
         Ok((text.into(), image))
     }
@@ -61,6 +78,28 @@ impl Script {
         let rows = self.next(action)?;
         self.listed = rows;
         Ok(super::WindowList::fixture(action["app"].as_str().unwrap(), rows))
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn screen(&mut self) -> Result<String> {
+        self.calls.push("screen".into());
+        Ok("the whole main screen (1920 x 1080 pixels), where msedge is in front".into())
+    }
+
+    /// The picture is half as wide and high as the screen.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn under(&mut self, action: &serde_json::Value) -> Result<(String, Option<[i32; 2]>)> {
+        self.calls.push("under".into());
+        let name = self.under.pop_front().expect("an unexpected point")?.to_owned();
+        let scale = if action["app"] == super::WHOLE { 2 } else { 1 };
+        let side = |key: &str| Some(i32::try_from(action[key].as_i64()?).ok()? * scale);
+        Ok((name, side("x").zip(side("y")).map(|(x, y)| [x, y])))
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn beside(&self) -> Option<super::WindowList> {
+        let list = super::WindowList::fixture(&self.pictured, self.listed);
+        (self.numbered && !list.empty()).then_some(list)
     }
 
     /// What the desktop says of a number: the control, and whether its label
@@ -87,6 +126,9 @@ impl Script {
 
 impl Desktop {
     pub(in crate::native_agent) fn bring_front(&mut self, app: &str, cancelled: &Arc<AtomicBool>) -> Result<Reach> {
+        // What the person still types would land in the window that comes forward.
+        #[cfg(any(windows, test))]
+        super::super::input_monitor::settle(cancelled)?;
         #[cfg(test)]
         if let Some(script) = &mut self.script {
             return script.step("front", app);
@@ -151,7 +193,10 @@ mod system {
         Ok(activate::front() == window.hwnd)
     }
 
-    fn forward(window: &activate::Window, cancelled: &AtomicBool) -> Result<Reach> {
+    pub(in crate::native_agent::desktop) fn forward(
+        window: &activate::Window,
+        cancelled: &AtomicBool,
+    ) -> Result<Reach> {
         for _ in 0..2 {
             activate::bring_forward(window, || still(cancelled))?;
             if settle(window, cancelled)? {
@@ -233,7 +278,7 @@ mod system {
 }
 
 #[cfg(windows)]
-pub(super) use system::not_password;
+pub(super) use system::{forward, not_password};
 
 #[cfg(not(windows))]
 impl Desktop {

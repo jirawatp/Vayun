@@ -25,7 +25,7 @@ fn engine(config: Invocation, events: &Events) -> Engine<impl Fn(String) + '_> {
         assert_eq!(event["dir"], "event");
         assert!(matches!(
             event["type"].as_str(),
-            Some("thinking" | "confirm" | "paused" | "resumed" | "failed" | "stopped")
+            Some("thinking" | "task_model" | "confirm" | "paused" | "resumed" | "failed" | "stopped")
         ));
         for field in ["content", "data", "image", "image_url", "mimeType", "step_id"] {
             assert!(event.get(field).is_none());
@@ -119,7 +119,6 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
             Some(json!({"type":"input_settings","pause_on_input":false})),
             "thinking",
         ),
-        (Some(json!({"type":"set_mode","mode":"dry"})), "failed"),
     ] {
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
@@ -142,6 +141,9 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
         assert_eq!(op.data["view"], "image");
         e.task = Some(task);
         e.accept(deny(&initial), &token());
+        assert!(events.take().is_empty());
+        // A mode for the next task leaves this question open.
+        e.accept(json!({"type":"set_mode","mode":"dry"}), &token());
         assert!(events.take().is_empty());
         e.accept(control.unwrap_or_else(|| deny(&id)), &token());
         assert_eq!(events.take().last().unwrap()["type"], terminal);
@@ -411,7 +413,7 @@ fn repeated_edit_consent_is_origin_specific_and_denial_stops_before_capture() {
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
-    for change in ["pause", "stop", "private_mode", "input_settings", "set_mode"] {
+    for change in ["pause", "stop", "private_mode", "input_settings"] {
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
         e.visual_handoff = true;
@@ -433,7 +435,8 @@ fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
         e.begin(start(), &token());
         let initial = events.take().pop().unwrap();
         assert_eq!(initial["type"], "confirm");
-        assert!(initial["id"].as_str().unwrap().starts_with("native-private-"));
+        // The client's form may ask this one. Every check of a plan names what was read, and stays here.
+        assert!(initial["id"].as_str().unwrap().starts_with("native-visual-"));
         let mut task = e.task.take().unwrap();
         assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
         assert!(e.bar_plans(&task));
@@ -451,13 +454,15 @@ fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
         e.task = Some(task);
         e.accept(deny(&initial["id"]), &token());
         assert!(events.take().is_empty());
+        e.accept(json!({"type":"set_mode","mode":"act"}), &token());
+        assert!(events.take().is_empty() && e.task.as_ref().unwrap().checking_plan());
         e.accept(json!({"type":change,"task":"v"}), &token());
         if matches!(change, "pause" | "input_settings") {
             assert!(events.take().iter().any(|event| event["type"] == "paused"));
             assert!(!e.task.as_ref().unwrap().checking_plan());
             e.accept(json!({"type":"resume","task":"v"}), &token());
             let fresh = events.take().pop().unwrap();
-            assert!(fresh["id"].as_str().unwrap().starts_with("native-private-"));
+            assert!(fresh["id"].as_str().unwrap().starts_with("native-visual-"));
             assert_ne!(check["id"], fresh["id"]);
             e.accept(deny(&fresh["id"]), &token());
         }

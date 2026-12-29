@@ -8,13 +8,15 @@
   uv run scripts/run-times.py FOLDER|FILE...  the logs named instead
   uv run scripts/run-times.py --limit 5       only the latest five
 
-The folder is the one `bridge/openskydive_bridge/run_log.py` writes to: the folder
-VAYUN_RUN_LOGS names. Vayun leaves timing logs off by default.
+The folder is the one `bridge/openskydive_bridge/run_log.py` and, in the native Windows build,
+`src-tauri/src/native_agent/run_log.rs` write to: the folder VAYUN_RUN_LOGS names. Vayun
+leaves timing logs off by default.
 Times are seconds. Preparing is from the task coming in to the first model call (building
 the agent and connecting the driver are in it); model is the model calls; driver is the
 tool calls, which run through the driver; steps is the run and check of each `run_plan`
 step, already counted in driver and shown on its own; total is the whole run. A phase a
-run never reached is `-`, and each median is over the runs that reached it.
+run never reached is `-`, and each median is over the runs that reached it. On Windows
+preparing and total also hold the time that questions waited for an answer.
 
 Only file names and paths, numbers and the run's result word are printed: no task text, typed
 text, window title or code, whether or not a log line holds any. A log that cannot be read is

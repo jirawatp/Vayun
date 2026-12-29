@@ -274,3 +274,5 @@ fn a_page_cannot_bring_an_earlier_request_to_a_worker_that_had_none() {
             .is_none());
     }
 }
+
+mod ended;

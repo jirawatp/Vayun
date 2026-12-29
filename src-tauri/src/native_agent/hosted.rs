@@ -4,7 +4,7 @@
 use super::background_drive;
 use crate::{backend::Invocation, language::Language};
 
-/// Guide shows steps and Dry previews them. Neither can send input, and Dry cannot read.
+/// Guide shows steps and Dry previews them. Neither can send input, and Dry reads once at most.
 pub(crate) const GUIDE: &str = "--hosted-guide";
 pub(crate) const DRY: &str = "--hosted-dry";
 /// Each approved read sends a picture of its window. The question about the model says so first.
@@ -128,8 +128,8 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
     let pictures = rest.first().is_some_and(|flag| flag == PICTURES);
     let controls = rest.first().is_some_and(|flag| flag == CONTROLS);
     if pictures || controls {
-        // Dry reads nothing. Only the final build can make the pictures and the lists.
-        if mode == Mode::Dry || !cfg!(all(windows, feature = "native-runtime")) {
+        // Only the final build can make the pictures and the lists.
+        if !cfg!(all(windows, feature = "native-runtime")) {
             return None;
         }
         rest = &rest[1..];
@@ -198,7 +198,7 @@ pub(crate) fn with_controls(launch: Invocation) -> Invocation {
 #[cfg(all(windows, feature = "native-runtime"))]
 fn with(mut launch: Invocation, flag: &str) -> Invocation {
     let plain = super::kind_of(&launch);
-    if worker(&plain).is_none_or(|worker| worker.pictures || worker.controls || worker.mode == Mode::Dry) {
+    if worker(&plain).is_none_or(|worker| worker.pictures || worker.controls) {
         return launch;
     }
     let tail = launch.args.iter().rposition(|arg| arg.starts_with("--reply-language="));
@@ -232,7 +232,8 @@ pub(crate) fn in_background(launch: Invocation, flag: &'static str) -> Option<In
     let mut launch = with_pictures(launch, None);
     let at = launch.args.iter().position(|arg| arg == PICTURES || arg == CONTROLS)?;
     launch.args.insert(at + 1, flag.into());
-    worker(&launch)?.background.map(|_| launch)
+    worker(&super::profile(&launch))?.background?;
+    Some(launch)
 }
 
 /// The one model of each realtime brain. Any other name in a worker's arguments is refused.
@@ -296,7 +297,7 @@ mod tests {
             &[base, "--cloud-bar", "--cloud-handoff"],
             &[base, "--local-dry"],
             &[base, PICTURES],
-            &[base, "--cloud-handoff", DRY, PICTURES],
+            &[base, "--cloud-handoff", PICTURES, DRY],
             &[base, "--cloud-handoff", PICTURES, GUIDE],
             &[base, "--cloud-handoff", PICTURES, PICTURES],
             &[base, "--cloud-bar", "--reply-language=th", PICTURES],
@@ -310,7 +311,7 @@ mod tests {
             &[base, "--cloud-handoff", PICTURES, TOOLS],
             &[base, REALTIME_HANDOFF, PICTURES, TOOLS],
             &[base, CONTROLS],
-            &[base, "--cloud-handoff", DRY, CONTROLS],
+            &[base, "--cloud-handoff", CONTROLS, DRY],
             &[base, "--cloud-handoff", CONTROLS, GUIDE],
             &[base, "--cloud-handoff", CONTROLS, CONTROLS],
             &[base, "--cloud-handoff", CONTROLS, PICTURES],
@@ -462,6 +463,11 @@ mod tests {
                 &[base, "--cloud-handoff", GUIDE],
                 &[base, "--cloud-handoff", GUIDE, PICTURES],
             ),
+            (&[base, "--cloud-bar", DRY], &[base, "--cloud-bar", DRY, PICTURES]),
+            (
+                &[base, "--cloud-handoff", DRY],
+                &[base, "--cloud-handoff", DRY, PICTURES],
+            ),
         ] {
             assert!(!read(args).unwrap().pictures);
             for set in [None, Some(true)] {
@@ -491,8 +497,8 @@ mod tests {
             assert_eq!(with_controls(launch(shown)).args, shown);
         }
         for other in [
-            &[base, "--cloud-bar", DRY][..],
-            &[base, "--local-visual"],
+            &[base, "--local-visual"][..],
+            &[base, "--local-dry"],
             &[base, "--private-visual", "Notes"],
             &[base, "--restricted", BAD_ADDRESS],
             &[base, "--fake"],

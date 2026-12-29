@@ -281,3 +281,89 @@ fn a_window_that_names_nothing_is_read_as_a_picture() {
         }
     }
 }
+
+/// A model that gets the picture: the same read brings the numbers, and the picture is still what a point is for.
+#[test]
+fn a_picture_brings_the_controls_and_both_kinds_of_click_work() {
+    const BAR: DirectedProfile = DirectedProfile::BarEditor;
+    for covered in [false, true] {
+        let Some(mut scene) = Scene::planted(covered, 1) else {
+            return;
+        };
+        let read = scene.action("read", json!({"view": "image"}));
+        let look = |scene: &mut Scene, numbered: bool| {
+            scene.desktop.number_controls(numbered);
+            match covered {
+                true => scene.desktop.background_image(&read, BAR, &scene.cancel),
+                false => scene.desktop.local_image(&read, &scene.cancel),
+            }
+        };
+        let press = |scene: &mut Scene, input: Value| {
+            scene.settled();
+            let action = scene.action("click", input);
+            match covered {
+                true => scene.desktop.perform_directed(&action, BAR, &scene.cancel),
+                false => scene.desktop.perform(&action, None, &scene.cancel),
+            }
+            .map(|_| scene.settled())
+        };
+        let at = pointer();
+        let lines = scene.again(|scene| {
+            let (caption, _) = look(scene, true)?;
+            assert!(!caption.contains("Open file"), "{caption}");
+            let list = scene.desktop.numbered_controls().ok_or("no list")?;
+            assert_eq!(list.row(&json!(1)), Some("button \"Open file\" [20,20,80,30]"));
+            assert_eq!(list.size().map(|side| side as i32), SIZE);
+            assert!(!list.text().contains("hunter"), "{}", list.text());
+            press(scene, json!({"element": 1}))
+        });
+        assert_eq!(lines, [PRESS], "{covered}");
+        assert_eq!(pointer(), at);
+        let lines = scene.again(|scene| {
+            look(scene, true)?;
+            press(scene, json!({"x": 60, "y": 35}))
+        });
+        assert_eq!(count(&lines, "0x201 "), 1, "{covered} {lines:?}");
+        // Without them a number means nothing, also one of the read before.
+        scene.again(|scene| {
+            look(scene, false)?;
+            assert!(scene.desktop.numbered_controls().is_none());
+            assert!(press(scene, json!({"element": 1})).is_err());
+            assert_eq!(scene.settled(), [""; 0]);
+            Ok(())
+        });
+        // It is still the same control when the input is sent.
+        let lines = scene.again(|scene| {
+            scene.app.ask("elements 1");
+            look(scene, true)?;
+            scene.app.ask("elements 3");
+            match press(scene, json!({"element": 1})) {
+                Err(CHANGED) => Ok(scene.settled()),
+                Err(reason) => Err(reason),
+                Ok(lines) => panic!("{lines:?}"),
+            }
+        });
+        assert_eq!(lines, [""; 0]);
+    }
+}
+
+/// `VAYUN_TASK_POLICY` names accessibility text. Text from the picture is something else.
+#[cfg(feature = "native-runtime")]
+#[test]
+fn a_task_policy_gets_the_controls_that_the_app_reports_or_nothing() {
+    let Some(mut scene) = Scene::planted(false, 1) else {
+        return;
+    };
+    let app = scene.app.app.clone();
+    let read = json!({"version":1,"kind":"read","app":app,"view":"tree"});
+    let mut look = |door| {
+        scene.again(|scene| {
+            let mut fresh = Desktop::with_door(Path::new("not used"), door);
+            fresh.controls_only(&app, &read, &scene.cancel)
+        })
+    };
+    let list = look(Door::Open).expect("the controls of the window");
+    assert!(list.text().contains("1 button \"Open file\""), "{}", list.text());
+    assert!(!list.text().contains("hunter"));
+    assert!(look(Door::Closed).is_none());
+}

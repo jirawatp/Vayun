@@ -77,7 +77,8 @@ on Windows.
 **If something fails**
 
 - The switch says what is missing.
-- Timing logs are off unless `VAYUN_RUN_LOGS` names a folder. The patched driver disables its session journal.
+- Timing logs are off unless `VAYUN_RUN_LOGS` names a folder. In the native Windows build they cover tasks, not the
+  voice connection. The patched driver disables its session journal.
 - See also [Check your setup](setup-check.md).
 
 ## Cloud voice: the two local speech models
@@ -250,9 +251,10 @@ answers without a gap can still confuse playback.
 3. **Choose the desktop task model** in **Settings → Models**, as in the [quick start](../README.md#run-your-first-desktop-task).
    It is separate from the ear: the ear hears you, and the desktop task model does the work. Under
    **How tasks run**, **Cloud model** (the default; **Your model** for a local or custom server) uses the model you
-   entered. **Streaming** (experimental) uses one Gemini Live session to hear you and to act: it is faster, but it may
-   get steps wrong, or say that a step is done when it is not. On Windows, setup offers it too. It is not available on Linux yet. It needs a Gemini API key, and shares one session with your voice only when the ear is **Gemini**
-   (in the Windows build without Python, voice and tasks always have a session each).
+   entered. **Streaming** (experimental) lets Gemini Live act. It may get steps wrong, or say that a step is done when
+   it is not. It needs a Gemini API key and is not available on Linux yet. On macOS, with **Gemini** as the ear, one
+   session hears you and acts, which is faster. On Windows, setup offers it too, but voice and tasks have a session
+   each, and each step of a task opens a new one. Whether that is faster than a cloud model has not been measured.
    **Qwen Omni (realtime)**, under **Another realtime model**, needs the DashScope variables above. A change applies
    from the next task, and turns Cloud voice off: turn it on again in the panel, or close and open the bar.
 4. **Choose the mode** in the panel: **Act** (⌘1 / Ctrl+1) or **Background** (⌘2 / Ctrl+2). In Act, the app a task
@@ -318,13 +320,13 @@ desktop agent still uses its own model and sharing settings.
   The key is read only when a connection opens, goes only into the request header, and is scrubbed from
   everything the bridge sends or logs.
 - From source, the `live` extra: `pip install -e "bridge[live]"` (`websockets`).
-- Gemini speaks when you ask it a question and no task runs, when it asks you something back (which one you meant, or, with one session for the voice and the actions, whether it heard a number right), when a step needs
+- Gemini speaks when you ask it a question and no task runs, when it asks you something back (which one you meant, or, with one session for the voice and the actions on macOS, whether it heard a number right), when a step needs
   your OK, and when a task ends with a result. GPT Realtime speaks only to answer a question and to ask which one you meant. To
   small talk, and next to their calls, they say nothing you hear; the run log keeps only how long that was. The answer
   comes from what the model knows: it does not look at your screen, and it can start nothing. Whether you asked it or somebody else in
   the room is the model's judgement. A question said while a task runs pauses the task, as before, and is not answered.
 - **The speaker button** by the panel's status mutes spoken replies at once, also during a reply. Cloud voice still hears you.
-  Everything it would say is on screen, except the answer to a question, which is not asked for while muted. With one session, a number that was heard only once is then shown as "Heard: 1500" and the task goes
+  Everything it would say is on screen, except the answer to a question, which is not asked for while muted. With one session for the voice and the actions, a number that was heard only once is then shown as "Heard: 1500" and the task goes
   on without a question. A step that needs your OK still asks on screen. The button keeps its setting.
 - GPT Realtime (`voice_provider` `openai`): `OPENAI_API_KEY` in the bridge's environment, the same `live` extra.
   It uses `gpt-realtime-2.1` on OpenAI's Realtime WebSocket with `gpt-4o-mini-transcribe` (GPT-Live-1.2 itself is
@@ -344,6 +346,12 @@ desktop agent still uses its own model and sharing settings.
   before you have finished, the task ends (`stopped` with `"withdrawn": true`): the panel is open, Cloud voice goes on
   listening, and the history has a record only if the task had taken a step. The Stop button and its shortcut still turn
   Cloud voice off. Speech too faint to start a task starts none early either.
+- In the Windows build without Python the first three words only get the task ready. The bar says "Thinking", and an Act
+  task starts the program that reads and clicks, which looks at no window yet. Until you have finished, the task's model
+  gets no word, no window is read and no question opens. Then the whole sentence is the request, and the bar shows it
+  beside the first question. What you type meanwhile is a change of it. A pause keeps the sentence, and Stop ends the
+  task. A sentence that was no request, voice going off, a change of Private mode or turning on **Send input directly to
+  controls** ends it without a question or a step. A mode you choose meanwhile is for the next task. The setting counts the next time Cloud voice is turned on, and never with Qwen Omni as the task model.
 - OpenRouter (`voice_provider` `openrouter`): `OPENROUTER_API_KEY`, the same extra, model, rules and prices as GPT Realtime.
   OpenRouter relays the session (`/api/alpha/realtime`) and refuses to transcribe it, so each sentence also goes to its
   transcription endpoint with `gpt-4o-mini-transcribe`. Every sentence waits for that text at most 3 s after its reply ended;
@@ -395,7 +403,7 @@ desktop agent still uses its own model and sharing settings.
 | Pause | holds the hands, as the pause button does |
 | Resume | lets go of a pause made by voice or by your mouse or keyboard, when the ear's resume quotes words you said ("继续", "continue", "好了，你继续做吧"); never of the pause button, a stop or an open question. No grace after it: the touch that paused the task is forgiven, and any later one pauses again at once |
 | Steer | a follow-up to the running task, in your words (the transcript), whatever words the model put in its call; the bridge hands it to the overlay (`voice_steer`), which sends it exactly as words typed while the task runs (`follow_up` with `"steer": true`): one at a time, a question held back meanwhile and withdrawn (answered no) once it is taken, kept with the task's changes for history and Retry. The hands stay held until the overlay has sent it and the agent took it; if the overlay does not send it within 3 s (another change is on its way, your hands have the desk), it was not taken, and the panel and the model are told so |
-| Start a task | your words (the transcript, never the model's text) go to the overlay, which submits them at once exactly as typed text; said while a task runs, they wait and start when it ends by itself (`voice_queue`) |
+| Start a task | your words (the transcript, never the model's text) go to the overlay, which submits them at once exactly as typed text; said while a task runs, they wait and start when it ends by itself (`voice_queue`). If you typed a task at that very moment, the overlay does not start the spoken one and says so with its words |
 | Answer a question, allow a step | **only with Settings → Privacy → Approve confirmations by voice on** (off by default; Qwen, Gemini, GPT Realtime and OpenRouter; read when you turn Cloud voice on). While a question is on screen the ear's `intent` may say kind answer (allow or deny), with your words quoted. It answers only the question that was on screen when you began speaking and is still open; the bridge hands it to the overlay (`voice_answer`), which answers it exactly as its buttons would, with their checks (the question's picture shown and seen, no new instruction on its way), or not at all; if the overlay does not answer within 2 s it was not done. When a yes does not count because the question must be read first, the overlay shows it in the panel, leaves the keyboard where it is and says so for 4 seconds: read it, then say yes again or press Allow. A no needs no reading. The overlay also tells the bridge why (`voice_refused`: `look`, `busy`, `gone` or `off`; no words of yours are in it). Speaking while that question is open takes no "listening" hold (the run already waits at the question, and a hold would void the answer). The answer is the ear's, checked here: the words it quotes must be your whole sentence, and not a question; what the ear makes of them decides allow or deny ("批准粘贴", "可以。", "好", "OK", "嗯，可以" are allows, a bare "嗯" is not; "跳过" denies). A part of the sentence ("可以" out of "不可以", "好" out of "好像不太对") or a question ("可以吗？") answers nothing; otherwise nothing is answered, and the question stays open, listening, for your next sentence (or its buttons). Risky cards will also need the card's tail number (a later RFC, behind its own switch). Otherwise **no**: click on the screen |
 | Pick a choice | **no**: there is no tool for it. Click on the screen |
 

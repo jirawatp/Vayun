@@ -198,6 +198,48 @@ fn reject_ambiguous_or_unsafe_urls() {
 }
 
 #[test]
+fn only_a_task_server_may_be_plain_http_on_another_computer() {
+    for (raw, reach) in [
+        ("https://models.example.test/v1", Reach::Secure),
+        ("https://localhost:8443/v1", Reach::Secure),
+        ("http://localhost:8000/v1", Reach::ThisPc),
+        ("http://127.0.0.1:8000/v1", Reach::ThisPc),
+        ("http://[::1]:8000/v1", Reach::ThisPc),
+    ] {
+        assert_eq!(task_server(raw), Some(reach), "{raw}");
+        assert!(validate("custom", raw, "example").is_ok(), "{raw}");
+    }
+    for raw in [
+        "http://models.example.test:8000/v1",
+        "http://192.168.1.20:8000/v1",
+        "http://studio.local/v1",
+        "http://localhost.other.test/v1",
+        "http://127.0.0.2/v1",
+    ] {
+        assert_eq!(task_server(raw), Some(Reach::Open), "{raw}");
+        assert!(validate("custom", raw, "example").is_err(), "a Decision Model: {raw}");
+    }
+    // The spelling is held to the same rules on every road.
+    for raw in [
+        "http://127.1/v1",
+        "http://2130706433/v1",
+        "http://localhost./v1",
+        "http://user@models.example.test/v1",
+        "http://user:pw@models.example.test/v1",
+        "http://models.example.test/v1?key=a",
+        "http://models.example.test/v1#a",
+        "http://models.example.test/%2e%2e/v1",
+        "http://models.example.test:0/v1",
+        "HTTP://models.example.test/v1",
+        "ftp://models.example.test/v1",
+        "models.example.test/v1",
+        "",
+    ] {
+        assert_eq!(task_server(raw), None, "{raw}");
+    }
+}
+
+#[test]
 fn only_literal_plain_loopback_is_keyless() {
     let vault = Vault::default();
     for raw in [
@@ -362,4 +404,31 @@ fn only_four_exact_status_words_can_cross_back() {
     assert!(status(ambiguous.to_string().as_bytes()).is_none());
     assert!(status(b"invalid response").is_none());
     assert!(status(b"{}").is_none());
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn a_hosted_decision_goes_through_the_proxy_unread_and_a_local_one_never() {
+    use crate::proxy::tests::{pretend, Fake};
+    let ask = |url: &str| {
+        // On this thread, since only this thread has the made-up proxy.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let request = client()
+            .unwrap()
+            .post(url)
+            .bearer_auth("synthetic-key")
+            .body("made up words");
+        runtime.block_on(async { send(request.build().unwrap()).await })
+    };
+    let fake = Fake::start(false);
+    let _here = pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+    assert!(ask("https://api.service.test/v1").is_none());
+    // Nothing listens at this port.
+    assert!(ask("https://localhost:9/v1").is_none());
+    let seen = fake.finish();
+    assert_eq!(seen.len(), 1);
+    seen[0].holds_only_tls_for("api.service.test", &["synthetic-key", "made up words"]);
 }

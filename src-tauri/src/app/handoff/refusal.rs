@@ -46,9 +46,10 @@ texts! {
 
     // A single confined task.
     POLICY_BAR = "VAYUN_TASK_POLICY allows one task from the bar only. Remove it and restart Vayun to take tasks from other agents.";
-    POLICY_USED = "VAYUN_TASK_POLICY covers one task. Restart Vayun for a new one.";
-    POLICY_PROFILE = "VAYUN_TASK_POLICY needs Private mode with one app picked and a local Ollama or LM Studio model. Check both in Settings.";
-    POLICY_REQUEST = "VAYUN_TASK_POLICY reads one picture for one new Act request. Choose Act and write the request as plain text.";
+    POLICY_USED = "VAYUN_TASK_POLICY covers one task and its follow-ups. Go on in that task, or restart Vayun for a new one.";
+    POLICY_PROFILE = "VAYUN_TASK_POLICY needs Private mode with one app picked and a model on this PC without a key: Ollama, LM Studio or a server of your own. Check both in Settings.";
+    POLICY_REQUEST = "VAYUN_TASK_POLICY only reads one app. Choose Act, Guide or Dry run and write the request as plain text.";
+    POLICY_VOICE = "VAYUN_TASK_POLICY turns off voice conversations. Remove it and restart Vayun to use them.";
 
     // The model.
     LOCAL_MODEL = "The saved local model cannot be used. Choose an Ollama or LM Studio model that runs on this PC in Settings → Models.";
@@ -72,8 +73,8 @@ texts! {
 
     // The request.
     NOTES = "Your saved notes for apps cannot go with this request. Shorten or remove them in Settings → Notes for one app, or write the request without the name of the app.";
-    REQUEST = "This request has text or options that no worker here takes. Write it again as plain text of up to 4 KB.";
+    REQUEST = "This request has text or options that no worker here takes. Write it again as plain text of up to 16 KB.";
     SCRIPT = "The Demo plays its script only in Act, Guide or Dry run mode. Choose one of them.";
-    LOCATE = "/locate, /locate-click and /watch_and_click need a new Act request typed with the microphone off (/locate App | target) and a local model. Set VAYUN_NATIVE_LOCATOR=1, for clicks also VAYUN_NATIVE_LOCATOR_CLICK=1 or VAYUN_NATIVE_WATCH_AND_CLICK=1. Turn off Private mode, Background and Send input directly to controls.";
+    LOCATE = "/locate, /locate-click and /watch_and_click need a new typed Act request (/locate App | target), a local model, VAYUN_NATIVE_LOCATOR unset or 1, and for clicks VAYUN_NATIVE_LOCATOR_CLICK=1 or VAYUN_NATIVE_WATCH_AND_CLICK=1. Turn off microphone, Cloud voice, Private mode, Background and Send input directly to controls.";
     LOCATE_REMOTE = "/locate, /locate-click and /watch_and_click run only from the bar on this computer.";
 }

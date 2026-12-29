@@ -40,6 +40,8 @@ const MAX_REPLY_EVENTS: usize = 65_536;
 pub const MAX_SAID: usize = 4 * 1024;
 /// Text a context or note may carry.
 const MAX_NOTE: usize = 64 * 1024;
+/// One request to the task model: its goal and what came before, the steps so far and what a window shows.
+const MAX_REQUEST: usize = 256 * 1024;
 
 // --- endpoints and credentials -------------------------------------------------------------------------------------
 
@@ -197,6 +199,8 @@ pub enum TransportFault {
     Redirected,
     /// The server refused the upgrade.
     Refused,
+    /// The server closed because it does not take a value it was sent. Gemini says so of a setup (close code 1007).
+    BadValue,
     /// Anything else.
     Failed,
 }
@@ -463,7 +467,16 @@ impl<T: Transport> Link<T> {
             if now >= deadline {
                 return Err(self.fail(ConnFault::SetupTimedOut));
             }
-            let Some(event) = self.recv_event((now + self.limits.poll).min(deadline))? else {
+            let received = self
+                .recv_event((now + self.limits.poll).min(deadline))
+                .map_err(|fault| match fault {
+                    // Nothing but the setup was sent so far, so the value is one of its.
+                    ConnFault::Transport(TransportFault::BadValue) => {
+                        ConnFault::Setup(SetupFault::Refused)
+                    }
+                    other => other,
+                });
+            let Some(event) = received? else {
                 continue;
             };
             // The final receive can finish after cancellation or the setup
@@ -1166,7 +1179,7 @@ impl<T: Transport> BrainConnection<T> {
     /// The request, a change to it, or a note of this computer's.
     pub fn text(&mut self, text: &str) -> Result<(), ConnFault> {
         self.link.check()?;
-        if text.len() > MAX_NOTE {
+        if text.len() > MAX_REQUEST {
             return Err(ConnFault::TooLarge);
         }
         let wire = self.wire.text(text).map(|w| vec![w]);

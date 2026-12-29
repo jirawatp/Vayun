@@ -94,7 +94,6 @@ fn text_handoff_denies_other_origins_extra_fields_and_replayed_authority() {
     for mut change in [
         json!({"type":"private_mode","on":true}),
         json!({"type":"input_settings","pause_on_input":false}),
-        json!({"type":"set_mode","mode":"act"}),
         json!({"type":"follow_up","steer":true,"task":"t","text":"change"}),
         json!({"type":"set_live_voice","on":true}),
         json!({"type":"answer","task":"t","allow":true,"edit":"changed"}),
@@ -102,6 +101,8 @@ fn text_handoff_denies_other_origins_extra_fields_and_replayed_authority() {
         let mut e = worker(&events);
         e.accept(start("guide"), &flag);
         let prompt = events.take().pop().unwrap();
+        e.accept(json!({"dir":"command","type":"set_mode","mode":"act"}), &flag);
+        assert!(events.take().is_empty() && e.task.is_some());
         change["dir"] = json!("command");
         if change["type"] == "answer" {
             change["id"] = prompt["id"].clone();
@@ -138,7 +139,7 @@ fn response(body: &Value) -> Vec<u8> {
             .unwrap()
             .contains("Guide the user")
         {
-            json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]})
+            json!({"app":"Notes","step":{"title":"Click File"}})
         } else {
             json!({"action":{"version":1,"kind":"click","app":"Notes","x":3,"y":4}})
         }
@@ -177,11 +178,22 @@ fn text_handoff_uses_caption_only_and_keeps_guide_display_only_and_act_gated() {
             if op.data["view"] == "image" && op.stream.is_none()));
         task.observation = Some(("Notes".to_owned(), Instant::now()));
         task.steps = 1;
-        assert_eq!(e.plan(&mut task, Some("Notes caption"), None, &flag), mode == "act");
+        task.walk = (mode == "guide").then(Default::default);
+        assert!(e.plan(&mut task, Some("Notes caption"), None, &flag));
         let result = events.take();
         if mode == "guide" {
-            assert_eq!(result.iter().filter(|v| v["type"] == "guide").count(), 2);
-            assert_eq!(result.last().unwrap()["type"], "done");
+            let shown = result.last().unwrap();
+            assert_eq!((&shown["type"], &shown["next"]), (&json!("guide"), &json!("guide-1")));
+            // The person is done with it. That is no answer to a question, and the look after it is allowed.
+            e.task = Some(task);
+            monitor.accept(&mut e, message(answer(&json!({"id":"guide-1"}), true)));
+            assert_eq!(events.take().last().unwrap()["acted"], true);
+            let mut task = e.task.take().unwrap();
+            let look = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
+            assert!(e.offer(&mut task, None, None, look, &flag));
+            assert_eq!(events.take().last().unwrap()["type"], "confirm");
+            e.end(&mut task, INTERRUPTED);
+            events.take();
         } else {
             let click = result.last().unwrap();
             assert_eq!(click["type"], "confirm");

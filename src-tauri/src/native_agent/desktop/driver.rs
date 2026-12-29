@@ -27,6 +27,8 @@ mod directed;
 mod elements;
 #[cfg(all(test, feature = "native-runtime"))]
 pub(super) mod joined;
+#[cfg(feature = "native-runtime")]
+mod screen;
 pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
@@ -51,7 +53,8 @@ const TIMEOUT_MS: u64 = 6_000;
 pub(super) struct CaptureScope {
     until: Instant,
     revoked: Arc<AtomicBool>,
-    /// None while the person works on with the pause on input off.
+    /// None while the person works on and their hands pause nothing, or still
+    /// move off the button that allowed this.
     tick: Option<u32>,
     window: Foreground,
 }
@@ -62,11 +65,12 @@ impl CaptureScope {
     }
 
     fn until(until: Instant, revoked: Arc<AtomicBool>, window: &Foreground) -> Result<Arc<Self>> {
+        let moving = super::super::input_monitor::hands_may_move();
         let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
         let scope = Arc::new(Self {
             until,
             revoked,
-            tick: (!super::super::input_monitor::lenient()).then_some(tick),
+            tick: (!moving).then_some(tick),
             window: window.clone(),
         });
         scope.active()?;
@@ -102,7 +106,9 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
 }
 
 enum WriteGuard {
-    Foreground(Guard),
+    Foreground(Box<Guard>),
+    #[cfg(feature = "native-runtime")]
+    Over(super::win32::OverGuard),
     Directed(directed::Submission),
     Control(directed::control::Submission),
 }
@@ -387,6 +393,8 @@ fn write_loop(
             if let Some(guard) = packet.guard {
                 match guard {
                     WriteGuard::Foreground(g) => g.check(),
+                    #[cfg(feature = "native-runtime")]
+                    WriteGuard::Over(g) => g.check(),
                     WriteGuard::Directed(g) => g.check(),
                     WriteGuard::Control(g) => g.check(),
                 }
@@ -777,6 +785,7 @@ impl Driver {
             "inspect" if params["query"]["kind"] == "inputContext" => "The driver could not verify directed input.",
             "inspect" => "The driver rejected the window catalogue query.",
             "capture" if self.access.window_only() => "The driver could not capture the approved window.",
+            "capture" if params["kind"] == "display" => "The driver could not capture the screen.",
             "capture" => "The driver could not capture the approved foreground window.",
             "finish" => "The driver could not close the current operation.",
             _ => INVALID,
@@ -833,6 +842,11 @@ impl Driver {
         {
             return Err(INVALID);
         }
+        // Only the window named in a question about the whole screen.
+        #[cfg(feature = "native-runtime")]
+        let over = self.access == Access::Foreground && matches!(guard, Some(WriteGuard::Over(_)));
+        #[cfg(not(feature = "native-runtime"))]
+        let over = false;
         if !matches!(
             (self.access, &guard),
             (_, None)
@@ -841,7 +855,8 @@ impl Driver {
                     Some(WriteGuard::Foreground(_))
                 )
                 | (Access::Directed, Some(WriteGuard::Directed(_) | WriteGuard::Control(_)))
-        ) {
+        ) && !over
+        {
             return Err(INVALID);
         }
         if self.retired || hello != self.session.is_empty() || (method == "execute") != guard.is_some() {
@@ -853,6 +868,7 @@ impl Driver {
         let id = self.id;
         // Never ask a driver that did not offer it.
         let controls = elements::watched(method, &params);
+        let beside = matches!(&guard, Some(WriteGuard::Directed(sent)) if sent.beside());
         if controls && !self.elements {
             return Err(INVALID);
         }
@@ -867,9 +883,12 @@ impl Driver {
         // tick across native lookup, queueing and the final pipe write.
         let background_tick = if self.access.window_only() {
             super::super::input_monitor::before_dispatch()?;
+            // A look may go on while the hand moves off the button, an input not.
+            let moving = guard.is_none() && super::super::input_monitor::hands_may_move();
             let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
-            // A read with the pause off may run while the person types elsewhere.
-            (guard.is_some() || !super::super::input_monitor::lenient()).then_some(tick)
+            // Where the person goes on working, the guard of an input looks at
+            // its window, and a read needs no more than that.
+            (!moving && !super::super::input_monitor::lenient()).then_some(tick)
         } else {
             None
         };
@@ -976,7 +995,9 @@ impl Driver {
             || !response["result"].is_object()
         {
             if response["version"] == 6 && response["id"].as_u64() == Some(id) && response["session"] == self.session {
-                self.declined = elements::declined(method, controls, &response["error"]);
+                let error = &response["error"];
+                self.declined = elements::declined(method, controls, error)
+                    .or_else(|| directed::beside::declined(error).filter(|_| beside));
             }
             return Err(INVALID);
         }
@@ -1209,6 +1230,10 @@ impl Driver {
     fn dispatch_checked(&mut self, intent: Value, mut guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
         guard.bind_intent(&intent)?;
         guard.check()?;
+        self.send_global(intent, WriteGuard::Foreground(Box::new(guard)), cancel)
+    }
+
+    fn send_global(&mut self, intent: Value, guard: WriteGuard, cancel: &Arc<AtomicBool>) -> Result<()> {
         let pointer = matches!(intent["kind"].as_str(), Some("click" | "scroll" | "drag"));
         let target = json!({"session":self.session, "global":true});
         let operation = self.begin(&target, Some(intent), cancel)?;
@@ -1217,13 +1242,15 @@ impl Driver {
         let command = json!({"kind":"global_input", "primitiveId":"global",
             "target":target, "foreground":false});
         let params = json!({"operation":operation, "step":1, "command":command});
+        if let Err(reason) = super::super::input_monitor::still_quiet() {
+            self.finish(&operation, cancel)?;
+            return Err(reason);
+        }
         if let Err(reason) = super::super::input_monitor::dispatch_sent(pointer) {
             self.retired = true;
             return Err(reason);
         }
-        let reply = self
-            .call("execute", params, Some(WriteGuard::Foreground(guard)), cancel)
-            .map_err(outcome)?;
+        let reply = self.call("execute", params, Some(guard), cancel).map_err(outcome)?;
         // An RPC can succeed even if the driver declined or only partially
         // dispatched the input. Never absorb user input during cleanup.
         let dispatched = confirmed(&reply, &target);

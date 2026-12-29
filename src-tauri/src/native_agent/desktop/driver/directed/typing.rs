@@ -1,6 +1,6 @@
 //! One approved edit on an already focused Unicode child of a background
 //! window. A successful send establishes delivery only, never a text change.
-use super::{Editor, Input, Result, DENIED, UNKNOWN};
+use super::{beside::BESIDE, BackgroundWindow, Editor, Input, Result, DENIED, UNKNOWN};
 use crate::native_agent::background_drive::editor_input;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
@@ -21,6 +21,9 @@ use windows_sys::Win32::{
 
 const TOTAL: Duration = Duration::from_millis(1500);
 const ONE_MS: u32 = 75;
+/// How long one character waits for a key like Shift that the person holds in
+/// another window.
+const PATIENCE: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Message {
@@ -58,7 +61,7 @@ fn navigation(name: &str) -> Result<(u16, u32)> {
 
 fn dispatch(
     input: Input<'_>,
-    mut recheck: impl FnMut() -> Result<()>,
+    mut recheck: impl FnMut(bool) -> Result<()>,
     mut deliver: impl FnMut(Message, u32) -> bool,
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<()> {
@@ -68,7 +71,7 @@ fn dispatch(
         if elapsed() >= TOTAL {
             return Err(refusal);
         }
-        recheck().map_err(|reason| if started { UNKNOWN } else { reason })?;
+        recheck(true).map_err(|reason| if started { UNKNOWN } else { reason })?;
         let ms = TOTAL.saturating_sub(elapsed()).as_millis() as u32;
         if ms == 0 {
             return Err(refusal);
@@ -78,7 +81,7 @@ fn dispatch(
         // or send even a key-up to a receiver we can no longer verify.
         started = true;
         let delivered = deliver(message, ms.min(ONE_MS));
-        let stable = recheck().is_ok();
+        let stable = recheck(false).is_ok();
         if !delivered || !stable || elapsed() >= TOTAL {
             return Err(UNKNOWN);
         }
@@ -120,34 +123,46 @@ fn dispatch(
     }
 }
 
-fn idle_external_window(hwnd: HWND) -> bool {
+fn external(hwnd: HWND) -> bool {
     let mut pid = 0;
-    // SAFETY: The process id is a writable local value. Only read held
-    // modifier/button flags. The caller independently checks the input tick,
-    // focus, process identity, window and consent around every message.
+    // SAFETY: The process id is a writable local value.
     unsafe {
-        !hwnd.is_null()
-            && GetWindowThreadProcessId(hwnd, &mut pid) != 0
-            && pid != 0
-            && pid != GetCurrentProcessId()
-            && [
-                VK_SHIFT,
-                VK_CONTROL,
-                VK_MENU,
-                VK_LWIN,
-                VK_RWIN,
-                VK_LBUTTON,
-                VK_RBUTTON,
-                VK_MBUTTON,
-                VK_XBUTTON1,
-                VK_XBUTTON2,
-            ]
-            .into_iter()
-            .all(|key| GetAsyncKeyState(i32::from(key)) >= 0)
+        !hwnd.is_null() && GetWindowThreadProcessId(hwnd, &mut pid) != 0 && pid != 0 && pid != GetCurrentProcessId()
     }
 }
 
-pub(super) fn send(editor: &Editor, input: Input<'_>, mut recheck: impl FnMut() -> Result<()>) -> Result<()> {
+fn released(keys: &[u16]) -> bool {
+    // SAFETY: Only read held modifier/button flags. The caller independently
+    // checks the input tick or the person's window, the focus, process
+    // identity, window and consent around every message.
+    keys.iter().all(|key| unsafe { GetAsyncKeyState(i32::from(*key)) } >= 0)
+}
+
+const MODIFIERS: [u16; 5] = [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN];
+const BUTTONS: [u16; 5] = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2];
+
+fn idle_external_window(hwnd: HWND) -> bool {
+    external(hwnd) && released(&MODIFIERS) && released(&BUTTONS)
+}
+
+/// The text box asks for Shift and Ctrl itself, whoever holds them. A person
+/// who writes elsewhere lets go of them soon.
+fn soon(mut free: impl FnMut() -> bool, mut wait: impl FnMut() -> bool) -> Result<()> {
+    while !free() {
+        if !wait() {
+            return Err(BESIDE);
+        }
+    }
+    Ok(())
+}
+
+/// `person`: the window, if the person goes on working next to it.
+pub(super) fn send(
+    editor: &Editor,
+    input: Input<'_>,
+    person: Option<&BackgroundWindow>,
+    mut recheck: impl FnMut() -> Result<()>,
+) -> Result<()> {
     if cfg!(test) {
         return Err(DENIED);
     }
@@ -155,9 +170,24 @@ pub(super) fn send(editor: &Editor, input: Input<'_>, mut recheck: impl FnMut() 
     let hwnd = editor.handle() as HWND;
     dispatch(
         input,
-        || {
+        |before| {
+            let Some(window) = person else {
+                recheck()?;
+                return idle_external_window(hwnd).then_some(()).ok_or(DENIED);
+            };
+            if before {
+                let end = Instant::now() + PATIENCE;
+                soon(
+                    || released(&MODIFIERS),
+                    || {
+                        std::thread::sleep(Duration::from_millis(5));
+                        Instant::now() < end
+                    },
+                )?;
+            }
+            // Last, because the wait took time.
             recheck()?;
-            idle_external_window(hwnd).then_some(()).ok_or(DENIED)
+            (external(hwnd) && !window.pressed()).then_some(()).ok_or(BESIDE)
         },
         |message, ms| {
             let mut result = 0;
@@ -190,7 +220,8 @@ mod tests {
         let mut checks = 0;
         let outcome = dispatch(
             input,
-            || {
+            |before| {
+                assert_eq!(before, checks % 2 == 0);
                 checks += 1;
                 (checks != block_at).then_some(()).ok_or(DENIED)
             },
@@ -285,7 +316,7 @@ mod tests {
     fn rechecking_and_sending_share_a_single_deadline() {
         let empty = dispatch(
             Input::Type("a"),
-            || Ok(()),
+            |_| Ok(()),
             |_, _| panic!("sent past deadline"),
             || TOTAL,
         );
@@ -295,7 +326,7 @@ mod tests {
         let mut timeouts = vec![];
         let outcome = dispatch(
             Input::Type("abc"),
-            || {
+            |_| {
                 checks += 1;
                 if checks == 3 {
                     elapsed.set(TOTAL - Duration::from_millis(7));
@@ -314,5 +345,21 @@ mod tests {
         assert_eq!(outcome, Err(UNKNOWN));
         assert_eq!(timeouts, [ONE_MS, 7]);
         assert_eq!(checks, 4);
+    }
+
+    #[test]
+    fn a_key_that_the_person_holds_elsewhere_is_waited_out_but_not_for_long() {
+        let (mut held, mut turns) = (3, 0);
+        let mut release = || {
+            held -= 1;
+            held < 0
+        };
+        assert_eq!(soon(&mut release, || true), Ok(()));
+        let mut wait = || {
+            turns += 1;
+            turns < 5
+        };
+        assert_eq!(soon(|| false, &mut wait), Err(BESIDE));
+        assert_eq!(turns, 5);
     }
 }

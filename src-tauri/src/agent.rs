@@ -3,6 +3,7 @@
 
 #[cfg(all(test, windows))]
 pub(crate) mod demo_bench;
+mod go_on;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod local_pause;
 mod text_turn;
@@ -109,6 +110,7 @@ impl Worker {
             if crate::native_agent::background_drive::valid_handoff(&kind_of(config)))
     }
 
+    #[cfg(all(windows, feature = "native-runtime"))]
     fn background_bar(&self) -> bool {
         matches!(self, Self::UiLocal(config)
             if crate::native_agent::background_drive::bar(&kind_of(config)))
@@ -132,10 +134,6 @@ impl Worker {
     fn change(&self, line: &str) -> Option<String> {
         let refused: &[&str] = match self {
             Self::Handoff(_) => &["notes", "front_app", "language"],
-            Self::UiLocal(config) if {
-                let config = profile(config);
-                crate::native_agent::follow_up_model(&config).is_none() && !crate::native_agent::supports_cloud(&config)
-            } => &["notes", "front_app"],
             _ => return None,
         };
         let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
@@ -156,7 +154,7 @@ fn without_background(line: &str) -> Option<String> {
 
 // Core can attach stored app preferences to a start before it knows
 // which worker will run it. Remote plans have no access to them, whatever
-// their model, and neither has the background worker of the bar.
+// their model.
 // Drop only these local fields. Every other field is checked by the
 // strict start parser, including the supported UI contract.
 fn without_saved_context(line: &str) -> Option<String> {
@@ -167,18 +165,29 @@ fn without_saved_context(line: &str) -> Option<String> {
     Some(command.to_string())
 }
 
-/// A request that is not early may say so. The bridge runs it as any other,
-/// and the workers here take no key they do not know.
+/// A request without its `early`, and whether it is one: the first words of a
+/// sentence. The worker is chosen for it as for any other. A request that is
+/// not early may say so, and the workers here take no key they do not know.
 #[cfg(all(windows, feature = "native-runtime"))]
-fn without_early(line: &str) -> Option<String> {
+fn without_early(line: &str) -> Option<(String, bool)> {
     if !line.contains("early") {
         return None;
     }
     let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
-    if !matches!(command["type"].as_str(), Some("start" | "drive" | "follow_up")) || command["early"] != false {
-        return None;
-    }
+    let early = match command["type"].as_str()? {
+        "start" | "drive" | "follow_up" if command["early"] == false => false,
+        "start" | "follow_up" if command["early"] == true && command["steer"] != true => true,
+        _ => return None,
+    };
     command.as_object_mut()?.remove("early");
+    Some((command.to_string(), early))
+}
+
+/// The same request again as its worker gets it.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn with_early(line: &str) -> Option<String> {
+    let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+    command.as_object_mut()?.insert("early".into(), true.into());
     Some(command.to_string())
 }
 
@@ -391,13 +400,19 @@ impl Agent {
 
     fn dispatch(&self, line: &str, remote: bool) {
         #[cfg(all(windows, feature = "native-runtime"))]
-        let whole = without_early(line);
+        let plain = without_early(line);
         #[cfg(all(windows, feature = "native-runtime"))]
-        let line = whole.as_deref().unwrap_or(line);
+        let (line, early) = plain.as_ref().map_or((line, false), |(plain, early)| (plain.as_str(), *early));
+        let named = go_on::named(line);
+        let line = named.as_ref().map_or(line, |(_, plain)| plain);
         let command = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
         let kind = command["type"].as_str().unwrap_or("");
         let mut admission = self.admission.lock().unwrap();
         let idle = !self.is_busy();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Some((before, _)) = named.as_ref().filter(|_| idle && !remote) {
+            go_on::rename(&mut admission, before, &command);
+        }
         let starts = matches!(kind, "start" | "drive");
         let other = command["task"]
             .as_str()
@@ -522,12 +537,15 @@ impl Agent {
         if kind == "set_live_voice" || kind.starts_with("voice_") {
             return self.voice_command(admission, &command, line, remote, idle);
         }
-        // Nobody here heard a sentence begin, so its first words are not run.
+        // Only a conversation can say how the sentence ends. Without one its
+        // first words are not run.
         #[cfg(all(windows, feature = "native-runtime"))]
-        if starts && command["early"] == true {
-            self.tracker.lock().unwrap().sent(line);
-            drop(admission);
-            return self.withdraw();
+        if (starts && command["early"] == true) || (early && idle && (remote || !self.voice.hears_sentences())) {
+            return self.take_back(admission, line);
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if early && !idle {
+            return; // The task that runs is no part of it, so it must not end with it.
         }
         // Closing an overlay can send voice-off before anything has run. Reply
         // exactly as an uninitialized voice session would, without starting one.
@@ -577,7 +595,7 @@ impl Agent {
                                         | "--local-visual"
                                         | "--local-dry"
                                         | "--local-act"
-                                        | "--policy-image"
+                                        | "--task-policy"
                                         | "--cloud-bar"
                                         | "--realtime-bar"
                                         | "--private-visual"
@@ -603,6 +621,8 @@ impl Agent {
         let unavailable = match &picked {
             // Nothing else runs a new task here. No worker or conversation is
             // touched, and the request goes nowhere.
+            // The whole sentence gets the reason.
+            Some(Err(_)) if early => return self.take_back(admission, line),
             Some(Err(reason)) if starts => return self.refuse(admission, &command, reason),
             Some(Err(reason)) => Some(*reason),
             _ => None,
@@ -640,7 +660,7 @@ impl Agent {
         // prevents a recap from spilling into another worker. A build without
         // the bridge ends the conversation further down instead.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let carried = idle && kind == "follow_up" && !remote && other.is_none() && self.carries(&worker, line);
+        let carried = idle && kind == "follow_up" && !remote && self.carries(&worker, line, other.is_none());
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let carried = false;
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -764,9 +784,17 @@ impl Agent {
                 _ if remote => self.handoff.is_some(),
                 _ => self.overlay.is_some(),
             };
+            if selects && early {
+                return self.take_back(admission, line);
+            }
             if selects {
                 return self.refuse(admission, &command, unavailable.unwrap_or(NOT_CONTINUED));
             }
+        }
+        // A script has nothing to get ready.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if early && !matches!(worker, Worker::UiLocal(_)) {
+            return self.take_back(admission, line);
         }
         #[cfg(all(windows, feature = "native-runtime"))]
         if matches!(floor, voice_slot::Floor::End) {
@@ -825,13 +853,12 @@ impl Agent {
         #[cfg(all(windows, feature = "native-runtime"))]
         let line = shown.as_deref().unwrap_or(line);
         let isolated;
-        let line = if (worker.background_bar()
-            || (remote
-                && starts
-                && (worker.visual_handoff()
-                    || worker.dry_handoff()
-                    || worker.text_handoff()
-                    || worker.hosted_handoff())))
+        let line = if remote
+            && starts
+            && (worker.visual_handoff()
+                || worker.dry_handoff()
+                || worker.text_handoff()
+                || worker.hosted_handoff())
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);
@@ -840,6 +867,20 @@ impl Agent {
         } else if !idle && kind == "follow_up" && command["steer"] == true {
             isolated = running.as_ref().and_then(|active| active.worker.change(line));
             isolated.as_deref().unwrap_or(line)
+        } else {
+            line
+        };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let first;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let line = if early {
+            first = with_early(line);
+            // Never half a sentence as a whole request.
+            let Some(first) = first.as_deref() else {
+                drop(running);
+                return self.take_back(admission, line);
+            };
+            first
         } else {
             line
         };
@@ -897,12 +938,12 @@ impl Agent {
     /// Whether a new worker, for another model or mode, can take over the
     /// bar's last conversation. The app kept it, the command only names it,
     /// and that worker asks before anything of it goes to its model. The
-    /// worker that is up now has its own proof of the turn.
+    /// worker that is up now has its own proof of the turn, if it had it.
     #[cfg(all(windows, feature = "native-runtime"))]
-    fn carries(&self, worker: &Worker, line: &str) -> bool {
+    fn carries(&self, worker: &Worker, line: &str, admitted: bool) -> bool {
         let running = self.running.lock().unwrap();
         let same = running.as_ref().is_some_and(|active| active.is_up() && active.worker == *worker);
-        !same
+        !(same && admitted)
             && matches!(worker, Worker::UiLocal(config)
                 if crate::mcp_native::parse_json(line.as_bytes())
                     .is_some_and(|command| crate::native_agent::conversation::remembers(config, &command)))
@@ -1068,7 +1109,11 @@ impl Agent {
     /// What the Agent itself says of a task goes where the worker's lines go.
     fn report(&self, event: String) {
         #[cfg(all(windows, feature = "native-runtime"))]
-        self.voice.tee(true)(&event);
+        {
+            crate::native_agent::conversation::lost(&event);
+            self.voice.tee(true, self.sink.clone())(event);
+        }
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         (self.sink)(event);
     }
 
@@ -1084,6 +1129,16 @@ impl Agent {
                 .to_string(),
             );
         }
+    }
+
+    /// Ends a request on the first words of a sentence, which nobody took. The
+    /// overlay goes back to its prompt, and voice sends the whole of it later.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn take_back(&self, mut admission: std::sync::MutexGuard<'_, Admission>, line: &str) {
+        admission.pending_mode = None;
+        self.tracker.lock().unwrap().sent(line);
+        drop(admission);
+        self.withdraw();
     }
 
     fn fail(&self, reason: &str) {
@@ -1152,7 +1207,7 @@ impl Agent {
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let tee = self.voice.tee(false);
+        let sink = self.voice.tee(false, sink);
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
                 #[cfg(not(all(windows, feature = "native-runtime")))]
@@ -1170,8 +1225,6 @@ impl Agent {
                     }
                     tracker.received(&line);
                 }
-                #[cfg(all(windows, feature = "native-runtime"))]
-                tee(&line);
                 sink(line);
             }
         };
@@ -1181,7 +1234,7 @@ impl Agent {
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let tee = self.voice.tee(false);
+        let sink = self.voice.tee(false, sink);
         let on_exit = move || {
             flag.store(false, Ordering::SeqCst);
             if current.load(Ordering::SeqCst) != mine {
@@ -1200,7 +1253,7 @@ impl Agent {
             };
             if let Some(event) = failure {
                 #[cfg(all(windows, feature = "native-runtime"))]
-                tee(&event);
+                crate::native_agent::conversation::lost(&event);
                 sink(event);
             }
             let hook = hook.lock().unwrap().clone();
@@ -1470,7 +1523,10 @@ mod handoff_tests {
             if event["type"] == kind {
                 return;
             }
-            assert!(matches!(event["type"].as_str(), Some("thinking" | "step")));
+            assert!(matches!(
+                event["type"].as_str(),
+                Some("thinking" | "task_model" | "step")
+            ));
         }
     }
 
@@ -1833,7 +1889,7 @@ mod handoff_tests {
         });
         agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#);
         agent.send(r#"{"dir":"command","type":"start","task":"bar","mode":"act","text":"Read Notes","ui":["confirm_picture"]}"#);
-        expect(&rx, "bar", "thinking");
+        expect(&rx, "bar", "task_model");
         let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(prompt["task"], "bar");
         assert_eq!(prompt["type"], "confirm");
@@ -1951,10 +2007,11 @@ mod handoff_tests {
             agent.duplex.stop();
         }
         agent.send_remote(&start.to_string());
-        expect(&rx, "remote", "thinking");
+        expect(&rx, "remote", "task_model");
         let ask = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(ask["type"], "confirm");
-        assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
+        // The client's form may ask about the model, but nothing about a window behind others.
+        assert_eq!(ask["id"].as_str().unwrap().starts_with("native-private-"), background);
         assert!(ask["question"].as_str().unwrap().contains("MCP client"));
         assert!(agent.running.lock().unwrap().as_ref().unwrap().worker.visual_handoff());
         assert_eq!(ask["question"].as_str().unwrap().contains("background window"), background);
@@ -1984,7 +2041,7 @@ mod handoff_tests {
             let clean = without_saved_context(&with_notes).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&clean).unwrap(), start);
             agent.send_remote(&with_notes);
-            expect(&rx, "remote", "thinking");
+            expect(&rx, "remote", "task_model");
             let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
             assert_eq!(prompt["type"], "confirm");
             assert!(prompt["id"].as_str().unwrap().starts_with("native-visual-"));
@@ -2030,12 +2087,8 @@ mod handoff_tests {
             notes.add("Mail", "Synthetic private preference").unwrap();
             let start = json!({"dir":"command","type":"start","task":"remote","mode":mode,"text":"Read Mail","ui":["confirm_picture"]});
             agent.send_remote(&crate::notes::with_notes(&start.to_string(), &notes, Some("Mail")));
-            expect(&rx, "remote", "thinking");
-            let mut prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            if mode == "dry" {
-                assert_eq!(prompt["type"], "task_model");
-                prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            }
+            expect(&rx, "remote", "task_model");
+            let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
             assert_eq!(prompt["type"], "confirm");
             let question = prompt["question"].as_str().unwrap();
             assert!(question.contains("custom/offline-check at 127.0.0.1:9") && question.contains("MCP client"));
@@ -2211,7 +2264,7 @@ mod handoff_tests {
                 "text":"Read Notes","ui":["confirm_picture"]})
                 .to_string(),
             );
-            expect(&rx, "bar", "thinking");
+            expect(&rx, "bar", "task_model");
             let first = next("confirm");
             let generation = agent.generation.load(Ordering::SeqCst);
             if mode == "guide" {

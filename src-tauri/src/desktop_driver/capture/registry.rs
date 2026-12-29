@@ -5,7 +5,7 @@
 //! What the session remembers of each picture it gave out, so that a point
 //! on it can be turned into a point on the screen. No pixels are kept.
 use crate::desktop_driver::{
-    directory::binding::Binding,
+    directory::{binding::Binding, whole::Inner},
     screen::{Layout, Rect},
     wire::{self, Code, Failure, Result},
 };
@@ -78,6 +78,8 @@ pub(crate) struct Image {
     pub(crate) window: Rect,
     /// Zero if it changed while the picture was taken.
     pub(crate) dpi: u32,
+    /// The store app in the window, if it is the frame of one.
+    pub(crate) inner: Option<Inner>,
 }
 
 const KEPT: usize = 64;
@@ -96,6 +98,7 @@ impl Captures {
         layout: Layout,
         window: Rect,
         dpi: u32,
+        inner: Option<Inner>,
     ) -> Result<String> {
         let id = wire::token("capture")?;
         if self.0.len() == KEPT {
@@ -107,6 +110,7 @@ impl Captures {
             layout,
             window,
             dpi,
+            inner,
         };
         self.0.push_back((id.clone(), Arc::new(image)));
         Ok(id)
@@ -203,7 +207,9 @@ mod tests {
     fn a_click_needs_a_known_picture_of_exactly_that_window() {
         let (binding, area, layout) = sample();
         let mut captures = Captures::default();
-        let id = captures.add(&binding, geometry([100, 100]), layout, area, 96).unwrap();
+        let id = captures
+            .add(&binding, geometry([100, 100]), layout, area, 96, None)
+            .unwrap();
         let target = binding.with_capture(&id);
         assert_eq!(captures.find(&target).unwrap().dpi, 96);
         assert_eq!(captures.find(&binding).unwrap_err().code, Code::InvalidRequest);
@@ -224,7 +230,7 @@ mod tests {
         let ids: Vec<_> = (0..=KEPT)
             .map(|_| {
                 captures
-                    .add(&binding, geometry([100, 100]), layout.clone(), area, 96)
+                    .add(&binding, geometry([100, 100]), layout.clone(), area, 96, None)
                     .unwrap()
             })
             .collect();

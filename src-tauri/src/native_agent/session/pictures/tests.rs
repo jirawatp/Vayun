@@ -20,16 +20,25 @@ use std::{
 const BEHIND: &str = "The named app is not the window in front.";
 const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 
-type Script = Vec<Result<&'static str, &'static str>>;
+pub(in crate::native_agent::session) type Script = Vec<Result<&'static str, &'static str>>;
 
-mod lists;
+mod answers;
+pub(in crate::native_agent::session) mod beside;
+mod dry;
+mod label;
+pub(in crate::native_agent::session) mod lists;
+mod modes;
+mod numbers;
+mod policy;
 mod scoped;
+mod screen;
+mod titles;
 mod tools;
 
-struct Case {
-    engine: Engine<Box<dyn Fn(String)>>,
-    monitor: input_monitor::Monitor,
-    events: Rc<RefCell<Vec<Value>>>,
+pub(in crate::native_agent::session) struct Case {
+    pub(in crate::native_agent::session) engine: Engine<Box<dyn Fn(String)>>,
+    pub(in crate::native_agent::session) monitor: input_monitor::Monitor,
+    pub(in crate::native_agent::session) events: Rc<RefCell<Vec<Value>>>,
     server: Option<JoinHandle<Vec<Sent>>>,
     port: u16,
 }
@@ -81,6 +90,7 @@ impl Case {
             calls: Vec::new(),
             control: None,
             listed: "",
+            ..Default::default()
         });
         engine.desktop = Some(desktop);
         Self {
@@ -92,7 +102,7 @@ impl Case {
         }
     }
 
-    fn send(&mut self, mut command: Value) -> Vec<Value> {
+    pub(in crate::native_agent::session) fn send(&mut self, mut command: Value) -> Vec<Value> {
         command["dir"] = json!("command");
         command["task"] = json!("t");
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -105,8 +115,17 @@ impl Case {
         asked(&self.send(start))
     }
 
+    /// The first question, whatever its worker.
+    fn start_any(&mut self) -> (Value, String) {
+        let events = self.send(json!({"type":"start","text":"Open the menu","mode":"act","ui":["confirm_picture"]}));
+        let ask = events.last().unwrap().clone();
+        assert_eq!(ask["type"], "confirm", "{events:?}");
+        let question = ask["question"].as_str().unwrap().to_owned();
+        (ask, question)
+    }
+
     /// A conversation that may see the task, as with "Show the task's window".
-    fn listen(&mut self) -> (TaskControl, (Receiver<TaskNote>, Receiver<Message>)) {
+    pub(in crate::native_agent::session) fn listen(&mut self) -> (TaskControl, (Receiver<TaskNote>, Receiver<Message>)) {
         let ((tx, notes), (requests, mailbox)) = (sync_channel(64), sync_channel(64));
         self.engine.controls.connect(requests);
         TaskControl::new(self.engine.controls.clone()).attach(VoiceFeed {
@@ -121,11 +140,11 @@ impl Case {
         (voice, (notes, mailbox))
     }
 
-    fn yes(&mut self, ask: &Value) -> Vec<Value> {
+    pub(in crate::native_agent::session) fn yes(&mut self, ask: &Value) -> Vec<Value> {
         self.send(json!({"type":"answer","id":ask["id"],"allow":true}))
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(in crate::native_agent::session) fn calls(&self) -> Vec<String> {
         let desktop = self.engine.desktop.as_ref();
         desktop
             .and_then(|d| d.script.as_ref())
@@ -149,9 +168,16 @@ fn asked(events: &[Value]) -> (Value, String) {
     let ask = events.last().unwrap().clone();
     assert_eq!(ask["type"], "confirm", "{events:?}");
     assert_eq!(events.iter().filter(|event| event["type"] == "confirm").count(), 1);
-    // The page shows the whole question in the panel for these ids.
-    assert!(ask["id"].as_str().unwrap().starts_with("native-private-"), "{ask}");
     let question = ask["question"].as_str().unwrap().to_owned();
+    // The page shows the whole question in the panel for these ids. The form of a client may have the second kind only.
+    let id = ask["id"].as_str().unwrap();
+    let words = ["type_text(", "paste into", ".element(", "recognized as"]
+        .iter()
+        .any(|part| question.contains(part));
+    assert!(
+        id.starts_with("native-private-") || (!words && id.starts_with("native-visual-")),
+        "{ask}"
+    );
     (ask, question)
 }
 
@@ -346,27 +372,82 @@ fn a_model_that_refuses_the_picture_is_asked_about_captions_from_then_on() {
     }
 }
 
+/// What the model read in the pictures it took stays in its conversation, so its words may still be a window's.
+#[test]
+fn a_model_that_took_a_picture_and_then_refuses_one_keeps_its_words_out_of_the_clients_form() {
+    let typed = json!({"action":{"version":1,"kind":"type","app":"Notes","text":"From the letter"}});
+    let mut case = Case::new(
+        &["--cloud-handoff", PICTURES],
+        "custom/takes-one-only",
+        vec![
+            act("read"),
+            act("read"),
+            ("400 Bad Request", NONE.to_owned()),
+            says("custom", &typed),
+        ],
+        vec![Ok("Notes, first"), Ok("Notes, second")],
+    );
+    let (ask, _) = case.start("act");
+    let (ask, _) = asked(&case.yes(&ask));
+    let (ask, question) = asked(&case.yes(&ask));
+    assert!(question.contains("send this one picture"), "{question}");
+    let events = case.yes(&ask);
+    let ask = events.last().unwrap();
+    assert!(ask["question"].as_str().unwrap().contains("From the letter"), "{events:?}");
+    assert!(ask["id"].as_str().unwrap().starts_with("native-private-"), "{ask}");
+    assert_eq!(case.sent(), [false, true, true, false]);
+}
+
+/// The name of an app is a word of the model too. It can be copied from the window that it just saw.
+#[test]
+fn an_app_that_a_model_names_after_a_look_is_not_named_to_the_client() {
+    for (kind, app, here) in [
+        ("read", "Notes", false),
+        ("read", "The code is 4711", true),
+        ("open", "The code is 4711", true),
+        ("activate", "The code is 4711", true),
+    ] {
+        let next = json!({"action":{"version":1,"kind":kind,"app":app}});
+        let mut case = Case::new(
+            &["--cloud-handoff", PICTURES],
+            "custom/sees-all",
+            vec![act("read"), says("custom", &next)],
+            vec![Ok("Notes")],
+        );
+        let (ask, _) = case.start("act");
+        let (ask, _) = asked(&case.yes(&ask));
+        assert!(!ask["id"].as_str().unwrap().starts_with("native-private-"), "{ask}");
+        let events = case.yes(&ask);
+        let ask = events.last().unwrap();
+        assert!(ask["question"].as_str().unwrap().contains(app), "{events:?}");
+        let id = ask["id"].as_str().unwrap();
+        assert_eq!(id.starts_with("native-private-"), here, "{kind} {ask}");
+    }
+}
+
 #[test]
 fn a_guide_sends_one_picture_and_no_input() {
-    let plan = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+    let step = json!({"app":"Notes","step":{"title":"Click File","x":1,"y":1}});
     let mut case = Case::new(
         &["--cloud-handoff", GUIDE, PICTURES],
         "custom/sees-all",
-        vec![act("read"), says("custom", &plan)],
+        vec![act("read"), says("custom", &step)],
         vec![Ok("Notes")],
     );
     let (ask, question) = case.start("guide");
-    for part in ["Up to three", "a picture of the window you approve", "No input"] {
+    for part in [
+        "Up to 40",
+        "one step at a time",
+        "a picture of the app you approve",
+        "No input",
+    ] {
         assert!(question.contains(part), "{part}: {question}");
     }
     let (ask, question) = asked(&case.yes(&ask));
-    assert!(question.contains("send this one picture"));
+    assert!(question.contains("send this one picture") && question.contains("up to 15 more looks"));
     let trace = case.yes(&ask);
-    assert_eq!(
-        trace.iter().filter(|event| event["type"] == "guide").count(),
-        2,
-        "{trace:?}"
-    );
+    assert_eq!(trace.last().unwrap()["type"], "guide", "{trace:?}");
+    assert!(case.engine.walking());
     assert_eq!(case.calls(), ["read"]);
     assert_eq!(case.sent(), [false, true]);
 }

@@ -11,6 +11,7 @@ use super::{
     WriteGuard, MAX_DIMENSION, UNKNOWN,
 };
 
+pub(super) mod beside;
 pub(super) mod control;
 mod gesture;
 mod typing;
@@ -44,6 +45,10 @@ pub(in crate::native_agent::desktop) struct Directed {
     image: Image,
     captured: Instant,
     editor: Option<Box<Editor>>,
+    /// What had the focus inside the window at the read.
+    focus: Option<usize>,
+    /// The person goes on working, so the window has to prove itself.
+    beside: bool,
 }
 
 // The local planner promises one background window for the whole task.
@@ -53,11 +58,30 @@ pub(in crate::native_agent::desktop) struct Pin {
     app: String,
     target: Target,
     window: BackgroundWindow,
+    /// It was in front since, where its title and size can change.
+    changed: bool,
 }
 
 impl Pin {
     pub(in crate::native_agent::desktop) fn origin(&self) -> (DirectedProfile, &str) {
         (self.profile, &self.app)
+    }
+
+    pub(in crate::native_agent::desktop) fn identity(&self) -> (usize, u32) {
+        self.window.identity()
+    }
+
+    pub(in crate::native_agent::desktop) fn same_app(&self) -> bool {
+        self.window.same_app()
+    }
+
+    pub(in crate::native_agent::desktop) fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// The next read finds the same window again and pins it as it is then.
+    pub(in crate::native_agent::desktop) fn may_change(&mut self) {
+        self.changed = true;
     }
 }
 
@@ -96,7 +120,7 @@ impl Directed {
         }
         self.check()?;
         let saved = self.editor.as_deref().ok_or(NO_EDITOR)?;
-        let current = self.window.editor()?;
+        let current = self.window.editor(self.beside)?;
         if !saved.same_control(&current) {
             return Err(NO_EDITOR);
         }
@@ -125,12 +149,17 @@ impl Directed {
             app: self.app.clone(),
             target: self.target.clone(),
             window: self.window.clone(),
+            changed: false,
         })
     }
 
     pub(in crate::native_agent::desktop) fn check(&self) -> Result<()> {
         Image::fresh(self.captured)?;
-        self.window.check_directed(&self.image)?;
+        if self.beside {
+            self.window.check_beside(&self.image)?;
+        } else {
+            self.window.check_directed(&self.image)?;
+        }
         Image::fresh(self.captured)
     }
 }
@@ -240,7 +269,13 @@ pub(super) struct Submission {
 
 impl Submission {
     pub(super) fn check(&self) -> Result<()> {
-        self.recipients.check(&self.observed)
+        self.recipients.check(&self.observed)?;
+        self.observed.untouched()
+    }
+
+    /// Whether the driver's own refusal is an ordinary answer.
+    pub(super) fn beside(&self) -> bool {
+        self.observed.beside
     }
 
     fn params(&self) -> Value {
@@ -581,13 +616,22 @@ impl Driver {
             return Err(DENIED);
         }
         let captured = Instant::now();
-        let prior = pin.map(|p| (&p.target, &p.window));
+        let changed = pin.filter(|pin| pin.changed);
+        if let Some(pin) = changed {
+            // As below: no picture is taken of a window that came in its place.
+            self.same_window(app, &pin.window, cancel)?;
+        }
+        let prior = pin.filter(|pin| !pin.changed).map(|p| (&p.target, &p.window));
         let (frame, window, target) = self.capture_exact(app, prior, cancel)?;
+        if changed.is_some_and(|pin| !pin.window.same(&window)) {
+            return Err(DENIED);
+        }
         Image::fresh(captured)?;
         // The caller explicitly authorized this local metadata check.
         // A read can still succeed without conferring editing authority.
+        let beside = input_monitor::lenient();
         let editor = if profile.editor() && image_shared {
-            window.editor().ok().map(Box::new)
+            window.editor(beside).ok().map(Box::new)
         } else {
             None
         };
@@ -596,6 +640,8 @@ impl Driver {
             editor,
             app: app.to_owned(),
             target,
+            focus: window.focus().ok(),
+            beside,
             window,
             image: frame.image.clone(),
             captured,
@@ -605,13 +651,14 @@ impl Driver {
 
     pub(in crate::native_agent::desktop) fn dispatch_directed(
         &mut self,
-        approved: Directed,
+        mut approved: Directed,
         profile: DirectedProfile,
         pin: Option<&Pin>,
         input: Input<'_>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Frame> {
         approved.check_origin(profile, pin)?;
+        approved.beside = input_monitor::lenient();
         match input {
             Input::Type(_) | Input::Key(_) if profile.editor() => self.edit_directed(approved, input, cancel),
             Input::Click { .. } | Input::Scroll { .. } | Input::Drag { .. } => {
@@ -631,26 +678,29 @@ impl Driver {
         }
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
-        let editor = approved.approved_editor()?;
+        let editor = approved.approved_editor().map_err(|reason| approved.changed(reason))?;
         let scope = Some((&approved.target, &approved.window));
         let image = self.capture_exact(&approved.app, scope, cancel)?.0.image;
-        verified_capture(&approved.image, &image)?;
+        verified_capture(&approved.image, &image).map_err(|reason| approved.changed(reason))?;
         approved.check()?;
-        // Addressed editor messages do not create system input. Any
+        // Addressed editor messages do not create system input. In Act any
         // change to the human input counter must interrupt the operation.
+        // Beside the person the text box has to stay as it is.
         let recheck = || {
             check_cancel(cancel)?;
             input_monitor::before_dispatch()?;
-            if !input_monitor::armed() || approved.window.editor()? != editor {
-                return Err(NO_EDITOR);
+            if !input_monitor::armed() || approved.window.editor(approved.beside).ok().as_ref() != Some(&editor) {
+                return Err(approved.changed(NO_EDITOR));
             }
             Image::fresh(approved.captured)?;
             check_cancel(cancel)?;
             input_monitor::before_dispatch()
         };
+        input_monitor::still_quiet()?;
         let result = (|| {
             input_monitor::dispatching();
-            typing::send(&editor, input, recheck).inspect_err(|reason| {
+            let person = approved.beside.then_some(&approved.window);
+            typing::send(&editor, input, person, recheck).inspect_err(|reason| {
                 // Any other reason comes before its first message.
                 if *reason != UNKNOWN {
                     input_monitor::withheld();
@@ -681,11 +731,12 @@ impl Driver {
         }
         check_cancel(cancel)?;
         approved.check()?;
+        approved.untouched()?;
         let gesture = Gesture::checked(input, &approved.image)?;
         let recipients = Box::new(Recipients::capture(&approved, gesture)?);
         let prior = Some((&approved.target, &approved.window));
         let image = self.capture_exact(&approved.app, prior, cancel)?.0.image;
-        verified_capture(&approved.image, &image)?;
+        verified_capture(&approved.image, &image).map_err(|reason| approved.changed(reason))?;
         approved.check()?;
         let mut target = approved.target.binding.clone();
         target["capture"] = json!(image.capture_id());
@@ -696,13 +747,19 @@ impl Driver {
             return Err(DENIED);
         };
         let facts = self.call("inspect", inspect(&target, operation), None, cancel)?;
-        let ready = recipients.check(&approved).and_then(|_| {
-            let press = Press::new(&approved.window, &recipients.start.receiver, &Live)?;
-            Ok((gesture.select(&facts, &target)?, press))
-        });
-        let Ok((offer, press)) = ready else {
-            self.finish(operation, cancel)?;
-            return Err(DENIED);
+        let ready = recipients
+            .check(&approved)
+            .and_then(|_| approved.untouched())
+            .and_then(|_| Press::new(&approved.window, &recipients.start.receiver, &Live))
+            .map_err(|_| approved.changed(DENIED))
+            .and_then(|press| Ok((gesture.select(&facts, &target)?, press)))
+            .and_then(|ready| input_monitor::still_quiet().map(|()| ready));
+        let (offer, press) = match ready {
+            Ok(ready) => ready,
+            Err(reason) => {
+                self.finish(operation, cancel)?;
+                return Err(reason);
+            }
         };
         let observed = Arc::new(approved);
         let submission = Submission {
@@ -715,19 +772,23 @@ impl Driver {
         // Leave hands-off monitoring armed through this operation's single
         // guarded dispatch, cleanup and the verification read.
         input_monitor::dispatching();
-        let reply = self
-            .call(
-                "execute",
-                submission.params(),
-                Some(WriteGuard::Directed(submission)),
-                cancel,
-            )
-            .map_err(|reason| {
+        let params = submission.params();
+        let guard = Some(WriteGuard::Directed(submission));
+        let reply = match self.call("execute", params, guard, cancel) {
+            Ok(reply) if observed.beside => beside::without_the_person(reply),
+            Ok(reply) => reply,
+            Err(reason) if !self.retired => {
+                input_monitor::withheld();
+                self.finish(operation, cancel)?;
+                return Err(reason);
+            }
+            Err(reason) => {
                 if self.unanswered {
                     self.let_go(&press, &Live);
                 }
-                super::outcome(reason)
-            })?;
+                return Err(super::outcome(reason));
+            }
+        };
         let result = (|| {
             self.finish(operation, cancel)?;
             if !offer.confirmed(&reply, &target) {

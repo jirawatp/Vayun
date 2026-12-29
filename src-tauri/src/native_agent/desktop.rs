@@ -1,6 +1,7 @@
-//! Approved, one-shot actions against an observed foreground window. No
-//! whole-desktop capture. Opening an app, bringing a window forward and
-//! waiting are separate steps in reach.rs and send no input.
+//! Approved, one-shot actions against an observed foreground window. A picture
+//! of a whole display is a kind of its own, in screen.rs. Opening an app,
+//! bringing a window forward and waiting are separate steps in reach.rs and
+//! send no input.
 use crate::accessibility::Door;
 use serde_json::Value;
 use std::path::Path;
@@ -12,6 +13,7 @@ mod activate;
 mod apps;
 #[cfg(windows)]
 mod background;
+mod beside;
 mod brief;
 mod caution;
 #[cfg(any(windows, test))]
@@ -28,7 +30,10 @@ pub(super) mod keys;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
 mod reach;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod screen;
 mod spot;
+mod takeover;
 #[cfg(any(windows, test))]
 mod text;
 #[cfg(windows)]
@@ -38,6 +43,9 @@ pub(super) use brief::{WindowList, UNREADABLE};
 pub(super) use reach::Reach;
 #[cfg(test)]
 pub(super) use reach::Script;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) use screen::{whole, WHOLE};
+pub(super) use takeover::Front;
 
 #[cfg(windows)]
 use crate::accessibility::Call;
@@ -156,6 +164,14 @@ impl WindowImage {
         Ok(self.png)
     }
 
+    /// It shows a whole screen and not one window.
+    pub(super) fn whole(&self) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        return self.app == WHOLE;
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        false
+    }
+
     /// A copy for a conversation the person shares this window with.
     pub(super) fn for_voice(&self) -> super::holds::Shot {
         super::holds::Shot::new(self.app.clone(), self.png.clone())
@@ -218,6 +234,8 @@ pub(super) struct Desktop {
     last_start: Option<Instant>,
     #[cfg(windows)]
     seen: Option<Observation>,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    screen: screen::Screen,
     #[cfg(windows)]
     directed: Option<Box<background::Observed>>,
     #[cfg(windows)]
@@ -229,6 +247,9 @@ pub(super) struct Desktop {
     /// The next read recognizes text, also in a window with a list.
     #[cfg(windows)]
     lines_only: bool,
+    /// The next picture brings the window's controls.
+    #[cfg(windows)]
+    beside: bool,
     #[cfg(windows)]
     warned: elements::Warned,
     #[cfg(windows)]
@@ -317,6 +338,8 @@ impl Desktop {
             last_start: None,
             #[cfg(windows)]
             seen: None,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            screen: Default::default(),
             #[cfg(windows)]
             directed: None,
             #[cfg(windows)]
@@ -330,9 +353,29 @@ impl Desktop {
             #[cfg(windows)]
             warned: Default::default(),
             #[cfg(windows)]
+            beside: false,
+            #[cfg(windows)]
             door,
             #[cfg(test)]
             script: None,
+        }
+    }
+
+    /// The driver of an ordinary task, started before its first step. It is
+    /// asked for nothing but what it can do. None: that step starts one.
+    pub(super) fn warm(bridge: &Path, door: Door, cancelled: &Arc<AtomicBool>) -> Option<Self> {
+        if cfg!(test) {
+            return None; // a test has no driver beside it
+        }
+        #[cfg(windows)]
+        {
+            let mut desktop = Self::with_door(bridge, door);
+            desktop.connect(cancelled).is_ok().then_some(desktop)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bridge, door, cancelled);
+            None
         }
     }
 
@@ -501,6 +544,8 @@ impl Desktop {
         #[cfg(windows)]
         {
             self.seen = None;
+            #[cfg(feature = "native-runtime")]
+            self.screen.forget();
             self.directed = None;
             self.document = None;
         }
@@ -531,19 +576,20 @@ impl Desktop {
         Err("Local visual tasks require Windows.")
     }
 
+    /// The controls that the approved window itself reports. None if it reports none: text recognized in its picture is
+    /// something else, and this read is not for it.
     #[cfg(all(windows, feature = "native-runtime"))]
-    pub(super) fn policy_image(
-        bridge: &Path,
+    pub(super) fn controls_only(
+        &mut self,
         app: &str,
-        data: &Value,
+        action: &Value,
         cancelled: &Arc<AtomicBool>,
-    ) -> Result<WindowImage> {
-        if data["kind"] != "read" || data["view"] != "image" || !super::private_drive::allowed(app, data) {
-            return Err(super::private_drive::REFUSAL);
-        }
-        // One picture never needs a control.
-        let mut desktop = Desktop::with_door(bridge, Door::Closed);
-        desktop.private_image(app, data, cancelled).map(|(_, image)| image)
+    ) -> Result<Option<WindowList>> {
+        let list = self.window_list(action, Some(app), cancelled)?;
+        let reported = self.seen.as_ref().is_some_and(|seen| seen.controls.is_some());
+        #[cfg(test)]
+        let reported = reported || self.script.is_some();
+        Ok(Some(list).filter(|list| reported && !list.empty()))
     }
 
     // One fresh Desktop per approved lookup. Never borrow a worker with
@@ -879,7 +925,21 @@ impl Desktop {
         // No retry on partial/unknown dispatch. Each input consumes a read,
         // even on validation failure or cancellation.
         let seen = self.seen.take();
+        #[cfg(feature = "native-runtime")]
+        let screen = std::mem::take(&mut self.screen);
         check_cancel(cancelled)?;
+        #[cfg(feature = "native-runtime")]
+        if whole(action) && self.shared.is_none() {
+            let result = match Action::parse(action)? {
+                _ if stream.is_some() => return Err(STALE),
+                Action::Read(_) => self
+                    .read_screen(screen, action, cancelled)
+                    .map(|read| read.blocks(false)),
+                Action::Write(_, input) => self.click_screen(screen, action, &input, cancelled),
+                _ => return Err(STALE),
+            };
+            return self.finish_request(result, cancelled);
+        }
         let resolved;
         let mut place = Place::Free;
         let action = if action.get("element").is_some() {
@@ -946,6 +1006,8 @@ impl Desktop {
 
     fn capture_image(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
         self.seen = None;
+        #[cfg(feature = "native-runtime")]
+        let screen = std::mem::take(&mut self.screen);
         check_cancel(cancelled)?;
         let Action::Read(Some(app)) = Action::parse(action)? else {
             return Err(STALE);
@@ -954,6 +1016,17 @@ impl Desktop {
             return Err(STALE);
         }
         super::input_monitor::before_dispatch()?;
+        #[cfg(feature = "native-runtime")]
+        if whole(action) {
+            let result = self.read_screen(screen, action, cancelled).and_then(|read| {
+                super::input_monitor::before_dispatch()?;
+                Ok((read.label, WindowImage::checked(app, read.png, &read.bytes)?))
+            });
+            if result.is_err() {
+                self.invalidate();
+            }
+            return self.finish_request(result, cancelled);
+        }
         let result = self
             .read(Foreground::get()?, Some(app), action, None, None, cancelled)
             .and_then(|Readout { label, png, bytes }| {
@@ -1055,7 +1128,7 @@ impl Desktop {
         let (width, height) = (image.width, image.height);
         let mut lines = None;
         let only_text = data["view"] == "tree";
-        let listed = app.is_some() && data["view"] != "image" && !self.lines_only;
+        let listed = app.is_some() && (data["view"] != "image" || self.beside) && !self.lines_only;
         let list = if listed { self.list(&binding, cancel)? } else { None };
         // Without the picture a list that lacks the page says too little, and
         // the text in the picture says more. A plan has to see all of it.
@@ -1223,6 +1296,7 @@ impl Desktop {
         super::input_monitor::before_dispatch()?;
         let result = match dispatch {
             Dispatch::Move(point) => {
+                super::input_monitor::still_quiet()?;
                 super::input_monitor::dispatch_sent(true)?;
                 guard.with_point(Some(point)).move_pointer(cancel)
             }

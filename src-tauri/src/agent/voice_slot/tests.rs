@@ -316,6 +316,46 @@ fn a_voice_that_controls_tasks_stays_on_and_hears_the_task() {
     assert!(bench.heard.try_recv().is_err());
 }
 
+/// What was said to wait for an end starts as soon as voice hears of it, and the page takes no start for a task that it
+/// still shows as running.
+#[test]
+fn what_voice_makes_of_an_end_comes_to_the_page_after_that_end() {
+    let bench = bench(true);
+    let talk = bench.talk();
+    let (ended, ends) = mpsc::channel::<String>();
+    let (said, done) = mpsc::channel();
+    let done = Mutex::new(done);
+    if let Some(feed) = &mut bench.agent.voice.seat.lock().unwrap().feed {
+        feed.send = Arc::new(move |note| {
+            if let TaskNote::Ended { task, .. } = note {
+                let _ = ended.send(task);
+                // The conversation's own thread gets the time to be too early.
+                let _ = done.lock().unwrap().recv_timeout(Duration::from_millis(200));
+            }
+            true
+        });
+    }
+    let emit = talk.emit;
+    std::thread::spawn(move || {
+        for task in ends {
+            emit(json!({"dir":"event","type":"voice_request","text":task}).to_string());
+            let _ = said.send(());
+        }
+    });
+    let next = || {
+        let event = bench.next();
+        let of = if event["type"] == "voice_request" { &event["text"] } else { &event["task"] };
+        format!("{} {}", event["type"].as_str().unwrap(), of.as_str().unwrap())
+    };
+    // Said by the worker.
+    bench.drive("one");
+    bench.agent.send(r#"{"dir":"command","type":"stop","task":"one"}"#);
+    assert_eq!([next(), next()], ["stopped one", "voice_request one"]);
+    // Said by the Agent, because no worker took it.
+    bench.agent.send(&start("two", "refused"));
+    assert_eq!([next(), next()], ["failed two", "voice_request two"]);
+}
+
 #[test]
 fn the_end_of_the_app_ends_the_task_and_the_conversation_and_asks_nobody() {
     let bench = bench(true);
@@ -438,6 +478,99 @@ fn early_words_are_withdrawn_and_a_plain_false_is_no_obstacle() {
         super::super::without_early(r#"{"type":"start","early":true,"early":false}"#),
         None
     );
+    // Nor is half a sentence a change of the task or a step of another program.
+    for line in [
+        r#"{"type":"follow_up","steer":true,"early":true}"#,
+        r#"{"type":"drive","early":true}"#,
+        r#"{"type":"start","early":1}"#,
+    ] {
+        assert_eq!(super::super::without_early(line), None, "{line}");
+    }
+}
+
+/// As `bench`, where the test plays the worker of a model on this PC.
+fn local_bench() -> (Bench, mpsc::Receiver<Value>) {
+    const MODEL: &[&str] = &["--native-agent", "--local-visual"];
+    let mut bench = bench(true);
+    bench.agent = bench
+        .agent
+        .with_overlay_route(|command, _| match command["type"] == "set_live_voice" {
+            true => Ok(launch(&["--native-agent", "--realtime-voice"])),
+            false => Ok(launch(MODEL)),
+        });
+    let (tx, commands) = mpsc::sync_channel(8);
+    *bench.agent.running.lock().unwrap() = Some(Running {
+        backend: Box::new(Mailbox(tx)),
+        worker: Worker::UiLocal(launch(MODEL)),
+        alive: Arc::new(AtomicBool::new(true)),
+        listens: false,
+    });
+    (bench, commands)
+}
+
+/// The first words of a sentence, and what the page sends of them.
+fn half(task: &str, text: &str) -> String {
+    let mut request: Value = serde_json::from_str(&start(task, text)).unwrap();
+    request["early"] = json!(true);
+    request.to_string()
+}
+
+fn withdrawn(bench: &Bench, task: &str) {
+    let event = bench.next();
+    assert_eq!(
+        event,
+        json!({"dir": "event", "type": "stopped", "task": task, "withdrawn": true})
+    );
+    assert!(!bench.agent.is_busy());
+}
+
+#[test]
+fn the_worker_gets_the_first_words_only_from_a_conversation_that_hears_the_rest() {
+    let (bench, commands) = local_bench();
+    // Nobody listens.
+    bench.agent.send(&half("one", "open the"));
+    withdrawn(&bench, "one");
+    let talk = bench.talk();
+    // Another program never says half a sentence.
+    bench.agent.send_remote(&half("two", "open the"));
+    assert!(commands.try_recv().is_err());
+    withdrawn(&bench, "two");
+    // A conversation that is gone, or that says no request of its own can come any more.
+    bench.ready.store(false, Ordering::Release);
+    bench.agent.send(&half("three", "open the"));
+    withdrawn(&bench, "three");
+    assert!(commands.try_recv().is_err());
+
+    bench.ready.store(true, Ordering::Release);
+    bench.agent.send(&half("four", "open the"));
+    let sent = commands.try_recv().unwrap();
+    assert_eq!(sent, serde_json::from_str::<Value>(&half("four", "open the")).unwrap());
+    assert!(bench.agent.is_busy() && bench.agent.voice.is_up());
+    // It runs now, and half a sentence neither joins nor ends it, not even its own said twice.
+    bench.agent.send(&half("four", "open the"));
+    bench.agent.send(&half("four", "open the").replace("start", "follow_up"));
+    bench.quiet();
+    bench.agent.send(&half("five", "open the"));
+    let refused = bench.next();
+    assert_eq!((&refused["type"], &refused["task"]), (&json!("failed"), &json!("five")));
+    assert!(commands.try_recv().is_err() && bench.agent.is_busy());
+    assert!(talk.commands.try_recv().is_err());
+}
+
+#[test]
+fn a_script_or_a_refused_choice_takes_the_first_words_back_and_the_whole_sentence_gets_the_reason() {
+    let bench = bench(true);
+    let _talk = bench.talk();
+    let commands = bench.task(&["--native-agent", "--ui-demo"]);
+    bench.agent.send(&half("one", "go"));
+    withdrawn(&bench, "one");
+    bench.agent.send(&half("two", "refused"));
+    withdrawn(&bench, "two");
+    assert!(commands.try_recv().is_err());
+    bench.agent.send(&start("three", "refused"));
+    let refused = bench.next();
+    assert_eq!((&refused["type"], &refused["task"]), (&json!("failed"), &json!("three")));
+    assert!(refused.to_string().contains("Pick another model in Settings."), "{refused}");
 }
 
 #[test]

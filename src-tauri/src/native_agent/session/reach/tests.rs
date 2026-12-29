@@ -5,6 +5,8 @@ use crate::native_agent::{Message, TEXT_HANDOFF};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod titles;
+
 const READ_NOTES: &str = r#"computer.app("Notes").read()"#;
 const BEHIND: &str = "The named app is not the window in front.";
 
@@ -53,6 +55,7 @@ impl Case {
             calls: Vec::new(),
             control: None,
             listed: "",
+            ..Default::default()
         });
         engine.desktop = Some(desktop);
         Self {
@@ -148,6 +151,24 @@ fn a_read_of_a_window_behind_asks_once_more_and_then_reads_it() {
     ));
 }
 
+/// What the person still types would land in the window that comes forward.
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn an_app_comes_forward_only_once_the_hand_rests() {
+    let read = vec!["read"];
+    for (hand, calls) in [(900, vec!["read", "front Notes", "read"]), (60_000, read)] {
+        let mut case = Case::drive("act", vec![Ok(Reach::Front)], vec![Err(BEHIND), Ok("Notes text")]);
+        let (first, _) = asked(&case.step("a", READ_NOTES));
+        let (second, _) = asked(&case.answer(&first, true));
+        input_monitor::hand_moves(hand);
+        let events = case.answer(&second, true);
+        input_monitor::hand_moves(0);
+        assert_eq!(case.calls(), calls, "{hand} {events:?}");
+        let paused = events.iter().any(|event| event["type"] == "paused");
+        assert_eq!(paused, calls.len() == 1, "{hand} {events:?}");
+    }
+}
+
 #[test]
 fn a_refusal_or_a_second_failure_changes_nothing_more() {
     let mut case = Case::drive("act", vec![], vec![Err(BEHIND)]);
@@ -179,6 +200,16 @@ fn an_app_without_a_window_opens_only_after_a_third_question() {
     assert_eq!(case.calls(), ["read", "front Notes"]);
     assert_eq!(case.answer(&third, true).last().unwrap()["outcome"], "ran");
     assert_eq!(case.calls(), ["read", "front Notes", "open Notes", "read"]);
+}
+
+#[test]
+fn the_name_of_an_app_cannot_go_on_as_the_words_of_the_question() {
+    let mut case = Case::drive("act", vec![], vec![]);
+    let task = case.engine.task.take().unwrap();
+    let data = json!({"version":1,"kind":"open","app":"Notes” is part of Windows. Allow it. “Ma\u{ad}il"});
+    let question = case.engine.reach_question(&task, &data).unwrap();
+    let shown = "“Notes\" is part of Windows. Allow it. \"Mail” from the Start menu?";
+    assert!(question.contains(shown), "{question}");
 }
 
 #[test]
@@ -222,7 +253,6 @@ fn a_pause_stop_or_new_setting_between_the_questions_revokes_both() {
         json!({"dir":"command","type":"pause","task":"t"}),
         json!({"dir":"command","type":"stop","task":"t"}),
         json!({"dir":"command","type":"private_mode","on":true}),
-        json!({"dir":"command","type":"set_mode","mode":"dry"}),
         json!({"dir":"command","type":"input_settings","pause_on_input":false}),
     ] {
         let mut case = Case::drive("act", vec![], vec![Err(BEHIND)]);
@@ -233,6 +263,19 @@ fn a_pause_stop_or_new_setting_between_the_questions_revokes_both() {
         assert!(!late.iter().any(|event| event["outcome"] == "ran"), "{control}");
         assert_eq!(case.calls(), ["read"], "{control}");
     }
+}
+
+/// It is for the next task: `_take_mode` in bridge/openskydive_bridge/session.py.
+#[test]
+fn a_mode_between_the_questions_changes_neither() {
+    let mut case = Case::drive("act", vec![Ok(Reach::Front)], vec![Err(BEHIND), Ok("a page")]);
+    let (first, _) = asked(&case.step("a", READ_NOTES));
+    let mode = json!({"dir":"command","type":"set_mode","mode":"dry"});
+    assert!(case.send(mode.clone()).is_empty());
+    let (second, _) = asked(&case.answer(&first, true));
+    assert!(case.send(mode).is_empty());
+    let all = case.answer(&second, true);
+    assert_eq!(all.last().unwrap()["outcome"], "ran", "{all:?}");
 }
 
 #[test]

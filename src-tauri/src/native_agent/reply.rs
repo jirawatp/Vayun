@@ -1,5 +1,6 @@
 //! A language belongs to one in-process overlay worker. Never read an
 //! instruction, model name or address from the page to construct it.
+use super::planner::limits::REQUEST_BYTES;
 use crate::{backend::Invocation, language::Language};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -27,7 +28,9 @@ fn verify(expected: Language, command: &Value) -> Option<()> {
         || command["dir"] != "command"
         || !command.as_object()?.iter().all(|(key, value)| match key.as_str() {
             "dir" | "type" | "language" | "task" | "mode" => value.as_str().is_some_and(|s| s.len() <= 256),
-            "text" | "previous_request" | "previous_summary" => value.as_str().is_some_and(|s| s.len() <= 4096),
+            "text" | "previous_request" | "previous_summary" => {
+                value.as_str().is_some_and(|s| s.len() <= REQUEST_BYTES)
+            }
             "background" => value == false,
             "ui" => value
                 .as_array()
@@ -73,6 +76,10 @@ pub(crate) fn bind(mut launch: Invocation, selected: Language) -> Option<Invocat
 // A saved language can accompany either approved bar route. The cloud
 // transport gets no local follow-up privileges, even with this marker.
 pub(super) fn accepts_marker(launch: &Invocation) -> Option<()> {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if super::policy_worker::requested(launch) {
+        return super::policy_worker::app(launch).map(|_| ());
+    }
     if launch
         .args
         .get(1)
@@ -136,7 +143,7 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
         [base, flag, app, tail @ ..]
             if cfg!(all(windows, feature = "native-runtime"))
                 && base == "--native-agent"
-                && flag == "--private-visual"
+                && matches!(flag.as_str(), "--private-visual" | "--task-policy")
                 && super::private_drive::valid_name(app) =>
         {
             tail

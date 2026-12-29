@@ -1617,6 +1617,22 @@ fn a_refused_language_hint_connects_once_more_without_it_and_says_so() {
 }
 
 #[test]
+fn a_refusal_can_be_about_the_language_only_where_the_first_settings_carry_it() {
+    for (provider, tries) in [
+        (Provider::Gemini, 2),
+        (Provider::OpenAi, 2),
+        (Provider::OpenRouter, 1),
+        (Provider::Qwen, 1),
+    ] {
+        let mut v = speaking_japanese(Line::Refuses, Profile::of(provider));
+        v.speak("");
+        assert_eq!(v.openings.len(), tries, "{provider:?}");
+        assert_eq!(v.openings[0].language.as_deref(), Some("ja"));
+        assert!(v.openings[1..].iter().all(|again| again.language.is_none()));
+    }
+}
+
+#[test]
 fn a_lost_network_is_not_taken_for_a_refused_language() {
     let mut v = speaking_japanese(Line::Fails, able());
     v.speak("");

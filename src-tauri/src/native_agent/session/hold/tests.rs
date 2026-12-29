@@ -696,3 +696,4 @@ fn a_check_that_cannot_start_pauses_the_task_instead_of_waiting_for_nobody() {
 
 mod cases;
 mod gate;
+mod sentence;

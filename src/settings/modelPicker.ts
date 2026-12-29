@@ -114,6 +114,12 @@ function isServerAddress(text: string): boolean {
   return url.username + url.password === "";
 }
 
+/** Plain http to another computer: the same rule as `task_server` in src-tauri/src/decision.rs. */
+function isOpenAddress(text: string): boolean {
+  if (!/^http:\/\//i.test(text) || !URL.canParse(text)) return false;
+  return !["localhost", "127.0.0.1", "[::1]"].includes(new URL(text).hostname);
+}
+
 /** The listed provider with this id, or the first one, as for Demo, which is not listed. */
 function providerFor(id: string): ProviderInfo {
   const found = PROVIDER_LIST.find((listed) => listed.id === id);
@@ -125,6 +131,8 @@ class ModelPicker {
   private readonly select = el("select", {}, PROVIDER_LIST.map((listed) => el("option", { value: listed.id }, [listed.name])));
   private readonly address = el("input", { type: "text", spellcheck: "false", autocomplete: "off" });
   private readonly addressRow: HTMLLabelElement;
+  /** Says what an address without encryption exposes. */
+  private readonly exposed = el("p", { class: "warn", role: "status" });
   private readonly model = el("input", { type: "text", spellcheck: "false", autocomplete: "off" });
   private readonly key = el("input", { type: "password", spellcheck: "false", autocomplete: "off" });
   private readonly note = el("span", { class: "hint" });
@@ -138,6 +146,8 @@ class ModelPicker {
   private provider: ProviderInfo;
   /** The picked provider's key status, or null when it could not be checked. */
   private checking: Promise<KeyStatus | null> = Promise.resolve(null);
+  /** The address in the shell, used while none is entered, is plain http on another computer. */
+  private shellOpen = false;
 
   constructor(private readonly api: ModelPickerApi, private readonly options: ModelPickerOptions) {
     const t = options.t ?? english;
@@ -148,6 +158,7 @@ class ModelPicker {
     this.fields = el("fieldset", {}, [
       options.chooser === undefined ? modelField(t("Provider", "ผู้ให้บริการ"), this.select) : options.chooser.node,
       this.addressRow,
+      this.exposed,
       modelField(t("Model", "รหัสโมเดล"), this.model),
       this.keyRow,
       this.about,
@@ -165,6 +176,8 @@ class ModelPicker {
     };
     this.select.addEventListener("change", () => pick(this.select.value));
     options.chooser?.onPick(pick);
+    // While typing, so that the Save button does not move away from under a click.
+    this.address.addEventListener("input", () => this.showExposed());
     options.chooser?.onRecheck(() => this.check());
     this.form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -191,6 +204,8 @@ class ModelPicker {
   /** Checks the picked provider's key. A late answer for a provider picked earlier is not shown. */
   private check(): void {
     const asked = this.provider;
+    this.shellOpen = false;
+    this.showExposed();
     this.note.textContent = "";
     this.key.disabled = false;
     this.key.placeholder = asked.keyOptional
@@ -202,7 +217,19 @@ class ModelPicker {
     });
   }
 
+  private showExposed(): void {
+    const entered = this.address.value.trim();
+    const open = this.provider.address === null && (entered === "" ? this.shellOpen : isOpenAddress(entered));
+    this.exposed.hidden = !open;
+    this.exposed.textContent = !open ? "" : this.t(
+      "This address is not encrypted. Your key, your requests and pictures of your windows cross the network unencrypted, and others on it can read and change them. Use https:// if the server offers it.",
+      "ที่อยู่นี้ไม่เข้ารหัส คีย์ คำขอ และภาพหน้าต่างของคุณจะส่งผ่านเครือข่ายโดยไม่เข้ารหัส คนอื่นในเครือข่ายอ่านและแก้ไขได้ ถ้าเซิร์ฟเวอร์รองรับ ให้ใช้ https://",
+    );
+  }
+
   private showKey(status: KeyStatus | null): void {
+    this.shellOpen = status?.addressOpen === true;
+    this.showExposed();
     this.address.placeholder = status?.addressFound === true
       ? this.t("VAYUN_API_BASE is set", "ใช้ที่อยู่จาก VAYUN_API_BASE")
       : "https://your-server/v1";

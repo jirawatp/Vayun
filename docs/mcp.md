@@ -127,11 +127,17 @@ if the latest observation of Notes shows element 7 as the intended button, send 
 }
 ```
 
+The person sees `title` as your words, in quotes beside the app and the kind of step, and in the question if there is
+one. On Windows the question also shows the action itself. A title that names something sensitive adds a warning.
+
 The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_click`, `scroll`,
 `type`, `key`, `drag` and `point`. For a click, supply either an observed app and element
 or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without
 `app`, they are desktop coordinates. On Windows `observe` without `app` reads the window in front, and the
 point has to lie in that window.
+
+In the Windows build without Python, a `read` or `observe` without `app` is
+[one whole screen](#the-whole-screen-on-windows).
 
 On Windows `type` accepts up to 2000 UTF-16 units and `\n` for a line break. Vayun types longer
 text in parts of up to 200 units. A part also ends after each of the first 20 line breaks, because
@@ -154,6 +160,25 @@ passing an operation to the desktop app. Aliases, computed arguments, imports, l
 multiple statements are rejected. For several steps, use `run_plan` or call `act` separately
 and check each result. The usual permissions and [retry rules](#moving-clicking-and-typing-with-drive)
 apply to both formats.
+
+### The whole screen on Windows
+
+This holds for the Windows build without Python. Use it for what belongs to no app window, such as the taskbar, its
+icons or the desktop. For everything else name the app: less is shared, and you get its controls.
+
+- A `read` without `app` asks with a question of its own. It says which screen that is, its size and the program in
+  front, and that everything visible there is shared. With several screens it is the one with the window in front.
+- The answer has the picture, the place of that screen on the desktop and how its pixels become desktop coordinates.
+  It has no text and no controls.
+- `click`, `double_click` and `right_click` without `app` go to whatever window is at that point, also the
+  taskbar or a window that is not in front. The question names its program. Right before the click the
+  same window must still be there and the picture around the point must be the same. Nothing is brought forward first.
+- `type_text`, `press_key`, `scroll` and `drag` without `app` go to the window in front, as before. The question
+  names it.
+- One read covers one input. Read again after it.
+- The questions about the picture and about its clicks are always asked in Vayun, never in your client's form. They
+  name a program that your client may not have been told of.
+- It is refused in Private mode and with Background input.
 
 ### Getting to an app on Windows
 
@@ -228,17 +253,20 @@ Settings, with Private mode, with **Send input directly to controls (Windows)** 
 launcher variable. Each question names the model and what it gets:
 
 - **A model that accepts images** gets a picture of each window you approve in Act. The provider can be on this PC or
-  [elsewhere](privacy.md#window-pictures-for-hosted-models). A hosted one gets it in Guide too. In Private mode a local
-  model works from the text of the picked app if that is in front.
+  [elsewhere](privacy.md#window-pictures-for-hosted-models). A hosted one gets it in Guide and Dry run too. In Private
+  mode a local model works from the text of the picked app if that is in front.
 - **A model that takes none** gets [the controls of the window as text](privacy.md#text-of-a-window-for-models-without-pictures),
-  as every local model does in Guide.
-- **Dry run** looks at nothing. The model gets the text of the task alone.
+  as every local model does in Guide and Dry run.
+- **Dry run** may look at one app once, after a question of its own. After a no the plan is made from the task alone.
 
 Act asks before each read and each input. After an input Vayun asks to read the same app again to check the result.
-Guide shows suggestions and sends no input. Start a new request for another task. Saved bar notes and previous turns
+Guide names one step at a time for the person to do, looks again after each and sends no input
+([more](using.md#a-guide-on-windows)). Start a new request for another task. Saved bar notes and previous turns
 stay out. Cloud voice can [pause or stop the task](live-voice.md). The client gets step titles and a summary, never a
-picture or a list. Questions about a hosted model, a picture, a background window or the picked app of Private mode
-appear in Vayun only. Use Drive if the calling agent should see the screen and plan the task itself.
+picture or a list. With **Ask in my MCP client first** on, its form gets
+[only some of the questions](#where-to-answer-a-permission-question). Every question about a background window or the
+picked app of Private mode appears in Vayun only. Use Drive if the calling agent should see the screen and plan the
+task itself.
 
 These variables of the desktop process only turn something off there. Any other value than `1` does it:
 `VAYUN_NATIVE_HANDOFF` all tasks from other agents, `VAYUN_NATIVE_CLOUD_HANDOFF` those with a hosted model,
@@ -313,7 +341,7 @@ To take edits out, start the desktop with `VAYUN_NATIVE_BACKGROUND_EDITOR=0`. Us
 
 The experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
 can also propose a checked foreground plan inside `run_task`. The local
-planner chooses the steps. Vayun displays the questions for this route
+planner chooses the steps. Vayun displays the questions of the plan
 even when the MCP client supports forms.
 
 ## Sending several checked steps with run_plan
@@ -587,9 +615,33 @@ open returns that question to Vayun. Changing the route never grants consent.
 
 The client must support MCP form elicitation and have an active tool request. Only the client
 that started the task can receive its form. Drive associates it with the exact step in progress.
-For a handoff, use `run_task` with `wait=true`. A direct model API, a background handoff,
-Private mode, a question requiring a picture, or a client without form support uses Vayun. In the Windows build
-without Python a handoff to a hosted model or to one that gets pictures does too.
+For a handoff, use `run_task` with `wait=true`. A direct model API, a handoff in a background window,
+Private mode, a question requiring a picture, or a client without form support uses Vayun.
+
+In the Windows build without Python, a handoff whose model gets pictures or the text of a window asks in Vayun
+whenever the question can hold words of that window. In doubt it asks in Vayun.
+
+| Question of such a handoff | Where |
+| --- | --- |
+| May this model plan the task | Your client's form, if the switch is on |
+| May it read a window, list the running apps, open an app or bring it forward | Your client's form |
+| The same for an app that your request does not name, once the model has read another window | Vayun |
+| A click, drag or scroll at a place, a key or shortcut | Your client's form |
+| One whole screen, or a click on something in its picture. The question names a program | Vayun |
+| The look of a guide. One yes there covers up to 16 looks | Vayun |
+| Text to type or paste. The model can have copied it from a window | Vayun |
+| A control by its number. The question gives the name of the control | Vayun |
+| The checks and steps of a checked plan. They give the text that was found | Vayun |
+| All questions once you changed the task in Vayun | Vayun |
+
+The form does not get the words that the model uses for a click, a scroll or a key. The panel in Vayun shows them beside
+the question. Once you allowed the step they are in its title, which [every connected agent](privacy.md#other-agents-the-update-check-and-start-at-login)
+gets. A warning that they bring is in both.
+
+A handoff whose model gets only short captions has read no window. There the form can show proposed text too.
+The first question of each handoff says which of the two applies. It holds for the whole task, also if the model refuses
+a picture on the way.
+
 If the form cannot be shown or times out, review the question in Vayun. Click the question
 next to the mascot to open the panel. A decline, cancellation or unchecked answer skips the
 step without asking again. No tool lets the model supply an approval as an argument.

@@ -671,8 +671,6 @@ fn bar_worker(
     directory: impl FnOnce() -> Option<std::path::PathBuf>,
 ) -> Option<Invocation> {
     use crate::native_agent::reply;
-    #[cfg(all(windows, feature = "native-runtime"))]
-    let typed = !settings.mic_on && settings.mode == crate::settings::OverlayMode::Act;
     let dry = flags.dry
         && flags.preview.is_none()
         && (command["mode"] == "dry" || pending.is_some())
@@ -736,10 +734,7 @@ fn bar_worker(
         }
         overlay_preview(&directory()?, &settings, flags.fake, Some(flag), command, flags.live)?
     };
-    let launch = reply::bind(launch, selected)?;
-    #[cfg(all(windows, feature = "native-runtime"))]
-    let launch = crate::native_agent::locator::bind(launch, typed, crate::native_agent::locator::enabled());
-    Some(launch)
+    reply::bind(launch, selected)
 }
 
 // Only Demo shares microphone normalization with authenticated Handoff.
@@ -812,7 +807,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         route::choose(&ask, pick)
     }
     let (notes, bar, remote, steps) = (app.clone(), app.clone(), app.clone(), app.clone());
-    let used = std::sync::atomic::AtomicBool::new(false);
+    let first = std::sync::Mutex::new(None);
     agent
         .with_note_policy(move |approved| {
             notes
@@ -820,26 +815,18 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 .is_some_and(|core| core.notes.load().is_ok_and(|saved| saved.permits(approved)))
         })
         .with_overlay_route(move |command, pending| {
-            let launch = choose(&bar, command, pending, route::bar)?;
-            // A task policy covers one task for as long as the app runs.
-            if route::single_use(&launch) && used.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                return Err(refusal::POLICY_USED);
+            let launch = choose(&bar, command, pending, route::bar_or_refusal)?;
+            // A task policy covers one task and its follow-ups for as long as the app runs.
+            if route::single_use(&launch) {
+                let mut first = first.lock().map_err(|_| refusal::POLICY_USED)?;
+                if !route::takes_place(&mut first, command) {
+                    return Err(refusal::POLICY_USED);
+                }
             }
             Ok(launch)
         })
         .with_handoff_route(move |command| choose(&remote, command, None, route::handoff))
         .with_drive_route(move |call| choose(&steps, &Value::Null, None, |ask| route::drive(ask, call)))
-}
-
-/// Whether the background worker gets this bar request. It takes no saved
-/// notes, so none may be added.
-pub(super) fn background_request(saved: &Settings, line: &str) -> bool {
-    use crate::settings::OverlayMode;
-    let command = serde_json::from_str::<Value>(line).unwrap_or_default();
-    command["type"] == "start"
-        && (command["background"] == true
-            || saved.mode == OverlayMode::Background
-            || (saved.background_input && command["mode"] == "act"))
 }
 
 /// Why a picture search cannot run, before the request gets anything else.
@@ -1852,7 +1839,7 @@ mod tests {
                 ("background", json!(true)),
                 ("recap", json!({})),
                 ("steer", json!(true)),
-                ("text", json!("ก".repeat(1366))),
+                ("text", json!("ก".repeat(5462))),
                 ("text", json!(" ")),
                 ("text", json!("data:image/png")),
                 ("text", json!("bad\u{0}text")),
@@ -2011,7 +1998,7 @@ mod tests {
             ("task", json!("a\nb")),
             ("task", json!("x".repeat(257))),
             ("text", json!(" ")),
-            ("text", json!("ก".repeat(1366))),
+            ("text", json!("ก".repeat(5462))),
             ("text", json!("data:image/png")),
             ("background", json!(true)),
             ("background", json!(0)),

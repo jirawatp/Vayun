@@ -2,6 +2,8 @@ use super::*;
 #[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
 mod local_visual;
 #[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
+mod titles;
+#[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
 mod verification;
 #[cfg(all(windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 #[test]
@@ -176,17 +178,17 @@ fn decode_guide(bytes: &[u8], app: Option<&str>) -> Option<Turn> {
 }
 
 #[test]
-fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
+fn a_guide_reads_shows_one_step_and_looks_again_and_never_accepts_an_input_or_another_app() {
     let mut spec = configured("ollama", None);
     spec.args = vec!["--native-agent".into(), "--local-preview".into()];
     let mut planner = Planner::new(&spec, "Export from Notes").unwrap();
     planner.enable_guide();
     let reply = |content: Value| serde_json::to_vec(&answer(&content.to_string())).unwrap();
     let ask = reply(json!({"action":{"version":1,"kind":"read","app":"Notes"}}));
-    let plan = reply(json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]}));
+    let shown = reply(json!({"app":"Notes","step":{"title":"Open the File menu","target":"File"}}));
     let input = reply(json!({"action":{"version":1,"kind":"type","app":"Notes","text":"example"}}));
-    assert!(decode_guide(&plan, None).is_none());
-    assert!(decode_guide(&plan, Some("Mail")).is_none());
+    assert!(decode_guide(&shown, None).is_none());
+    assert!(decode_guide(&shown, Some("Mail")).is_none());
     assert!(decode_guide(&ask, Some("Notes")).is_none());
     for app in [None, Some("Notes")] {
         assert!(decode_guide(&input, app).is_none());
@@ -204,18 +206,52 @@ fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
         decode_guide(&ask, None).ok_or(INVALID)
     });
     assert!(matches!(first, Ok(Turn::Action(_))));
-    let second = planner.next_with(Some("Notes, 120 x 80"), None, &token, async |_, _, request, _| {
-        let Request::Guide(body, Some(app)) = request else {
-            panic!("missing approved caption")
+    for round in 1..=3 {
+        let turn = planner.next_with(Some("Notes, 120 x 80"), None, &token, async |_, _, request, _| {
+            let Request::Guide(body, Some(app)) = request else {
+                panic!("missing approved caption")
+            };
+            assert_eq!(app, "Notes");
+            let rules = body["messages"][0]["content"].as_str().unwrap();
+            assert!(rules.contains("only a short caption") && rules.contains("Write every title"));
+            assert!(!body.to_string().contains("data:image"));
+            // It hears of the steps it showed as steps for the person.
+            let told = body["messages"][1]["content"].as_str().unwrap();
+            assert_eq!(told.matches(r#""kind":"guide""#).count(), round - 1, "{told}");
+            assert_eq!(told.matches("The user says this step is done.").count(), round - 1);
+            decode_guide(&shown, Some(&app)).ok_or(INVALID)
+        });
+        let Ok(Turn::GuideStep(step)) = turn else {
+            panic!("no step")
         };
-        assert_eq!(app, "Notes");
-        assert!(body["messages"][0]["content"].as_str().unwrap().contains(guide::RULES));
-        assert!(!body.to_string().contains("data:image"));
-        decode_guide(&plan, Some(&app)).ok_or(INVALID)
-    });
-    assert!(matches!(second, Ok(Turn::GuidePlan(v)) if v.len() == 2));
-    assert_eq!(planner.remaining, 0);
-    assert_eq!(planner.conversation.history.len(), 1);
+        assert_eq!(
+            (step.title.as_str(), step.place),
+            ("Open the File menu", Place::Named("File".into()))
+        );
+        // Every request counts, and a look costs none.
+        assert_eq!(planner.remaining, MAX_TURNS - 1 - round);
+        let read = planner.step_followed().unwrap();
+        assert_eq!(read, json!({"version":1,"kind":"read","app":"Notes","view":"image"}));
+        // A look that did not work is the same one again.
+        assert_eq!(planner.step_followed().unwrap(), read);
+        assert_eq!(planner.remaining, MAX_TURNS - 1 - round);
+    }
+    planner.conversation.history.pop_back();
+    planner.conversation.showed("Notes", "The last one");
+    let left = std::mem::replace(&mut planner.remaining, 1);
+    assert!(planner.step_followed().is_err(), "the limit holds for a guide as well");
+    planner.remaining = left;
+    planner.conversation.history.pop_back();
+    planner.conversation.showed("Notes", "The last one");
+    // After a hold or a change it hears that the step is still to do.
+    assert!(matches!(planner.resume(), Ok(Resumed::Read(again)) if again["kind"] == "read"));
+    let told = planner.conversation.history.iter().rev().nth(1).unwrap();
+    assert!(told["feedback"].as_str().unwrap().contains("has not said"));
+    planner.conversation.history.pop_back();
+    planner.conversation.showed("Notes", "The last one");
+    // Nothing but a look follows a step, and only once the person did it.
+    let early = planner.next_with(Some("Notes"), None, &token, async |_, _, _, _| panic!("no look yet"));
+    assert!(early.is_err());
 }
 
 #[test]
@@ -438,7 +474,12 @@ fn both_sides_of_every_input_need_a_read_of_that_app() {
 
 #[test]
 fn only_bounded_text_and_recent_history_reach_the_request() {
-    assert!(Conversation::new(&"a".repeat(4097)).is_err());
+    assert!(Conversation::new(&"a".repeat(REQUEST_BYTES + 1)).is_err());
+    // 16 KiB in any script, whole.
+    let long = "ก".repeat(REQUEST_BYTES / 3);
+    let body = Conversation::new(&long).unwrap().request("local", None).unwrap();
+    let input: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["goal"], long);
     let mut chat = Conversation::new("inspect").unwrap();
     assert!(chat.request("local", Some("unexpected")).is_err());
     assert!(chat.request("local", None).is_ok());
@@ -474,7 +515,7 @@ fn cancel_drops_an_in_flight_future_without_resending() {
         assert!(matches!(result, Err(STOPPED)));
         let unstarted = async {
             assert!(!cancelled.load(Ordering::Acquire));
-            Err(INVALID)
+            Err::<Turn, _>(INVALID)
         };
         assert!(matches!(interruptible(&cancelled, unstarted).await, Err(STOPPED)));
     });
@@ -518,5 +559,27 @@ impl Planner {
             .push_back(json!({"action":{"version":1,"kind":"read","app":app},"feedback":"Image"}));
         let read = p.begin_batch(plan, MAX_TURNS - 1, &AtomicBool::new(false)).unwrap();
         (p, read)
+    }
+}
+
+#[test]
+fn only_a_code_block_around_the_whole_answer_is_taken_off() {
+    let read = r#"{"action":{"version":1,"kind":"read","app":"Notes"}}"#;
+    for text in [
+        format!("```json\n{read}\n```"),
+        format!("\n```\n{read}\n```\n"),
+        format!("```{read}```"),
+    ] {
+        assert!(matches!(turn(&answer(&text)), Some(Turn::Action(_))), "{text}");
+    }
+    for text in [
+        format!("Here it is:\n```json\n{read}\n```"),
+        format!("```json\n{read}\n```\nDone."),
+        format!("```json\n{read}\n```\n```json\n{read}\n```"),
+        format!("```python\n{read}\n```"),
+        "``````".into(),
+        "```".into(),
+    ] {
+        assert!(turn(&answer(&text)).is_none(), "{text}");
     }
 }

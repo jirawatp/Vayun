@@ -1,6 +1,7 @@
 //! The words of one sentence, asked of OpenRouter's transcription address over HTTPS ([`words::URL`], nothing else).
 //!
-//! * One request at a time, never retried or redirected, without a proxy. The key is only in its `Authorization` header.
+//! * One request at a time, never retried or redirected. The key is only in its `Authorization` header. A proxy that is
+//!   set passes the encrypted connection on ([`crate::proxy`]) and sees neither.
 //! * It runs on the app's async runtime and is given up at its deadline, on [`Scribe::cancel`], when the connection's
 //!   [`Cancel`] flag is set, or when its owner goes. After that no answer of it can come.
 //! * Faults are kinds only: no error text, answer or key is kept or logged.
@@ -149,9 +150,8 @@ fn client() -> Option<&'static Client> {
                 let _ = rustls::crypto::ring::default_provider().install_default();
             }
             rustls::crypto::CryptoProvider::get_default()?;
-            Client::builder()
+            crate::proxy::honour(Client::builder())
                 .https_only(true)
-                .no_proxy()
                 .redirect(redirect::Policy::none())
                 .retry(retry::never())
                 .connect_timeout(CONNECT)
@@ -222,7 +222,7 @@ fn add(bytes: &mut Vec<u8>, chunk: &[u8], max: usize) -> Result<(), TransportFau
 
 #[cfg(test)]
 mod tests {
-    //! Synthetic requests only: nothing here opens a socket.
+    //! Synthetic requests only. The one socket goes to a made-up proxy on this PC.
     use super::*;
     use std::future::{pending, poll_fn, ready};
     use std::task::Poll;
@@ -293,6 +293,25 @@ mod tests {
         for status in [201, 204, 400, 401, 402, 429, 500] {
             assert_eq!(accepted(status), Err(TransportFault::Refused));
         }
+    }
+
+    #[test]
+    fn a_proxy_passes_a_sentence_on_without_reading_it_or_the_key() {
+        use crate::proxy::tests::{pretend, Fake};
+        let fake = Fake::start(false);
+        let _here = pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+        let key = Credential::new("synthetic-key-of-a-service".into()).unwrap();
+        let request = request(&key, b"{\"input_audio\":\"synthetic sound\"}".to_vec()).unwrap();
+        // The runtime of this thread, since only this thread has the made-up proxy.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answer = runtime.block_on(ask(client().unwrap(), request));
+        assert_eq!(answer, Err(TransportFault::Failed), "the made-up one hangs up");
+        let seen = fake.finish();
+        assert_eq!(seen.len(), 1, "sent once");
+        seen[0].holds_only_tls_for("openrouter.ai", &[key.secret(), "synthetic sound", "Bearer"]);
     }
 
     #[test]

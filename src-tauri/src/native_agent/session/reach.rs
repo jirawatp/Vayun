@@ -5,6 +5,7 @@ use crate::native_agent::{
     aside::{Held, Kind},
     desktop::{self, keys, Reach},
     planner,
+    title::quoted,
 };
 
 pub(super) const OPEN: &str = "open";
@@ -91,7 +92,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     /// A task that an MCP client handed over gets its result back there.
-    fn for_client(&self) -> bool {
+    pub(super) fn for_client(&self) -> bool {
         let hosted = self.hosted_worker();
         self.text_handoff || self.visual_handoff || hosted.is_some_and(|w| w.origin.remote())
     }
@@ -121,7 +122,8 @@ impl<F: Fn(String)> Engine<F> {
         Some(match data["kind"].as_str()? {
             LIST => format!("Share the names of all running apps with {reader}? Names only, no window titles."),
             OPEN => format!(
-                "Open the installed app with the name or program file name “{app}” from the Start menu? No key or click is sent. Nothing opens without one exact match.{}",
+                "Open the installed app with the name or program file name “{}” from the Start menu? No key or click is sent. Nothing opens without one exact match.{}",
+                quoted(app),
                 self.names_go(SIMILAR, &reader)
             ),
             FRONT => format!(
@@ -140,12 +142,12 @@ impl<F: Fn(String)> Engine<F> {
             && !self.fake
             && !self.private
             && !self.background_read
-            && !self.background_planner()
+            && !self.background_worker()
             && !self.preview_only()
             && data["kind"] == READ
             && data["app"]
                 .as_str()
-                .is_some_and(|app| private_drive::valid_name(app) && !app.contains(['/', '\\', ':']))
+                .is_some_and(|app| private_drive::valid_name(app) && !app.contains(['/', '\\', ':', '*']))
             && self.within_scope(data)
     }
 
@@ -206,13 +208,15 @@ impl<F: Fn(String)> Engine<F> {
         } else if self.hosted_pictures(task) {
             let to = self.recipient()?;
             format!(
-                "send this one picture and its title to {}{}, which may keep it",
+                "send this one picture and its title{} to {}{}, which may keep it",
+                self.beside().0,
                 to.name,
                 to.link()
             )
         } else if self.visual() {
             let (provider, model) = super::super::visual_model(&self.invocation)?;
-            format!("send this one image to {provider}/{model} on this PC, which may retain or forward it")
+            let controls = self.beside().0;
+            format!("send this one image{controls} to {provider}/{model} on this PC, which may retain or forward it")
         } else if self.text_handoff {
             let (provider, model) = planner::keyless_model(&self.invocation)?;
             format!("send only a short caption to {provider}/{model} on this PC")
@@ -236,6 +240,12 @@ impl<F: Fn(String)> Engine<F> {
         if !free(kind) {
             return None;
         }
+        if kind != WAIT && !self.controls.free() {
+            return Some(self.not_sent(task, id, input_monitor::SPOKEN, cancelled));
+        }
+        if self.takeover_title(&op.data).is_some() {
+            return Some(self.step_forward(task, &op.data, cancelled));
+        }
         if self.background_read || self.background_planner() {
             return Some(self.refuse(task, id, BACKGROUND));
         }
@@ -258,6 +268,7 @@ impl<F: Fn(String)> Engine<F> {
             self.private_scope()
         }
         .map(str::to_owned);
+        let ears = self.ears();
         let desktop = self
             .desktop
             .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
@@ -269,6 +280,7 @@ impl<F: Fn(String)> Engine<F> {
                 desktop.bring_front(app, cancelled)
             }
         });
+        drop(ears);
         if interrupted(cancelled) {
             return Some(self.interrupted_result(task, id));
         }
@@ -321,6 +333,7 @@ impl<F: Fn(String)> Engine<F> {
                     cancelled,
                 )
             }
+            Err(input_monitor::SPOKEN) => self.not_sent(task, id, input_monitor::SPOKEN, cancelled),
             Err(reason) => self.not_reached(task, op, reason, cancelled),
         })
     }
@@ -338,8 +351,8 @@ impl<F: Fn(String)> Engine<F> {
         let next = Operation {
             stream: None,
             id: op.id.clone(),
+            title: self.step_title(task, &read, None),
             data: read,
-            title: "Foreground window · read".into(),
             code,
         };
         task.reached = true;
@@ -455,9 +468,10 @@ impl<F: Fn(String)> Engine<F> {
         Some(self.not_sent(task, op.id.as_deref(), reason, cancelled))
     }
 
-    /// An input that can leave its window has no fixed next read. In Private mode it still has: the one app.
+    /// An input that can leave its window has no fixed next read. In Private mode it still has: the one app. So
+    /// has the window of a Background task.
     pub(super) fn left_window(&self, data: &Value) -> bool {
-        !self.keeps_to_one_app() && !self.private_bar() && keys::leaves(data)
+        !self.keeps_to_one_app() && !self.private_bar() && !self.background_worker() && keys::leaves(data)
     }
 
     pub(super) fn unsupported(data: &Value) -> &'static str {

@@ -146,6 +146,7 @@ impl<F: Fn(String)> Engine<F> {
             let Ok(aside) = self.borrow(task, &json!({"kind":"click"}), cancel) else {
                 return (clicks, Halt::Cut);
             };
+            let ears = self.ears();
             let mut spoken = false;
             let clicked = candidate.click(cancel, until, |image| {
                 let at = search.position(request, image, cancel, until)?;
@@ -153,7 +154,14 @@ impl<F: Fn(String)> Engine<F> {
                 self.quiet(cancel, until).inspect_err(|_| spoken = true)?;
                 Ok(at)
             });
-            drop(aside);
+            drop((ears, aside));
+            // Nothing was sent. The control is looked for again once they have spoken.
+            if clicked == Err(input_monitor::SPOKEN) {
+                if self.quiet(cancel, until).is_err() && Instant::now() < until {
+                    return (clicks, Halt::Cut);
+                }
+                continue;
+            }
             if clicked.is_err() {
                 let halt = match spoken {
                     true if Instant::now() >= until => Halt::Time,

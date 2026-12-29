@@ -9,10 +9,12 @@ use crate::native_agent::{
     Backend, KEEP_ON, LISTS, TEXT_HANDOFF,
 };
 
-const LOCAL: &str = "ollama/llama3.2";
-const CHAT: &str = "openai/offline-check";
-const FORM: &str = "Controls\n1 button \"Save\" [20,20,80,30]\n2 text field \"Title\" [20,60,150,24], focused\n3 button \"Delete all\" [20,90,80,30]";
-const LATER: &str = "Controls\n7 button \"Save\" [20,20,80,30], disabled";
+mod timings;
+
+pub(in crate::native_agent::session) const LOCAL: &str = "ollama/llama3.2";
+pub(in crate::native_agent::session) const CHAT: &str = "openai/offline-check";
+pub(in crate::native_agent::session) const FORM: &str = "Controls\n1 button \"Save\" [20,20,80,30]\n2 text field \"Title\" [20,60,150,24], focused\n3 button \"Delete all\" [20,90,80,30]";
+pub(in crate::native_agent::session) const LATER: &str = "Controls\n7 button \"Save\" [20,20,80,30], disabled";
 const NAMED: &str = "the names, values and places of its controls";
 
 /// The arguments, and whether another agent asked.
@@ -32,7 +34,7 @@ const ACTS: [(&[&str], &str); 13] = [
     (&[REALTIME_HANDOFF, CONTROLS], "qwen-omni"),
 ];
 
-fn config(args: &[&str], model: &str) -> Invocation {
+pub(super) fn config(args: &[&str], model: &str) -> Invocation {
     if model != "qwen-omni" {
         return launch(args, model, None);
     }
@@ -44,7 +46,13 @@ fn config(args: &[&str], model: &str) -> Invocation {
 }
 
 /// What `Backend` sets up for a worker with these arguments, with the two scripts.
-fn case(args: &[&str], model: &str, only: Option<&str>, answers: Vec<Value>, acts: Script) -> Case {
+pub(in crate::native_agent::session) fn case(
+    args: &[&str],
+    model: &str,
+    only: Option<&str>,
+    answers: Vec<Value>,
+    acts: Script,
+) -> Case {
     let mut case = Case::at(config(args, model), acts);
     let engine = &mut case.engine;
     if args.iter().any(|arg| arg.contains("handoff")) {
@@ -65,15 +73,15 @@ fn covered(args: &[&str]) -> bool {
     args.iter().any(|arg| arg.contains("background"))
 }
 
-fn read_notes() -> Value {
+pub(in crate::native_agent::session) fn read_notes() -> Value {
     json!({"action":{"version":1,"kind":"read","app":"Notes"}})
 }
 
-fn click(element: u64) -> Value {
+pub(in crate::native_agent::session) fn click(element: u64) -> Value {
     json!({"action":{"version":1,"kind":"click","app":"Notes","element":element}})
 }
 
-fn finish() -> Value {
+pub(in crate::native_agent::session) fn finish() -> Value {
     json!({"done":"Saved"})
 }
 
@@ -115,8 +123,14 @@ fn every_worker_asks_before_the_text_of_a_window_goes_to_its_model() {
                 "{question}"
             );
             assert!(case.calls().is_empty() && case.engine.scripted.as_ref().unwrap().sent.is_empty());
+            // In front and without Private mode the client's form may ask, up to the question that names a control.
+            let form = case.engine.local_bar.is_none() && only.is_none() && !covered(args);
+            let stays = |ask: &Value| ask["id"].as_str().unwrap().starts_with("native-private-");
+            assert_eq!(stays(&ask), !form, "{args:?}");
+            assert_eq!(question.contains("Client forms"), form, "{args:?}");
 
             let (ask, question) = asked(&case.yes(&ask));
+            assert_eq!(stays(&ask), !form, "{args:?}");
             assert!(
                 question.starts_with("Read the ") && question.contains(NAMED),
                 "{question}"
@@ -133,6 +147,7 @@ fn every_worker_asks_before_the_text_of_a_window_goes_to_its_model() {
 
             // The question about an input names the control that the number stands for.
             let (ask, question) = asked(&case.yes(&ask));
+            assert!(stays(&ask), "{args:?}");
             assert!(
                 question.contains("button \"Save\" [20,20,80,30]"),
                 "{args:?} {question}"
@@ -446,26 +461,23 @@ fn no_question_speaks_of_controls_with_visible_pixels_only() {
 }
 
 #[test]
-fn a_guide_reads_one_list_and_sends_no_input() {
-    let steps = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+fn a_guide_reads_a_list_for_each_step_and_sends_no_input() {
+    let step = json!({"app":"Notes","step":{"title":"Click Delete all","element":2}});
     for (args, model) in [
         (&["--local-preview"][..], LOCAL),
         (&[TEXT_HANDOFF], LOCAL),
         (&["--cloud-bar", GUIDE, CONTROLS], CHAT),
         (&["--cloud-handoff", GUIDE, CONTROLS], CHAT),
     ] {
-        let mut case = case(args, model, None, vec![read_notes(), steps.clone()], vec![Ok(FORM)]);
+        let mut case = case(args, model, None, vec![read_notes(), step.clone()], vec![Ok(FORM)]);
         let (ask, question) = case.start("guide");
         assert!(question.contains(NAMED) && question.contains("No input."), "{question}");
         assert!(!question.contains("caption"), "{question}");
         let (ask, question) = asked(&case.yes(&ask));
         assert!(question.contains(NAMED), "{question}");
         let trace = case.yes(&ask);
-        assert_eq!(
-            trace.iter().filter(|event| event["type"] == "guide").count(),
-            2,
-            "{args:?} {trace:?}"
-        );
+        assert_eq!(trace.last().unwrap()["title"], "Click Delete all", "{args:?} {trace:?}");
+        assert!(trace.iter().all(|event| event["type"] != "confirm"));
         assert_eq!(case.calls(), ["list", "read"]);
         let sent = case.engine.scripted.take().unwrap().sent;
         assert!(sent[1].wire.contains("Delete all"));
@@ -519,6 +531,7 @@ fn only_a_worker_for_text_starts_with_lists() {
         &[LISTS, "--local-act"][..],
         &[KEEP_ON, LISTS, "--local-act"],
         &[LISTS, "--local-preview"],
+        &[LISTS, "--local-dry"],
         &[LISTS, "--private-text", "Notes"],
         &[LISTS, "--private-guide", "Notes"],
         &[LISTS, MULTI_EDITOR_BAR],
@@ -534,7 +547,6 @@ fn only_a_worker_for_text_starts_with_lists() {
         &[LISTS, KEEP_ON, "--local-act"],
         &[LISTS, "--local-visual"],
         &[LISTS, "--private-visual", "Notes"],
-        &[LISTS, "--local-dry"],
         &[LISTS],
     ] {
         assert!(!starts(bad, LOCAL), "{bad:?}");

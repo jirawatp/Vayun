@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { DEMO_MODEL } from "../src/core/modelRef";
 import { defaultBindings, type Platform } from "../src/core/shortcuts";
 import { PROVIDER_LIST } from "../src/core/providers";
 import { decisionPicker } from "../src/settings/decisionPicker";
@@ -64,6 +65,10 @@ class FakeApi implements SettingsApi {
   os: Platform = "mac";
   platform() {
     return this.os;
+  }
+  agentHere = false;
+  native() {
+    return this.agentHere;
   }
   async history() {
     return this.entries;
@@ -605,6 +610,16 @@ describe("how tasks run", () => {
     expect(hint("gemini-live")).toContain("$3.00");
     const form = root.querySelector(".model-picker") as HTMLElement;
     expect(row("gemini-live").compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("does not call Streaming faster on Windows, where voice and tasks have a session each", async () => {
+    api.os = "windows";
+    await open("models");
+    expect(hint("gemini-live")).toMatch(/^It may get steps wrong\. Voice and tasks have a session each\. Google gets/);
+    without("gemini-live", ["GEMINI_API_KEY"]);
+    await open("models");
+    expect(hint("gemini-live")).toContain("session each. Needs a Gemini API key.");
+    expect(hint("gemini-live")).not.toContain("Faster");
   });
 
   it("switches between all three, one at a time, and saves each pick", async () => {
@@ -1237,6 +1252,37 @@ describe("privacy and safety", () => {
     expect(api.saved.at(-1)).toMatchObject({ confirmAll: true });
   });
 
+  describe("in the Windows app that asks before every step", () => {
+    const labels = ["Ask before sending, deleting or paying", "Ask before every click or keystroke"];
+    beforeEach(() => {
+      api.os = "windows";
+      api.agentHere = true;
+      Object.assign(api.settings, { confirmAll: false, confirmRisky: false });
+    });
+
+    it.each(labels)("shows “%s” on and fixed, and keeps what was saved", async (label) => {
+      await open("privacy");
+      const box = byLabel<HTMLInputElement>(label);
+      expect([box.checked, box.disabled]).toEqual([true, true]);
+      expect(root.querySelector("[data-part=always-asks]")?.textContent).toContain("asks before every step");
+      expect(text()).not.toContain("may miss a risk");
+      change(byLabel("Pause when I use the mouse or keyboard"), false);
+      await flush();
+      expect(api.saved).toEqual([{ ...api.settings, confirmAll: false, confirmRisky: false, pauseOnInput: false }]);
+    });
+
+    it.each(labels)("leaves “%s” to the person in the Demo", async (label) => {
+      api.settings.model = { ...DEMO_MODEL };
+      await open("privacy");
+      const box = byLabel<HTMLInputElement>(label);
+      expect([box.checked, box.disabled]).toEqual([false, false]);
+      expect(root.querySelector("[data-part=always-asks]")).toBeNull();
+      change(box, true);
+      await flush();
+      expect(api.saved).toHaveLength(1);
+    });
+  });
+
   it("pauses for your own mouse and keyboard unless turned off", async () => {
     await open("privacy");
     const pause = byLabel<HTMLInputElement>("Pause when I use the mouse or keyboard");
@@ -1269,7 +1315,7 @@ describe("privacy and safety", () => {
     await open("privacy");
     const early = byLabel<HTMLInputElement>("Start while I am still speaking (experimental)");
     expect(early.checked).toBe(false);
-    expect(early.closest("label")?.textContent).toContain("half-heard");
+    expect(early.closest("label")?.textContent).toContain("can act on half-heard words");
     expect(early.closest("label")?.textContent).toContain("If cloud voice was on, turn it on again");
     change(early, true);
     await flush();
@@ -1317,7 +1363,9 @@ describe("privacy and safety", () => {
       api.reach = async () => FULL_REACH;
       await open("privacy");
       expect(shown()).toEqual([APPROVE, EARLY]);
-      expect(row(EARLY).textContent).toContain("half-heard");
+      expect(row(EARLY).textContent).toContain("ready from half-heard words");
+      expect(row(EARLY).textContent).toContain("Your task model gets nothing before you finish the sentence");
+      expect(row(EARLY).textContent).toContain("If cloud voice was on, turn it on again");
     });
 
     it("keeps the warning of early starting where it is on and the app has not said that it does nothing", async () => {

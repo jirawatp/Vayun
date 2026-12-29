@@ -40,7 +40,7 @@ fn verification_benchmark() {
             samples[variant].push(start.elapsed().as_nanos() as u64);
             assert!(matches!(turn,Ok(Turn::Action(ref a)) if a==&read));
             assert_eq!(requests.load(Ordering::Relaxed) - before, 1 - variant);
-            assert_eq!(planner.remaining, remaining - 1);
+            assert_eq!(planner.remaining, remaining - (1 - variant));
             let steps = &planner.conversation.history;
             assert_eq!(steps.len(), 3);
             assert_eq!(steps[1]["action"], history[1]["action"]);

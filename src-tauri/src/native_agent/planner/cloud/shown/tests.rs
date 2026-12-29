@@ -1,5 +1,6 @@
 //! A server on this PC stands in for every provider. No real address, key or window.
 use super::*;
+use crate::native_agent::planner::Place;
 use crate::{
     model_ref::ModelRef,
     native_agent::{
@@ -474,21 +475,31 @@ fn nothing_goes_out_without_an_approved_picture_of_the_named_app() {
 }
 
 #[test]
-fn a_guide_sends_the_one_picture_and_shows_fixed_steps() {
+fn a_guide_sends_the_picture_and_points_into_it() {
     let go = AtomicBool::new(false);
-    let plan = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+    let plan = json!({"app":"Notes","step":{"kind":"click","title":"Click File","x":12,"y":7}});
     let click = json!({"action":{"version":1,"kind":"click","app":"Notes","x":1,"y":1}});
     for provider in ["openrouter", "anthropic"] {
         let (port, server) = serve(vec![says(provider, &plan)]);
         let mut planner = asked(&launch(provider, "sees-all", true));
         let answer = see(&mut planner, port, &window([90, 60]), &go);
-        assert!(matches!(answer, Ok(Turn::GuidePlan(steps)) if steps == ["Click File", "Review the current window"]));
+        let Ok(Turn::GuideStep(step)) = answer else {
+            panic!("no step from {provider}")
+        };
+        assert_eq!((step.title.as_str(), step.place), ("Click File", Place::Point([12, 7])));
         let sent = server.join().unwrap();
         let (_, _, _, rest) = picture(provider, &sent[0].body);
         let rules = rest.get("system").unwrap_or(&rest["messages"][0]["content"]);
         let rules = rules.as_str().unwrap();
         assert!(rules.contains("one approved picture") && !rules.contains("only a short caption"));
-        assert!(!rules.contains(guide::RULES) && !rules.contains(&batch::rules(1)));
+        assert!(rules.contains("90x60 pixels") && !rules.contains(&batch::rules(1)));
+        // The words stay without a point beside the picture.
+        let beside = json!({"app":"Notes","step":{"title":"Click File","x":90,"y":7}});
+        let (port, server) = serve(vec![says(provider, &beside)]);
+        let mut planner = asked(&launch(provider, "sees-all", true));
+        let answer = see(&mut planner, port, &window([90, 60]), &go);
+        assert!(matches!(answer, Ok(Turn::GuideStep(step)) if step.place == Place::Unknown));
+        server.join().unwrap();
         // An input is no step of a guide.
         let (port, server) = serve(vec![says(provider, &click)]);
         let mut planner = asked(&launch(provider, "sees-all", true));
@@ -499,10 +510,10 @@ fn a_guide_sends_the_one_picture_and_shows_fixed_steps() {
     let (port, server) = serve(vec![("404 Not Found", BLIND.into()), says("custom", &plan)]);
     let mut planner = asked(&launch("custom", "blind-guide", true));
     let answer = see(&mut planner, port, &window([90, 60]), &go);
-    assert!(matches!(answer, Ok(Turn::GuidePlan(steps)) if steps.len() == 2));
+    assert!(matches!(answer, Ok(Turn::GuideStep(step)) if step.place == Place::Unknown));
     let sent = server.join().unwrap();
     let rules = sent[1].body["messages"][0]["content"].as_str().unwrap();
-    assert!(rules.starts_with(guide::RULES));
+    assert!(rules.starts_with(&guide::rules(guide::Evidence::Caption)));
 }
 
 #[test]

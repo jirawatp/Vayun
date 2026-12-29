@@ -8,9 +8,6 @@ use crate::native_agent::{
     planner,
 };
 
-/// Steps in one Guide or Dry answer. The decoders accept no more.
-const SHOWN: usize = 16;
-
 impl<F: Fn(String)> Engine<F> {
     pub(super) fn hosted_worker(&self) -> Option<Worker> {
         hosted::worker(&self.invocation)
@@ -41,6 +38,14 @@ impl<F: Fn(String)> Engine<F> {
                 format!(" Private mode: only the selected app “{app}” is used, and its name goes along.")
             }
             None => String::new(),
+        }
+    }
+
+    /// Which apps' notes a question counts.
+    pub(super) fn whose_notes(&self) -> String {
+        match self.private_scope() {
+            Some(app) => format!("the selected app “{app}”"),
+            None => "apps named in this request or in front".into(),
         }
     }
 
@@ -95,9 +100,9 @@ impl<F: Fn(String)> Engine<F> {
                  Each read and each input needs separate approval."
             ),
             Mode::Guide if shows => format!(
-                "Let {name} suggest up to {SHOWN} steps for this {what}{link}? Up to three {paid}requests may send the \
-                 task{before}, one short app caption and a picture of the window you approve. Reading the window needs \
-                 separate approval. No input."
+                "Let {name} guide you through this {what}{link}, one step at a time? Up to {MAX_TURNS} {paid}requests \
+                 may send the task{before}, the last {HISTORY} steps it showed, short app captions and a picture of \
+                 the app you approve, the latest one only. Reading the app needs separate approval. No input."
             ),
             Mode::Act => format!(
                 "Allow {name} to plan this {what}{link}? Up to {MAX_TURNS} {paid}requests may send the task{before}, \
@@ -105,27 +110,27 @@ impl<F: Fn(String)> Engine<F> {
                  Each desktop action needs separate approval."
             ),
             Mode::Guide => format!(
-                "Let {name} suggest up to {SHOWN} steps for this {what}{link}? Up to two {paid}requests may send the \
-                 task{before} and one short app caption. Reading the window needs separate approval. No screenshots, \
-                 OCR or input."
+                "Let {name} guide you through this {what}{link}, one step at a time? Up to {MAX_TURNS} {paid}requests \
+                 may send the task{before}, the last {HISTORY} steps it showed and short app captions. Reading the app \
+                 needs separate approval. No screenshots or OCR go to it. No input."
             ),
             Mode::Dry => format!(
-                "Send the text of this {what}{before} to {name}{link} for one dry run? One {paid}request. No desktop \
-                 access or input. Only the proposed steps or a text answer will be shown."
+                "Send the text of this {what}{before} to {name}{link} for one dry run? Up to {} {paid}requests. {} No \
+                 input. Only the proposed steps or a text answer will be shown.",
+                dry::REQUESTS,
+                self.dry_sends(task)
             ),
         };
         let notes = match &task.notes {
             Some(notes) => {
-                let count = note_count(notes);
-                format!(
-                    "Include {count} saved app note(s) for apps named in this request or in front in each request to {name}. "
-                )
+                let (count, whose) = (note_count(notes), self.whose_notes());
+                format!("Include {count} saved app note(s) for {whose} in each request to {name}. ")
             }
             None => String::new(),
         };
         let client = if remote {
             let receives = "The requesting MCP client receives step titles and the answer or summary.";
-            format!(" {}", task.changes.client(receives))
+            format!(" {}{}", task.changes.client(receives), self.forms_note(task))
         } else {
             String::new()
         };

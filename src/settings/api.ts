@@ -94,6 +94,8 @@ export interface KeyStatus {
   source: "environment" | "keychain" | null;
   /** Whether VAYUN_API_BASE gives an address for a provider without one of its own. */
   addressFound: boolean;
+  /** Whether that address is plain http on another computer. */
+  addressOpen?: boolean;
 }
 
 /** Whether a realtime model can be picked (`brain_status`, src-tauri/src/brain.rs): variable names only, never a value. */
@@ -139,6 +141,8 @@ export interface SettingsApi extends NotesApi {
   save(settings: Settings): Promise<void>;
   bindings(): Promise<Record<string, string>>;
   platform(): Platform;
+  /** Whether the agent is part of this program, as in the Windows app. It asks before every step. */
+  native(): boolean;
   history(): Promise<HistoryItem[]>;
   clearHistory(): Promise<void>;
   keyStatus(provider: string): Promise<KeyStatus>;

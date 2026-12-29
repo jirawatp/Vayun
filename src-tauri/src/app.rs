@@ -720,15 +720,19 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
-    let line = if locator_query || (cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some()) {
-        // One-shot policy and locator requests cannot acquire saved window context.
+    let policy = cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some();
+    let picked = admission.private_app.as_deref().filter(|_| policy);
+    let line = if locator_query {
+        // A search cannot acquire saved window context.
         command.line
+    } else if let Some(app) = picked {
+        // A task policy reads one app, so only that app's notes belong to it.
+        crate::language::with_language(with_notes_of(&core, command.line, app), language)
     } else {
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
-            && (admission.private_mode || std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"))
-                || handoff::background_request(&admission, &command.line));
-        // Exclude saved notes and front-window context from Classic, Private and background tasks.
+            && std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"));
+        // The worker leaves out what is not for the apps of the request or, in Private mode, for the picked app.
         let body = if skip_notes { command.line } else { with_app_notes(&core, command.line) };
         crate::language::with_language(body, language)
     };
@@ -789,6 +793,14 @@ fn with_app_notes(core: &Core, line: String) -> String {
             line
         }
     }
+}
+
+/// The same with the notes of this one app.
+fn with_notes_of(core: &Core, line: String, app: &str) -> String {
+    notes::line_for_app(&line, &core.notes, app).unwrap_or_else(|error| {
+        diagnostic!("Vayun: {error}");
+        line
+    })
 }
 
 #[tauri::command]
@@ -1511,16 +1523,20 @@ struct KeyStatus {
     source: Option<keys::KeySource>,
     /// Whether the shell gives an address for a provider without one of its own.
     address_found: bool,
+    /// Whether that address is plain http on another computer, which Settings warns of.
+    address_open: bool,
 }
 
 fn key_status_of(provider: &str, shell: &dyn Fn(&str) -> Option<String>, vault: &dyn KeyVault) -> KeyStatus {
     let variable = key_variable(provider);
     let source = variable.and_then(|name| keys::locate_key(name, shell, vault)).map(|(_, source)| source);
+    let address = (required_variable(provider) == Some(ADDRESS_VARIABLE)).then(|| shell(ADDRESS_VARIABLE)).flatten();
     KeyStatus {
         variable,
         found: variable.is_none() || source.is_some(),
         source,
-        address_found: required_variable(provider) == Some(ADDRESS_VARIABLE) && shell(ADDRESS_VARIABLE).is_some(),
+        address_open: address.as_deref().and_then(crate::decision::task_server) == Some(crate::decision::Reach::Open),
+        address_found: address.is_some(),
     }
 }
 
@@ -1882,6 +1898,12 @@ async fn open_settings(app: AppHandle, pane: Option<String>) {
 
 // ---- windows, tray, shortcuts ---------------------------------------------
 
+/// The address of a page that has to know whether the agent is part of this program (`isNative` in native.ts).
+fn page_url(view: &str) -> String {
+    let native = cfg!(all(windows, feature = "native-runtime"));
+    format!("index.html?view={view}{}", if native { "&native=1" } else { "" })
+}
+
 fn show_settings(app: &AppHandle, pane: &str) {
     if let Some(existing) = window(app, SETTINGS) {
         let _ = existing.emit("show-pane", pane);
@@ -1889,7 +1911,7 @@ fn show_settings(app: &AppHandle, pane: &str) {
         let _ = existing.set_focus();
         return;
     }
-    let url = WebviewUrl::App(format!("index.html?view=settings&pane={pane}").into());
+    let url = WebviewUrl::App(page_url(&format!("settings&pane={pane}")).into());
     let _ = WebviewWindowBuilder::new(app, SETTINGS, url)
         .title("Vayun Settings")
         .inner_size(860.0, 620.0)
@@ -2044,9 +2066,9 @@ fn cold_start_only_preloads_visible_windows_on_windows() {
 
 fn build_overlay_windows(app: &AppHandle, show_mascot: bool) -> tauri::Result<()> {
     let page = if app.state::<Core>().store.0.is_none() {
-        "index.html?view=bar&portable=1"
+        "index.html?view=bar&portable=1".into()
     } else {
-        "index.html?view=bar"
+        page_url("bar")
     };
     let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App(page.into()))
         .on_page_load(|bar, page| {
@@ -3838,7 +3860,8 @@ mod tests {
         };
         let expected = |variable: Option<&str>, found: bool, address_found: bool| {
             let source = (found && variable.is_some()).then_some("keychain");
-            serde_json::json!({ "variable": variable, "found": found, "source": source, "addressFound": address_found })
+            // The address in this shell is plain http on another computer.
+            serde_json::json!({ "variable": variable, "found": found, "source": source, "addressFound": address_found, "addressOpen": address_found })
         };
         let in_shell = |name: &str| (name == "OPENAI_API_KEY").then(|| "test-key".to_string());
         assert_eq!(status("openai", &in_shell)["source"], "environment");
@@ -3847,6 +3870,11 @@ mod tests {
         assert_eq!(status("ollama", &|_| None), expected(None, true, false));
         assert_eq!(status("custom", &address_in_shell), expected(Some("VAYUN_API_KEY"), false, true));
         assert_eq!(status("custom", &|_| None), expected(Some("VAYUN_API_KEY"), false, false));
+        for private in ["https://from-shell/v1", "http://localhost:8000/v1"] {
+            let shell = |name: &str| (name == ADDRESS_VARIABLE).then(|| private.to_owned());
+            let told = status("custom", &shell);
+            assert_eq!((&told["addressFound"], &told["addressOpen"]), (&true.into(), &false.into()), "{private}");
+        }
     }
 
     #[test]

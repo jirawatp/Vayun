@@ -44,8 +44,42 @@ struct Endpoint {
     account: Option<String>,
 }
 
-/// Check the spelling before URL normalization, especially numeric aliases for loopback.
+/// How requests travel to a server of the person's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Secure,
+    /// Plain http that never leaves this PC.
+    ThisPc,
+    /// Plain http to another computer. Whoever is on the way can read and change it.
+    Open,
+}
+
+/// The rule for the address of a Custom task server. It alone may be plain http on another computer, as in the Python
+/// version, because the first question of each task and Settings say what that exposes. No question comes before a
+/// Decision Model, so [`base_url`] refuses such an address for it.
+pub(crate) fn task_server(address: &str) -> Option<Reach> {
+    let url = spelled(address).ok()?;
+    Some(match url.scheme() {
+        "https" => Reach::Secure,
+        _ if on_this_pc(&url) => Reach::ThisPc,
+        _ => Reach::Open,
+    })
+}
+
+fn on_this_pc(url: &Url) -> bool {
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
+
 fn base_url(raw: &str) -> Result<Url, String> {
+    let url = spelled(raw)?;
+    if url.scheme() == "http" && !on_this_pc(&url) {
+        return Err(BAD_ADDRESS.into());
+    }
+    Ok(url)
+}
+
+/// Check the spelling before URL normalization, especially numeric aliases for loopback.
+fn spelled(raw: &str) -> Result<Url, String> {
     let (scheme, rest) = raw.split_once("://").ok_or(BAD_ADDRESS)?;
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     if raw.len() > 256
@@ -71,7 +105,6 @@ fn base_url(raw: &str) -> Result<Url, String> {
             .split('.')
             .any(|s| s.is_empty() || s.starts_with('-') || s.ends_with('-'))
         || url.port() == Some(0)
-        || (scheme == "http" && !matches!(host, "localhost" | "127.0.0.1" | "[::1]"))
     {
         return Err(BAD_ADDRESS.into());
     }
@@ -180,9 +213,14 @@ fn client() -> Option<&'static Client> {
             }
             rustls::crypto::CryptoProvider::get_default()?;
             // Never send a localhost request through DNS, a proxy, a redirect or a retry.
-            Client::builder()
+            // Only the Windows build has one rule for the proxy of all its connections.
+            let builder = if cfg!(all(windows, feature = "native-runtime")) {
+                crate::proxy::honour(Client::builder())
+            } else {
+                Client::builder().no_proxy()
+            };
+            builder
                 .resolve_to_addrs("localhost", &LOOPBACK)
-                .no_proxy()
                 .redirect(redirect::Policy::none())
                 .retry(retry::never())
                 .timeout(TIMEOUT)

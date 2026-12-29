@@ -1,5 +1,6 @@
+//! Whole guides. The model's answers and what Windows would say are written here.
 use super::super::super::input_monitor::{self, Monitor};
-use super::super::super::planner::Turn;
+use super::super::super::{desktop::Script, planner::scripted::Scripted, Message};
 use super::*;
 use std::cell::{Cell, RefCell};
 
@@ -8,38 +9,22 @@ type Events = RefCell<Vec<Value>>;
 const RECT: [i32; 4] = [100, 200, 60, 40];
 const IN: [i32; 2] = [110, 210];
 const OUT: [i32; 2] = [10, 210];
-const LIST: [&str; 4] = [
-    "Click File",
-    "Type your text in the intended field",
-    "Right-click Settings",
-    "Review the current window",
-];
+const GONE: &str = "The window changed during the read.";
 
 thread_local! {
-    static LOOKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static PLACES: RefCell<Vec<(String, Place)>> = const { RefCell::new(Vec::new()) };
     static SEES: Cell<bool> = const { Cell::new(true) };
-    static MOVES: Cell<bool> = const { Cell::new(false) };
-}
-
-// `stands` must be Send, so its switch belongs to the one spot it is for.
-fn eyes(app: &str, name: &str) -> Result<Option<Spot>, &'static str> {
-    LOOKS.with_borrow_mut(|looks| looks.push(format!("{app}: {name}")));
-    if MOVES.get() {
-        input_monitor::act(IN, None);
-    }
-    Ok(SEES.get().then(|| Spot {
-        rect: RECT,
-        seen: Instant::now(),
-        stands: Box::new(|| STANDS.get()),
-    }))
-}
-
-thread_local! {
+    // `stands` must be Send, so its switch belongs to the one spot it is for.
     static STANDS: Cell<bool> = const { Cell::new(true) };
 }
 
-fn looks() -> Vec<String> {
-    LOOKS.take()
+fn eyes(app: &str, place: &Place) -> Option<Spot> {
+    PLACES.with_borrow_mut(|places| places.push((app.into(), place.clone())));
+    SEES.get().then(|| Spot {
+        rect: RECT,
+        round: true,
+        stands: Box::new(|| STANDS.get()),
+    })
 }
 
 fn token() -> Arc<AtomicBool> {
@@ -58,74 +43,96 @@ fn config() -> Invocation {
     }
 }
 
-fn engine(events: &Events) -> Engine<impl Fn(String) + '_> {
+fn read(app: &str) -> Value {
+    json!({"action":{"version":1,"kind":"read","app":app}})
+}
+
+fn step(title: &str) -> Value {
+    json!({"app":"Notes","step":{"kind":"click","title":title,"target":"File"}})
+}
+
+fn engine<'a>(
+    events: &'a Events,
+    answers: Vec<Value>,
+    looks: Vec<Result<&'static str, &'static str>>,
+) -> Engine<impl Fn(String) + 'a> {
     let mut e = Engine::new(config(), |line| {
         events.borrow_mut().push(serde_json::from_str(&line).unwrap())
     });
     e.local_bar = Some(Arc::new(|_| false));
     e.eyes = Some(eyes);
+    e.scripted = Some(Scripted {
+        answers: answers.into(),
+        sent: Vec::new(),
+    });
+    let mut desktop = Desktop::new(std::path::Path::new("absent"));
+    desktop.script = Some(Script {
+        acts: looks.into(),
+        ..Default::default()
+    });
+    e.desktop = Some(desktop);
     SEES.set(true);
-    MOVES.set(false);
     STANDS.set(true);
-    looks();
+    PLACES.take();
     e
 }
 
-/// A guide whose list the model just gave, after one approved read of Notes.
-fn listed(e: &mut Engine<impl Fn(String)>, events: &Events, steps: &[&str]) -> Vec<Value> {
-    e.accept(
-        json!({"dir":"command","type":"start","task":"t","text":"check","mode":"guide"}),
-        &token(),
-    );
-    let mut task = e.task.take().unwrap();
-    task.waiting = None;
-    task.route = Route::Model(Box::new(Planner::new(&config(), "check").unwrap()));
-    task.observation = Some(("Notes".to_owned(), Instant::now()));
-    task.steps = 1;
-    events.take();
-    let steps = steps.iter().map(|step| step.to_string()).collect();
-    if e.planned(&mut task, Ok(Turn::GuidePlan(steps)), &token()) {
-        e.task = Some(task);
-    }
-    events.take()
+fn say(e: &mut Engine<impl Fn(String)>, mut command: Value) {
+    command["dir"] = json!("command");
+    command["task"] = json!("t");
+    e.accept(command, &token());
 }
 
 fn answer(id: &Value, allow: bool) -> Value {
-    json!({"dir":"command","type":"answer","task":"t","id":id,"allow":allow})
+    json!({"type":"answer","id":id,"allow":allow})
 }
 
-fn control(kind: &str) -> Value {
-    json!({"dir":"command","type":kind,"task":"t"})
+fn looked(e: &Engine<impl Fn(String)>) -> usize {
+    let script = e.desktop.as_ref().unwrap().script.as_ref().unwrap();
+    assert!(script.calls.iter().all(|call| call == "read"), "{:?}", script.calls);
+    script.calls.len()
 }
 
-/// The list and its question, answered with yes.
-fn walking(e: &mut Engine<impl Fn(String)>, events: &Events, steps: &[&str]) {
-    let question = listed(e, events, steps).pop().unwrap();
-    e.accept(answer(&question["id"], true), &token());
-    assert!(e.walking());
-    let marks = events.take();
-    let order: Vec<_> = marks.iter().map(|mark| mark["n"].as_u64().unwrap()).collect();
-    assert_eq!(order, (1..=steps.len() as u64).rev().collect::<Vec<_>>());
-    assert!(marks
-        .iter()
-        .all(|m| m["shape"] == "none" && m["next"] == format!("guide-{}", m["n"])));
-    assert!(looks().is_empty(), "the app gets its focus back first");
+fn asked(events: &Events) -> Value {
+    let ask = events.take().pop().unwrap();
+    assert_eq!(ask["type"], "confirm", "{ask}");
+    ask
 }
 
-/// The first circle is on the screen.
-fn circled(e: &mut Engine<impl Fn(String)>, events: &Events) -> Instant {
-    walking(e, events, &LIST);
-    let now = Instant::now() + QUIET;
-    e.advance_walk(now);
-    assert_eq!(looks(), ["Notes: File"]);
-    assert_eq!(
-        events.take(),
-        [
-            json!({"dir":"event","type":"guide","task":"t","n":1,"total":4,"title":"Click File","label":"Click File",
-            "shape":"box","x":100,"y":200,"w":60,"h":40,"next":"guide-1"})
-        ]
+/// The first question, a yes to it, and the question for the first look.
+fn first_look(e: &mut Engine<impl Fn(String)>, events: &Events) -> Value {
+    say(
+        e,
+        json!({"type":"start","text":"Export it","mode":"guide","ui":["confirm_picture"]}),
     );
-    now
+    let ask = asked(events);
+    say(e, answer(&ask["id"], true));
+    asked(events)
+}
+
+/// The first step is on screen, with its circle.
+fn circled(e: &mut Engine<impl Fn(String)>, events: &Events) -> Instant {
+    let look = first_look(e, events);
+    say(e, answer(&look["id"], true));
+    let trace = events.take();
+    let marks: Vec<_> = trace.iter().filter(|event| event["type"] == "guide").collect();
+    let title = "Open the File menu";
+    let [shown, mark] = marks[..] else { panic!("{trace:?}") };
+    assert_eq!(
+        (&shown["title"], &shown["shape"], shown.get("next")),
+        (&json!(title), &json!("none"), None)
+    );
+    let expected = json!({"dir":"event","type":"guide","task":"t","n":1,"total":0,"title":title,"label":title,
+        "shape":"circle","x":100,"y":200,"w":60,"h":40,"next":"guide-1"});
+    assert_eq!((mark, trace.last().unwrap()), (&expected, &expected));
+    assert!(e.walking());
+    Instant::now()
+}
+
+fn guide<'a>(events: &'a Events, more: &[Value], looks: usize) -> Engine<impl Fn(String) + 'a> {
+    let mut answers = vec![read("Notes"), step("Open the File menu")];
+    answers.extend_from_slice(more);
+    engine(events, answers, vec![Ok("Notes, 120 x 80"); looks])
 }
 
 fn hidden(events: &Events) {
@@ -137,169 +144,290 @@ fn hidden(events: &Events) {
 }
 
 #[test]
-fn a_circle_needs_its_own_yes_and_a_no_leaves_the_list() {
-    for allow in [false, true] {
-        let events = Events::default();
-        let mut e = engine(&events);
-        let trace = listed(&mut e, &events, &LIST);
-        let marks: Vec<_> = trace.iter().filter(|event| event["type"] == "guide").collect();
-        assert_eq!(marks.len(), 4);
-        assert!(marks
-            .iter()
-            .all(|m| m["total"] == 4 && m["shape"] == "none" && m.get("next").is_none()));
-        let ask = trace.last().unwrap();
-        assert_eq!((trace.len(), &ask["type"]), (5, &json!("confirm")));
-        // Longer than the pill shows, so it is read in the panel first.
-        assert!(ask["id"].as_str().unwrap().starts_with("native-visual-"));
-        let words = ask["question"].as_str().unwrap();
-        for part in [
-            "\"Notes\"",
-            "5 minutes",
-            "while it is in front",
-            "not kept",
-            "not sent",
-            "No input",
-        ] {
-            assert!(words.contains(part), "{part}");
-        }
-        e.advance_walk(Instant::now() + AGAIN);
-        assert!(looks().is_empty(), "nothing looks before the yes");
-        e.accept(answer(&ask["id"], allow), &token());
-        assert_eq!(e.walking(), allow);
-        if !allow {
-            let trace = events.take();
-            // The bar shows the list again, then hears that nothing follows.
-            assert_eq!((&trace[0]["type"], &trace[0]["n"]), (&json!("guide"), &json!(1)));
-            assert_eq!((&trace[1]["type"], &trace[1]["summary"]), (&json!("done"), &json!(END)));
-            assert!(e.task.is_none() && looks().is_empty());
-        }
-    }
-}
-
-#[test]
-fn the_list_goes_on_as_the_person_clicks_and_ends_when_no_circle_can_help() {
+fn one_yes_covers_the_looks_that_its_question_names_and_each_step_follows_the_last() {
     let events = Events::default();
-    let mut e = engine(&events);
+    let mut e = guide(&events, &[step("Click Export"), json!({"done":"It is exported"})], 3);
+    let look = first_look(&mut e, &events);
+    // Longer than the pill shows, so it is read in the panel first.
+    assert!(look["id"].as_str().unwrap().starts_with("native-visual-"), "{look}");
+    let words = look["question"].as_str().unwrap();
+    for part in [
+        "Notes",
+        "up to 15 more looks",
+        "within 5 minutes",
+        "one after each step you do",
+        "in front",
+        "on this PC",
+        "not kept or sent",
+        "No input will be sent",
+    ] {
+        assert!(words.contains(part), "{part}: {words}");
+    }
+    assert_eq!(looked(&e), 0, "nothing looks before the yes");
+    say(&mut e, json!({"type":"stop"}));
+
+    let events = Events::default();
+    let mut e = guide(&events, &[step("Click Export"), json!({"done":"It is exported"})], 3);
     let now = circled(&mut e, &events);
-    // Moving to the circle changes nothing. The click in it does.
+    assert_eq!(
+        (looked(&e), PLACES.take()),
+        (1, vec![("Notes".into(), Place::Named("File".into()))])
+    );
+    // Moving to the circle changes nothing. The click in it does, and the app gets a moment.
     input_monitor::act(IN, None);
     e.advance_walk(now);
     assert!(events.take().is_empty());
     input_monitor::act(IN, Some(false));
     e.advance_walk(now);
     let trace = events.take();
-    assert_eq!(trace.len(), 1);
-    assert_eq!((&trace[0]["n"], &trace[0]["acted"]), (&json!(1), &json!(true)));
-    // Typing has no place on the screen, so only the person can say it is done.
-    let later = now + LATER * 3;
-    for _ in 0..3 {
-        e.advance_walk(later);
-    }
-    assert!(looks().is_empty() && events.take().is_empty());
-    e.accept(answer(&json!("guide-2"), true), &token());
-    e.advance_walk(Instant::now() + QUIET * 2);
-    assert_eq!(looks(), ["Notes: Settings"]);
-    assert_eq!(events.take()[0]["n"], 3);
-    let now = Instant::now();
-    input_monitor::act(IN, Some(true));
-    e.advance_walk(now);
-    let trace = events.take();
-    let kinds: Vec<_> = trace.iter().map(|event| (&event["type"], &event["n"])).collect();
     assert_eq!(
-        kinds,
-        [
-            (&json!("guide"), &json!(3)),
-            (&json!("guide"), &json!(4)),
-            (&json!("done"), &Value::Null)
-        ]
+        (trace.len(), &trace[0]["n"], &trace[0]["acted"]),
+        (1, &json!(1), &json!(true))
     );
-    assert_eq!((&trace[0]["acted"], &trace[2]["steps"]), (&json!(true), &json!(1)));
+    e.advance_walk(now);
+    assert_eq!(looked(&e), 1);
+    e.advance_walk(now + QUIET);
+    let trace = events.take();
+    assert!(trace.iter().all(|event| event["type"] != "confirm"), "{trace:?}");
+    let last = trace.last().unwrap();
+    assert_eq!(
+        (&last["n"], &last["title"], &last["next"]),
+        (&json!(2), &json!("Click Export"), &json!("guide-2"))
+    );
+    assert_eq!(looked(&e), 2);
+    // Next does what a click in the circle does.
+    say(&mut e, answer(&json!("guide-2"), true));
+    e.advance_walk(Instant::now() + QUIET);
+    let trace = events.take();
+    let done = trace.last().unwrap();
+    assert_eq!(
+        (&done["type"], &done["summary"]),
+        (&json!("done"), &json!("It is exported"))
+    );
+    assert_eq!(looked(&e), 3);
     assert!(e.task.is_none() && e.walk_timeout().is_none());
+    // The model heard of each step that the person did, and never of a picture.
+    let sent = e.scripted.take().unwrap().sent;
+    assert_eq!(sent.len(), 4);
+    assert!(sent[3].wire.contains("Click Export") && sent.iter().all(|sent| !sent.picture));
+}
+
+/// The looks of a guide have no question of their own, and one more finds the control. All of them are in the log, the
+/// time that the person takes for a step is not, and no word of a step or the window is.
+#[test]
+fn the_timing_log_counts_every_look_of_a_guide_and_nothing_of_the_steps() {
+    let folder = tempfile::tempdir().unwrap();
+    let events = Events::default();
+    let mut e = guide(&events, &[step("Click Export"), json!({"done":"It is exported"})], 3);
+    e.run_logs = Some(folder.path().into());
+    circled(&mut e, &events);
+    std::thread::sleep(Duration::from_millis(300));
+    for n in ["guide-1", "guide-2"] {
+        say(&mut e, answer(&json!(n), true));
+        e.advance_walk(Instant::now() + QUIET);
+    }
+    assert!(e.task.is_none() && looked(&e) == 3);
+    let file = std::fs::read_dir(folder.path()).unwrap().next().unwrap().unwrap();
+    let log = std::fs::read_to_string(file.path()).unwrap();
+    for word in ["Notes", "File", "Export", "Open", "Click"] {
+        assert!(!log.contains(word), "{word}: {log}");
+    }
+    let lines: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let looks: Vec<_> = lines.iter().filter(|line| line["event"] == "tool_call").collect();
+    // One more for the place of each of the two steps.
+    assert_eq!(looks.len(), 3 + 2, "{log}");
+    assert!(looks
+        .iter()
+        .all(|look| look["name"] == "read" && look["ms"].as_f64().unwrap() < 250.0));
+    let calls = lines.iter().filter(|line| line["event"] == "model_call_ended").count();
+    assert_eq!((calls, &lines.last().unwrap()["result"]), (4, &json!("answered")));
+}
+
+/// Only what the person did counts, and only once.
+#[test]
+fn a_follow_up_of_a_guide_knows_the_steps_that_the_person_did() {
+    let events = Events::default();
+    let mut e = guide(&events, &[step("Click Export")], 2);
+    circled(&mut e, &events);
+    for n in ["guide-1", "guide-1"] {
+        say(&mut e, answer(&json!(n), true));
+    }
+    e.advance_walk(Instant::now() + QUIET);
+    assert_eq!(events.take().last().unwrap()["title"], "Click Export");
+    say(&mut e, json!({"type":"stop"}));
+    let next = json!({"dir":"command","type":"follow_up","task":"t","mode":"guide","text":"And now?",
+        "previous_request":"Export it","previous_summary":crate::native_agent::conversation::STOPPED});
+    let kept = e.seat.take(&e.invocation, &next).unwrap();
+    let done: Vec<_> = kept.turns[0]
+        .steps()
+        .iter()
+        .filter(|step| !step.contains("Looking at"))
+        .collect();
+    assert_eq!(done, ["Open the File menu · Notes"]);
 }
 
 #[test]
-fn a_place_that_may_be_old_is_dropped_and_found_again() {
+fn a_no_and_an_old_question_end_the_guide_without_a_look() {
+    for expired in [false, true] {
+        let events = Events::default();
+        let mut e = guide(&events, &[], 0);
+        let look = first_look(&mut e, &events);
+        if expired {
+            e.expire_approval(Instant::now() + expiry::LIFETIME);
+        } else {
+            say(&mut e, answer(&look["id"], false));
+        }
+        assert!(e.task.is_none() && looked(&e) == 0);
+    }
+}
+
+#[test]
+fn another_app_or_a_used_up_yes_asks_again_and_a_no_leaves_the_step() {
+    for name in ["another app", "number", "time"] {
+        let events = Events::default();
+        let other = if name == "another app" { "Mail" } else { "Notes" };
+        // After a step the look is at the same app, so the other one comes from the model.
+        let mut e = guide(&events, &[read(other)], 2);
+        circled(&mut e, &events);
+        let leave = e.task.as_mut().unwrap().walk.as_mut().unwrap().leave.as_mut().unwrap();
+        assert_eq!((leave.left, leave.app.as_str()), (LOOKS - 1, "Notes"));
+        match name {
+            "number" => leave.left = 0,
+            "time" => leave.until = Instant::now(),
+            _ => leave.app = "Mail".into(),
+        }
+        say(&mut e, answer(&json!("guide-1"), true));
+        e.advance_walk(Instant::now() + QUIET);
+        let ask = asked(&events);
+        assert!(ask["question"].as_str().unwrap().contains("Notes"), "{name}: {ask}");
+        assert_eq!(looked(&e), 1, "{name}");
+        say(&mut e, answer(&ask["id"], false));
+        let trace = events.take();
+        assert_eq!(
+            (trace.len(), &trace[0]["type"], &trace[0]["summary"]),
+            (1, &json!("done"), &json!(END))
+        );
+        assert!(e.task.is_none());
+    }
+}
+
+#[test]
+fn a_step_that_one_click_does_not_finish_waits_for_next() {
+    let events = Events::default();
+    let typed = json!({"app":"Notes","step":{"kind":"type","title":"Type the name","target":"File"}});
+    let mut e = engine(&events, vec![read("Notes"), typed], vec![Ok("Notes")]);
+    let look = first_look(&mut e, &events);
+    say(&mut e, answer(&look["id"], true));
+    let now = Instant::now();
+    events.take();
+    input_monitor::act(IN, Some(false));
+    e.advance_walk(now);
+    assert!(
+        events.take().is_empty() && e.walking(),
+        "a click into the field is not the text"
+    );
+    input_monitor::act(IN, None);
+    e.advance_walk(now);
+    e.advance_walk(now + AGAIN);
+    assert_eq!(looked(&e), 1);
+    let trace = events.take();
+    assert!(trace.iter().all(|event| event.get("acted").is_none()), "{trace:?}");
+}
+
+#[test]
+fn a_circle_goes_when_its_place_may_be_another_and_the_step_stays() {
     for name in [
         "nothing",
+        "a move",
+        "someone speaks",
         "a click elsewhere",
-        "the other button",
         "a key or the wheel",
         "another window or place",
-        "time",
-        "someone speaks",
     ] {
         let events = Events::default();
-        let mut e = engine(&events);
-        input_monitor::act([110, 211], None);
-        let mut now = circled(&mut e, &events);
+        let mut e = guide(&events, &[], 1);
+        input_monitor::act(OUT, None);
+        let now = circled(&mut e, &events);
         match name {
-            "a click elsewhere" => input_monitor::act(OUT, Some(false)),
-            "the other button" => input_monitor::act(IN, Some(true)),
-            "a key or the wheel" => input_monitor::act([110, 211], None),
-            "another window or place" => STANDS.set(false),
-            "time" => now += FRESH,
+            "a move" => input_monitor::act(IN, None),
             "someone speaks" => {
                 e.controls.hold(Holder::VoiceSoft);
             }
+            "a click elsewhere" => input_monitor::act([11, 210], Some(false)),
+            "a key or the wheel" => input_monitor::act(OUT, None),
+            "another window or place" => STANDS.set(false),
             _ => {}
         }
         e.advance_walk(now);
-        if name == "nothing" {
-            assert!(events.take().is_empty() && looks().is_empty());
-            continue;
+        if matches!(name, "nothing" | "a move" | "someone speaks") {
+            assert!(events.take().is_empty(), "{name}");
+        } else {
+            hidden(&events);
         }
-        hidden(&events);
-        assert!(looks().is_empty(), "{name}: the screen gets a moment");
-        STANDS.set(true);
-        e.controls.resume();
-        e.advance_walk(now + QUIET);
-        assert_eq!(looks(), ["Notes: File"], "{name}");
-        assert_eq!(events.take()[0]["shape"], "box", "{name}");
+        // Nobody did the step, so nothing looks and nothing is asked.
+        e.advance_walk(now + AGAIN * 5);
+        assert!(events.take().is_empty() && e.walking(), "{name}");
+        assert_eq!(looked(&e), 1, "{name}");
     }
 }
 
 #[test]
-fn a_look_shows_nothing_if_the_screen_may_have_changed_since() {
+fn the_words_are_enough_when_no_place_is_sure() {
+    for stands in [false, true] {
+        let events = Events::default();
+        let mut e = guide(&events, &[], 1);
+        SEES.set(!stands);
+        STANDS.set(stands);
+        let look = first_look(&mut e, &events);
+        if !stands {
+            // What a real look checks before it hands out a place.
+            e.eyes = Some(|app, place| eyes(app, place).filter(|spot| (spot.stands)()));
+        }
+        say(&mut e, answer(&look["id"], true));
+        let mark = events.take().pop().unwrap();
+        assert_eq!((&mark["shape"], &mark["next"]), (&json!("none"), &json!("guide-1")));
+        assert!(e.walking());
+    }
+}
+
+#[test]
+fn a_look_that_fails_comes_again_while_the_yes_lasts() {
     let events = Events::default();
-    let mut e = engine(&events);
-    walking(&mut e, &events, &LIST);
+    let answers = vec![read("Notes"), step("Open the File menu"), step("Click Export")];
+    let mut e = engine(&events, answers, vec![Ok("Notes"), Err(GONE), Err(GONE), Ok("Notes")]);
+    circled(&mut e, &events);
+    say(&mut e, answer(&json!("guide-1"), true));
+    events.take();
     let mut now = Instant::now() + QUIET;
-    MOVES.set(true);
-    e.advance_walk(now);
-    assert_eq!(looks().len(), 1);
-    MOVES.set(false);
-    STANDS.set(false);
-    for _ in 0..2 {
-        now += LATER * 2;
-        // The press during the look was seen as work first.
+    for tries in 2..=3 {
         e.advance_walk(now);
+        assert!(e.walking(), "{:?}", events.take());
+        assert_eq!(looked(&e), tries);
+        assert!(events
+            .take()
+            .iter()
+            .all(|event| event["type"] != "confirm" && event["type"] != "paused"));
+        // Not at once.
+        e.advance_walk(Instant::now());
+        assert_eq!(looked(&e), tries);
+        now = Instant::now() + AGAIN;
     }
-    now += LATER;
     e.advance_walk(now);
-    assert!(!looks().is_empty());
-    STANDS.set(true);
-    SEES.set(false);
-    now += LATER * 2;
-    e.advance_walk(now);
-    assert_eq!(looks().len(), 1);
-    assert!(events.take().is_empty(), "no circle without a sure place");
-    // It does not look again at once.
-    e.advance_walk(Instant::now());
-    assert!(looks().is_empty());
+    assert_eq!(events.take().last().unwrap()["title"], "Click Export");
 }
 
 #[test]
-fn a_control_in_the_mailbox_stops_the_looking_and_going_on_asks_again() {
+fn a_control_in_the_mailbox_stops_the_looking_and_after_a_pause_the_next_look_asks() {
     let events = Events::default();
-    let mut e = engine(&events);
+    let mut e = guide(&events, &[], 1);
     circled(&mut e, &events);
     // Stop or Pause is on its way. Nothing looks or draws before it is read.
-    let owner = e.task.as_mut().unwrap().live().unwrap().owner.clone();
+    let owner = e.task.as_ref().unwrap().walk.as_ref().unwrap().owner.clone();
     owner.store(true, Ordering::Release);
     input_monitor::act(IN, Some(false));
-    e.advance_walk(Instant::now() + LATER);
+    e.advance_walk(Instant::now() + AGAIN);
     assert!(events.take().is_empty() && e.walk_timeout().is_none());
-    e.accept(control("pause"), &token());
+    say(&mut e, json!({"type":"pause"}));
     let trace = events.take();
     assert_eq!(
         (&trace[0]["type"], &trace[0]["shape"]),
@@ -307,158 +435,186 @@ fn a_control_in_the_mailbox_stops_the_looking_and_going_on_asks_again() {
     );
     assert_eq!((trace.len(), &trace[1]["type"]), (2, &json!("paused")));
     assert!(!e.walking());
-    e.advance_walk(Instant::now() + LATER);
-    e.accept(control("resume"), &token());
+    say(&mut e, answer(&json!("guide-1"), true));
+    e.advance_walk(Instant::now() + AGAIN);
+    assert!(events.take().is_empty());
+    say(&mut e, json!({"type":"resume"}));
     let trace = events.take();
-    assert_eq!((trace.len(), &trace[0]["type"]), (2, &json!("resumed")));
-    let first = trace[1]["id"].clone();
-    assert!(trace[1]["question"].as_str().unwrap().starts_with("Follow along"));
-    // A pause also takes the open question back, and its yes means nothing.
-    e.accept(control("pause"), &token());
-    e.accept(answer(&first, true), &token());
-    assert!(!e.walking());
-    e.accept(control("resume"), &token());
-    e.accept(answer(&first, true), &token());
-    assert!(!e.walking());
-    let next = events.take().pop().unwrap()["id"].clone();
-    e.accept(answer(&next, true), &token());
+    assert_eq!((trace.len(), &trace[0]["type"]), (1, &json!("resumed")));
+    // The step is still the person's.
     assert!(e.walking());
-    assert!(looks().is_empty());
-    e.accept(control("stop"), &token());
+    say(&mut e, answer(&json!("guide-1"), true));
+    e.advance_walk(Instant::now() + QUIET);
+    let ask = asked(&events);
+    assert!(ask["question"].as_str().unwrap().contains("more looks"), "{ask}");
+    assert_eq!(looked(&e), 1);
+    say(&mut e, json!({"type":"stop"}));
     assert_eq!(events.take().last().unwrap()["type"], "stopped");
     assert!(e.task.is_none());
 }
 
 #[test]
-fn private_mode_a_new_mode_and_a_change_end_the_looking() {
+fn private_mode_and_a_change_end_the_looking_and_a_mode_does_not() {
     for (command, last) in [
-        (json!({"dir":"command","type":"private_mode","on":true}), "failed"),
-        (json!({"dir":"command","type":"set_mode","mode":"act"}), "failed"),
+        (json!({"type":"private_mode","on":true}), "failed"),
         (
-            json!({"dir":"command","type":"input_settings","pause_on_input":true,"confirm_risky":true,"confirm_all":true}),
+            json!({"type":"input_settings","pause_on_input":true,"confirm_risky":true,"confirm_all":true}),
             "paused",
         ),
         (
-            json!({"dir":"command","type":"follow_up","task":"t","text":"Another way","steer":true,"ui":["confirm_picture"]}),
+            json!({"type":"follow_up","text":"Another way","steer":true,"ui":["confirm_picture"]}),
             "confirm",
         ),
     ] {
         let events = Events::default();
-        let mut e = engine(&events);
+        let mut e = guide(&events, &[], 1);
         circled(&mut e, &events);
-        e.accept(command, &token());
+        say(&mut e, json!({"type":"set_mode","mode":"act"}));
+        assert!(e.walking() && events.take().is_empty());
+        say(&mut e, command);
         let trace = events.take();
         assert_eq!(trace.last().unwrap()["type"], last);
         assert!(!e.walking());
         if last == "confirm" {
-            // The new words go to the model only after its own question.
-            assert!(e.task.as_ref().unwrap().walk.is_none());
-            assert!(trace.last().unwrap()["question"]
-                .as_str()
-                .unwrap()
-                .contains("Another way"));
+            // The new words go to the model only after its own question, and the old yes is over.
+            let question = trace.last().unwrap()["question"].as_str().unwrap();
+            assert!(question.contains("Another way"), "{question}");
+            let task = e.task.as_ref().unwrap();
+            assert!(task.walk.as_ref().is_none_or(|walk| walk.leave.is_none()));
         }
-        e.advance_walk(Instant::now() + LATER);
-        assert!(looks().is_empty());
+        e.advance_walk(Instant::now() + AGAIN);
+        assert_eq!(looked(&e), 1);
     }
+}
+
+#[test]
+fn a_change_goes_on_from_the_steps_already_shown_after_a_new_look_with_its_own_yes() {
+    let events = Events::default();
+    let mut e = guide(&events, &[step("Click Export")], 2);
+    circled(&mut e, &events);
+    let change = json!({"type":"follow_up","text":"Another way","steer":true,"ui":["confirm_picture"]});
+    say(&mut e, change);
+    let trace = events.take();
+    // The circle belonged to the task as it was.
+    assert_eq!(
+        (&trace[0]["type"], &trace[0]["shape"]),
+        (&json!("guide"), &json!("none"))
+    );
+    say(&mut e, answer(&trace.last().unwrap()["id"], true));
+    let look = asked(&events);
+    assert!(look["question"].as_str().unwrap().contains("more looks"), "{look}");
+    assert_eq!(looked(&e), 1);
+    say(&mut e, answer(&look["id"], true));
+    let last = events.take().pop().unwrap();
+    assert_eq!((&last["n"], &last["title"]), (&json!(2), &json!("Click Export")));
+    let sent = e.scripted.take().unwrap().sent;
+    assert_eq!(sent.len(), 3);
+    assert!(sent[2].wire.contains("Another way") && sent[2].wire.contains("has not said that this step is done"));
 }
 
 #[test]
 fn an_answer_for_a_step_is_no_permission_and_an_old_one_changes_nothing() {
     let events = Events::default();
-    let mut e = engine(&events);
-    listed(&mut e, &events, &LIST);
-    e.accept(answer(&json!("guide-1"), true), &token());
+    let mut e = guide(&events, &[step("Click Export")], 2);
+    first_look(&mut e, &events);
+    say(&mut e, answer(&json!("guide-1"), true));
     assert!(!e.walking() && events.take().is_empty(), "the question is still open");
+    assert_eq!(looked(&e), 0);
+
     let events = Events::default();
-    let mut e = engine(&events);
+    let mut e = guide(&events, &[step("Click Export")], 2);
     circled(&mut e, &events);
     for (id, allow) in [
         ("guide-0", true),
-        ("guide-5", true),
+        ("guide-2", true),
         ("guide-", true),
         ("guide--1", true),
         ("guide-1", false),
         ("guide-99999999999999999999999", true),
     ] {
-        e.accept(answer(&json!(id), allow), &token());
-        assert_eq!(e.task.as_ref().unwrap().walk.as_ref().unwrap().at, 0, "{id}");
+        say(&mut e, answer(&json!(id), allow));
+        assert!(events.take().is_empty(), "{id}");
     }
-    e.accept(answer(&json!("guide-2"), true), &token());
-    e.accept(answer(&json!("guide-1"), true), &token());
-    assert_eq!(e.task.as_ref().unwrap().walk.as_ref().unwrap().at, 2);
+    say(&mut e, answer(&json!("guide-1"), true));
+    assert_eq!(events.take()[0]["acted"], true);
+    // A second press is for a step that is over.
+    say(&mut e, answer(&json!("guide-1"), true));
     assert!(events.take().is_empty());
-    e.accept(answer(&json!("guide-4"), true), &token());
-    assert_eq!(events.take().last().unwrap()["type"], "done");
+    e.advance_walk(Instant::now() + QUIET);
+    assert_eq!(events.take().last().unwrap()["n"], 2);
+    say(&mut e, answer(&json!("guide-1"), true));
+    assert!(events.take().is_empty() && looked(&e) == 2);
 }
 
 #[test]
-fn following_and_its_question_end_by_themselves() {
+fn a_step_that_nobody_does_ends_as_a_question_does() {
     let events = Events::default();
-    let mut e = engine(&events);
+    let mut e = guide(&events, &[], 1);
     circled(&mut e, &events);
-    e.advance_walk(Instant::now() + LIMIT);
+    e.advance_walk(Instant::now() + WAITS);
     let trace = events.take();
     assert_eq!(
         (&trace[0]["shape"], &trace[1]["type"]),
         (&json!("none"), &json!("done"))
     );
-    assert!(e.task.is_none() && looks().is_empty());
-
-    listed(&mut e, &events, &LIST);
-    e.expire_approval(Instant::now() + expiry::LIFETIME);
-    let trace = events.take();
-    assert_eq!(
-        (&trace[0]["type"], &trace[1]["type"]),
-        (&json!("guide"), &json!("done"))
-    );
-    assert!(e.task.is_none());
+    assert_eq!(trace[1]["summary"], END);
+    assert!(e.task.is_none() && looked(&e) == 1);
 }
 
 #[test]
-fn only_the_bars_own_guide_with_a_control_to_find_offers_it() {
-    let plain = ["Click the intended control", "Scroll down", "Click Allow"];
-    for (name, steps, change) in [
-        ("no control", &plain[..], None),
-        ("no approved read", &LIST[..], Some("eyes")),
-        ("another program", &LIST[..], Some("bar")),
+fn an_input_or_an_answer_for_another_app_is_never_done_or_shown() {
+    for bad in [
+        json!({"action":{"version":1,"kind":"click","app":"Notes","x":1,"y":2}}),
+        json!({"app":"Mail","step":{"title":"Click Send"}}),
+        read("Notes"),
     ] {
         let events = Events::default();
-        let mut e = engine(&events);
-        if change == Some("eyes") {
-            e.eyes = None;
-        }
-        e.accept(
-            json!({"dir":"command","type":"start","task":"t","text":"check","mode":"guide"}),
-            &token(),
-        );
-        let mut task = e.task.take().unwrap();
-        task.observation = Some(("Notes".to_owned(), Instant::now()));
-        if change == Some("bar") {
-            e.local_bar = None;
-        }
-        let steps: Vec<_> = steps.iter().map(|step| step.to_string()).collect();
-        assert!(e.walk(&task, &steps).is_none(), "{name}");
+        let mut e = guide(&events, std::slice::from_ref(&bad), 2);
+        circled(&mut e, &events);
+        say(&mut e, answer(&json!("guide-1"), true));
+        events.take();
+        e.advance_walk(Instant::now() + QUIET);
+        let trace = events.take();
+        assert_eq!(trace.last().unwrap()["type"], "failed", "{bad}: {trace:?}");
+        assert!(trace
+            .iter()
+            .all(|event| !matches!(event["type"].as_str(), Some("guide" | "confirm"))));
+        assert!(e.task.is_none() && looked(&e) == 2);
     }
 }
 
 #[test]
-fn the_persons_input_does_not_pause_a_guide_that_follows_along() {
+fn a_key_in_a_title_is_taken_out() {
     let events = Events::default();
-    let mut e = engine(&events);
+    let key = format!("sk-{}", "a1".repeat(24));
+    let mut e = engine(
+        &events,
+        vec![read("Notes"), step(&format!("Paste {key} here"))],
+        vec![Ok("Notes")],
+    );
+    let look = first_look(&mut e, &events);
+    say(&mut e, answer(&look["id"], true));
+    let trace = json!(events.take()).to_string();
+    assert!(trace.contains("Paste") && !trace.contains(&key), "{trace}");
+}
+
+#[test]
+fn the_persons_input_neither_pauses_a_guide_nor_streams() {
+    let events = Events::default();
+    let mut e = guide(&events, &[], 1);
     let mut monitor = Monitor::new(&config());
-    walking(&mut e, &events, &LIST);
+    circled(&mut e, &events);
     for _ in 0..3 {
         input_monitor::act(OUT, None);
         let wait = monitor.timeout(&e).unwrap();
-        assert!(wait >= SHOWN && wait <= LATER, "{wait:?}");
+        assert!(wait >= SHOWN && wait <= WAITS, "{wait:?}");
         monitor.poll(&mut e);
         assert!(e.walking() && !input_monitor::armed());
     }
     assert!(events.take().iter().all(|event| event["type"] != "paused"));
     // The next task is watched like any other.
-    let stop = super::super::super::Message {
-        command: control("stop"),
+    let stop = Message {
+        command: json!({"dir":"command","type":"stop","task":"t"}),
         cancelled: token(),
     };
     monitor.accept(&mut e, stop);

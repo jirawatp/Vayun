@@ -27,7 +27,7 @@ impl Provider {
 pub struct Profile {
     pub provider: Provider,
     /// Its first settings carry the person's language, so a refusal can be about that. OpenRouter's goes with each
-    /// sentence. Gemini and Qwen are not told it.
+    /// sentence. Qwen is not told it.
     pub language_at_setup: bool,
     /// It takes a picture with a sentence. The consent of the connection has to share the screen too: the task's window
     /// and the whole screen each under their own switch.
@@ -64,7 +64,7 @@ impl Profile {
         };
         Self {
             provider,
-            language_at_setup: provider == Provider::OpenAi,
+            language_at_setup: matches!(provider, Provider::Gemini | Provider::OpenAi),
             pictures: true,
             task: true,
             context: provider != Provider::Qwen,

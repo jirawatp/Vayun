@@ -58,7 +58,7 @@ fn synthetic(body: &Value) -> Vec<u8> {
     response(json!({"plan":[
         {"version":1,"kind":"click","app":"Notes","x":2,"y":1},
         {"version":1,"kind":"key","app":"Notes","text":"tab"},
-        {"version":1,"kind":"type","app":"Notes","text":"never-display-input"}
+        {"version":1,"kind":"type","app":"Notes","text":"draft words","title":"Type the first line"}
     ]}))
 }
 
@@ -76,7 +76,8 @@ fn drain(events: &RefCell<Vec<String>>) -> Vec<Value> {
         .take()
         .into_iter()
         .map(|line| {
-            assert!(!line.contains("never-display-input"));
+            // A title says enough, and what would be typed then stays out.
+            assert!(!line.contains("never-display-input") && !line.contains("draft words"));
             parse_json(line.as_bytes()).unwrap()
         })
         .collect()
@@ -103,9 +104,9 @@ fn validate(events: &RefCell<Vec<String>>, task: &str, stopped: bool) {
     }
     assert_eq!(trace.len(), 7);
     for (i, title) in [
-        "Preview a click",
-        "Preview a key press or shortcut",
-        "Preview typing in the focused field",
+        "Notes · click",
+        "Notes · press “tab”",
+        "Notes · type · “Type the first line”",
     ]
     .iter()
     .enumerate()
@@ -239,10 +240,10 @@ fn cancel_response(_: &Value) -> Vec<u8> {
 fn interrupted_before_sending_keeps_the_original_budget() {
     let mut planner = planner::Planner::new(&config(), GOAL).unwrap();
     assert!(planner
-        .dry_fixture(|_| panic!("cancelled before send"), &AtomicBool::new(true))
+        .dry_fixture(None, |_| panic!("cancelled before send"), &AtomicBool::new(true))
         .is_err());
     assert!(planner.editable().is_some());
-    assert!(planner.dry_fixture(synthetic, &AtomicBool::new(false)).is_ok());
+    assert!(planner.dry_fixture(None, synthetic, &AtomicBool::new(false)).is_ok());
 }
 
 #[test]
@@ -342,7 +343,6 @@ fn settings_and_rejections_revoke_the_pending_prompt() {
         json!({"type":"private_mode","on":true}),
         json!({"type":"input_settings","background":true}),
         json!({"type":"input_settings","pause_on_input":false}),
-        json!({"type":"set_mode","mode":"act"}),
         json!({"type":"answer","allow":false,"task":"t"}),
     ] {
         let events = RefCell::default();
@@ -350,6 +350,9 @@ fn settings_and_rejections_revoke_the_pending_prompt() {
         engine.dry_response = Some(|_| panic!("revoked"));
         engine.accept(start("t"), &token());
         let prompt = drain(&events).pop().unwrap();
+        // That is for the next task.
+        engine.accept(json!({"dir":"command","type":"set_mode","mode":"act"}), &token());
+        assert!(drain(&events).is_empty());
         let mut change = change;
         change["dir"] = json!("command");
         if change["type"] == "answer" {

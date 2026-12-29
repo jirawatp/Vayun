@@ -62,6 +62,7 @@ pub mod permissions;
 #[cfg_attr(not(test), allow(dead_code))]
 mod picture;
 pub mod providers;
+mod proxy;
 pub mod remote;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 mod resample;
@@ -71,6 +72,8 @@ pub mod settings;
 pub mod shortcuts;
 #[cfg(any(test, windows))]
 mod speech_resources;
+#[cfg(windows)]
+mod store_app;
 #[cfg(any(test, windows))]
 mod task_policy;
 pub mod tracker;

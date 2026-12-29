@@ -40,7 +40,7 @@ fn engine<'a>(launch: &Invocation, events: &'a Events) -> Engine<impl Fn(String)
     });
     engine.key_available = |_| panic!("a local task has no key");
     if !handed_over {
-        engine.local_bar = Some(Arc::new(|_| panic!("Private mode reads no notes")));
+        engine.local_bar = Some(Arc::new(|_| panic!("no notes before a yes")));
     }
     engine.text_handoff = handed_over;
     engine.one_app = app;
@@ -70,7 +70,7 @@ const PLAIN: [(&str, &str); 2] = [("--local-preview", "guide"), ("--local-act", 
 #[test]
 fn a_confined_text_task_names_its_app_and_ends_on_any_change_of_scope() {
     for (flag, mode) in PLAIN {
-        for control in ["set_mode", "private_mode", "input_settings"] {
+        for control in ["private_mode", "input_settings"] {
             let launch = worker(flag);
             assert!(launch.args[1].starts_with("--private-") && launch.args[2] == APP);
             let events = Events::default();
@@ -92,11 +92,28 @@ fn a_confined_text_task_names_its_app_and_ends_on_any_change_of_scope() {
             assert!(question.starts_with("The task now also says: “Open Mail”."));
             assert!(question.contains(&format!("Private mode: only the selected app “{APP}” is used, and its name goes along.")));
             assert!(question.contains(if mode == "act" { "No screenshots" } else { "No input" }));
+            assert!(send(&mut e, &events, json!({"dir":"command","type":"set_mode","mode":"dry"})).is_empty());
             assert!(e.within_scope(&json!({"version":1,"kind":"read","app":APP,"view":"image"})));
             assert!(!e.within_scope(&json!({"version":1,"kind":"read","app":"Mail","view":"image"})));
-            // Notes never reach this worker, and take the change with them.
+            // The change names Mail, but only the notes of the picked app go along.
             let mut noted = steer;
-            noted["notes"] = json!({"Mail":["a"]});
+            for (notes, count) in [
+                (json!({"Mail":["a"]}), None),
+                (json!({"Mail":["a"], APP:["b", "c"]}), Some(2)),
+            ] {
+                noted["notes"] = notes;
+                let taken = send(&mut e, &events, noted.clone());
+                assert_eq!(taken[0]["state"], "taken");
+                let question = taken.last().unwrap()["question"].as_str().unwrap();
+                match count {
+                    Some(count) => assert!(question.contains(&format!(
+                        "Include {count} saved app note(s) for the selected app “{APP}” with each call"
+                    ))),
+                    None => assert!(!question.contains("note(s)"), "{question}"),
+                }
+            }
+            // One that cannot be read takes the change with it.
+            noted["notes"] = json!({"Mail":["two\nlines"]});
             let refused = send(&mut e, &events, noted);
             assert_eq!(refused[0]["state"], "not_taken");
             assert_eq!(refused[1]["type"], "paused");
@@ -129,7 +146,7 @@ fn a_confined_text_task_takes_no_other_origin_mode_context_or_app() {
             ("mode", json!(if mode == "act" { "guide" } else { "act" })),
             ("mode", json!("dry")),
             ("background", json!(true)),
-            ("notes", json!({"Mail":["a"]})),
+            ("notes", json!({"Mail":["two\nlines"]})),
             ("language", json!("th")),
         ] {
             let mut wrong = start(mode);
@@ -183,7 +200,7 @@ fn plan(body: &Value) -> Vec<u8> {
         json!({"action":{"version":1,"kind":"read","app":APP}})
     } else if rules.contains("Guide the user") {
         assert_eq!(data["recent_steps"][0]["feedback"], "Caption");
-        json!({"app":APP,"guide":[{"kind":"click","target":"File"}]})
+        json!({"app":APP,"step":{"title":"Click File"}})
     } else {
         assert_eq!(data["recent_steps"][0]["feedback"], "Caption");
         json!({"action":{"version":1,"kind":"click","app":APP,"x":3,"y":4}})
@@ -233,11 +250,16 @@ fn a_confined_text_task_asks_for_its_read_and_then_for_its_next_step() {
             if op.data["view"] == "image" && op.data["app"] == APP && op.stream.is_none()));
         task.observation = Some((APP.to_owned(), Instant::now()));
         task.steps = 1;
-        assert_eq!(e.plan(&mut task, Some("Caption"), None, &flag), mode == "act");
+        task.walk = (mode == "guide").then(Default::default);
+        assert!(e.plan(&mut task, Some("Caption"), None, &flag));
         let next = events.take();
         if mode == "guide" {
-            assert_eq!(next.iter().filter(|event| event["type"] == "guide").count(), 1);
-            assert_eq!(next.last().unwrap()["type"], "done");
+            let shown = next.last().unwrap();
+            assert_eq!(
+                (&shown["type"], &shown["title"]),
+                (&json!("guide"), &json!("Click File"))
+            );
+            assert!(next.iter().all(|event| event["type"] != "confirm"));
         } else {
             let click = next.last().unwrap();
             assert_eq!(click["type"], "confirm", "{click}");
@@ -374,11 +396,11 @@ fn a_task_of_another_agent_keeps_to_the_picked_app_and_ends_on_any_change() {
         for control in [
             json!({"type":"private_mode","on":false}),
             json!({"type":"private_mode","on":true}),
-            json!({"type":"set_mode","mode":mode}),
             json!({"type":"input_settings","pause_on_input":true,"background":true}),
         ] {
             let mut e = engine(&handed_over(), &events);
             let ask = asked(&mut e);
+            assert!(send(&mut e, &events, json!({"dir":"command","type":"set_mode","mode":mode})).is_empty());
             let mut control = control;
             control["dir"] = json!("command");
             assert_eq!(send(&mut e, &events, control).last().unwrap()["type"], "failed");
@@ -527,11 +549,18 @@ fn a_private_follow_up_asks_again_with_the_app_and_needs_its_mode() {
             assert_eq!(say(&mut e, answer(&read, false)).unwrap()["type"], "stopped");
             e.dry_response = Some(|_| panic!("nothing was approved"));
         }
-        // Notes never come along, and a change of Private mode ends it for good.
+        // The app's notes come along, counted. A change of Private mode ends it for good.
         let mut noted = follow_up();
-        noted["notes"] = json!({"Mail":["a"]});
+        noted["notes"] = json!({"Mail":["a"], APP:["b"]});
         send(&mut e, &events, choose.clone());
-        assert_eq!(send(&mut e, &events, noted).last().unwrap()["type"], "failed");
+        let ask = send(&mut e, &events, noted).pop().unwrap();
+        let question = ask["question"].as_str().unwrap();
+        assert!(question.starts_with(&format!("Include 1 saved app note(s) for the selected app “{APP}” ")));
+        assert!(question.contains("previous request and summary"));
+        assert_eq!(
+            send(&mut e, &events, answer(&ask, false)).last().unwrap()["type"],
+            "stopped"
+        );
         send(
             &mut e,
             &events,

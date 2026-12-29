@@ -169,6 +169,12 @@ describe("pause, confirm and undo", () => {
     expect(state).toMatchObject({ phase: "confirm", confirm: { id: "c1", question: "Send this reply to Mara?", allow: "Send" } });
   });
 
+  it("shows the model's words for the step after the question", () => {
+    const called = "The model calls this step “Open the File menu”.";
+    const state = reduce(working(), { type: "confirm", task: "t1", id: "c1", question: "Allow this click?", allow: "Allow", called });
+    expect(state.confirm?.question).toBe(`Allow this click? ${called}`);
+  });
+
   it("goes back to thinking once the question is answered", () => {
     const asked = reduce(working(), { type: "confirm", task: "t1", id: "c1", question: "Send?", allow: "Send" });
     const state = reduce(asked, { type: "ui/answer", allow: true });
@@ -508,6 +514,49 @@ describe("a guide that follows along", () => {
     expect(reduce(answered, { type: "done", task: "t1", summary: "Suggestions only.", steps: 1 })).toMatchObject({ phase: "guiding", message: "Suggestions only." });
   });
 
+  describe("one step at a time", () => {
+    const shown = (n: number) => ({ ...listed(n), total: 0 }) as const;
+    const circled = (n: number) => ({ ...shown(n), next: `guide-${n}`, shape: "circle", x: 300, y: 40, w: 72, h: 72 }) as const;
+    const did = (n: number) => ({ ...shown(n), next: `guide-${n}`, acted: true }) as const;
+    const first = (more: OverlayInput[] = []): OverlayState => run([shown(1), circled(1), ...more], submitted("guide"));
+
+    it("keeps a step the person did until the agent names the next one", () => {
+      expect(first()).toMatchObject({ phase: "guiding", guide: { n: 1, shape: "circle" } });
+      const looking = first([did(1), { type: "step", task: "t1", n: 2, title: "Notes", dry: false }, { type: "thinking", task: "t1" }]);
+      expect(looking).toMatchObject({ phase: "guiding", guide: { n: 1, shape: "none" } });
+      const second = run([shown(2), circled(2)], looking);
+      expect(second).toMatchObject({ phase: "guiding", guideIndex: 1, guide: { n: 2, shape: "circle", next: "guide-2" } });
+      expect(second.guides).toHaveLength(2);
+    });
+
+    it("waits for the agent after Next, and answers for the step", () => {
+      expect(guideAnswer(first())).toBe("guide-1");
+      expect(reduce(first(), { type: "ui/guideNext" })).toMatchObject({ phase: "guiding", guide: { n: 1 } });
+    });
+
+    it("ends at once with the agent's words after the last step, and not under a step still to do", () => {
+      const done = { type: "done", task: "t1", summary: "It is exported", steps: 2 } as const;
+      expect(first([did(1), done])).toMatchObject({ phase: "done", message: "It is exported" });
+      expect(first([done])).toMatchObject({ phase: "guiding", message: "It is exported", guide: { n: 1 } });
+    });
+
+    it("asks again between two steps", () => {
+      const asked = first([did(1), { type: "confirm", task: "t1", id: "c1", question: "Look again?", allow: "Allow" }]);
+      expect(asked.phase).toBe("confirm");
+      const next = run([{ type: "ui/answer", allow: true }, shown(2), circled(2)], asked);
+      expect(next).toMatchObject({ phase: "guiding", guide: { n: 2, shape: "circle" } });
+    });
+
+    it("goes on counting after a change of the task", () => {
+      const changed = first([{ type: "ui/steer", text: "As PDF" }, { type: "steer", task: "t1", state: "taken" }]);
+      expect(changed).toMatchObject({ phase: "thinking", guide: null });
+      const next = run([shown(2), circled(2)], changed);
+      expect(next).toMatchObject({ phase: "guiding", guide: { n: 2, shape: "circle" } });
+      expect(next.guides).toHaveLength(1);
+      expect(run([did(2), shown(3)], next)).toMatchObject({ guide: { n: 3 } });
+    });
+  });
+
   it("answers for a step only while the agent follows along", () => {
     expect(guideAnswer(list())).toBeNull();
     expect(guideAnswer(list([followed(1)]))).toBe("guide-1");
@@ -643,7 +692,7 @@ describe("two views: the pill and the panel", () => {
 
   it("keeps the earlier turns of the conversation", () => {
     const state = run([{ type: "ui/open" }, { type: "ui/submit", task: "t2", text: "Now email it", at: 9_000 }], done());
-    expect(state.turns).toEqual([{ request: "Export this report", summary: "Saved it" }]);
+    expect(state.turns).toEqual([{ task: "t1", request: "Export this report", summary: "Saved it" }]);
   });
 
   it("takes a follow-up after a failure too", () => {
@@ -850,6 +899,20 @@ describe("changing course while the task works", () => {
     expect(state.steps).toHaveLength(2); // the history counts steps, not instructions
   });
 
+  it("takes the whole of a spoken sentence as the request itself, and what was typed meanwhile as its changes", () => {
+    const whole: OverlayInput = { type: "steer", task: "t1", state: "taken", whole: true };
+    const state = run([{ type: "ui/steer", text: "Export this report and mail it" }, whole], submitted());
+    expect(state).toMatchObject({ phase: "thinking", request: "Export this report and mail it", steering: null, instructions: [] });
+    const paused = run([{ type: "paused", task: "t1", reason: "Paused", resumable: true }, { type: "ui/steer", text: "All of it" }, whole], submitted());
+    expect(paused).toMatchObject({ phase: "paused", resumeTo: "thinking", request: "All of it" });
+    const typed: OverlayInput[] = [{ type: "ui/steer", text: "Use blue" }, { type: "steer", task: "t1", state: "taken" }];
+    const both = run([...typed, { type: "ui/steer", text: "All of it" }, whole], submitted());
+    expect(both.request).toBe("All of it");
+    expect(both.instructions.map((given) => given.text)).toEqual(["Use blue"]);
+    // Nothing was sent, so nothing is the whole of it.
+    expect(reduce(submitted(), whole).request).toBe("Export this report");
+  });
+
   it("ignores a steer event for another task, or with nothing sent", () => {
     const state = working();
     expect(reduce(state, { type: "steer", task: "t1", state: "taken" })).toBe(state);
@@ -1013,7 +1076,7 @@ describe("changing course while the task works", () => {
     );
     expect(adoptedRequest(state)).toBe("Export this report\n\nChanged while it ran: Not 30, enter 20");
     const next = reduce(state, { type: "ui/submit", task: "t2", text: "Now email it", at: 2_000 });
-    expect(next.turns).toEqual([{ request: adoptedRequest(state), summary: "Timed out" }]);
+    expect(next.turns).toEqual([{ task: "t1", request: adoptedRequest(state), summary: "Timed out" }]);
     expect(adoptedRequest(submitted())).toBe("Export this report");
   });
 });

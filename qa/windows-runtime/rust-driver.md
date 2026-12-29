@@ -47,24 +47,29 @@ The build without `native-runtime` still uses the C# driver.
 |---|---|
 | `hello`, `begin`, `finish`, cancel | As in C#. With `"pixelsOnly":true` in `hello` the session offers and takes no `elements` and no input in a covered window, see [Visible pixels only](visible-pixels.md) |
 | `inspect` | Running apps, windows with one exact title, the windows of one app, a point in a covered window |
-| `capture` | One window, as a PNG |
+| `capture` | One window, or one [whole display](#one-whole-display), as a PNG |
 | `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
+| `execute`, a point of a display | Click, double click and right click on the one window that the app names |
 | `execute`, covered window | Click, double click, right click, scroll and drag, by messages to that window only |
 | `elements` | The controls of a window, the proof that one of them is still the same, and actions on it. The app presses, switches, selects, opens and focuses. It never sets a value or scrolls this way |
 
 The app never sent the rest, so it is not ported: starting programs,
-bringing windows to the front, menus, WPF targets, captures of the whole
-screen, the drawn agent pointer, and the helper processes that watch and
-restart each other.
+bringing windows to the front, menus, WPF targets, one capture of all
+displays together, the drawn agent pointer, and the helper processes that
+watch and restart each other.
 
 ## Differences from the C# driver
 
-**It refuses more.** Unknown always means refuse.
+**It refuses more.** Unknown means refuse, with one exception that is named below.
 
 - A held Ctrl, Alt, Shift or Windows key stops input. C# borrowed the key.
   The driver never releases a key or button it did not press.
-- A window that hides itself from captures gets no picture and no pointer
-  input. A cloaked window gives no picture.
+- A window that is known to hide itself from captures (display affinity) gets
+  no picture, no list of controls and no pointer input. This is the exception:
+  if Windows does not answer that question, nothing is refused. It may not
+  answer for ordinary windows, and it leaves protected content out of every
+  picture itself. A list of controls has no such protection, and C# never
+  asked. A cloaked window gives no picture.
 - A window that moved or changed its size during a gesture stops it. C#
   followed the window. A window with another scale than in its picture gets no
   pointer input either.
@@ -79,8 +84,8 @@ restart each other.
   no drag.
 - Rights are tested again directly before the first event.
 - A click or a key goes only to a control of the approved window's own process.
-  Store apps such as Calculator show another process inside their frame, so
-  they can be read and not used. C# looked only at the window.
+  C# looked only at the window. The one window with two programs that can be
+  used is the frame of a [store app](#store-apps).
 
 **It fails differently.**
 
@@ -103,7 +108,8 @@ restart each other.
   left the window's input queue, the clean-up counts as failed too, and only a
   new driver process gets more work.
 - A refusal before the first event is an error. The app still tells the
-  person that input may have been sent, as before.
+  person that input may have been sent, as before. In a task that started in
+  Background mode it reads the window again and asks again.
 
 **It looks different.**
 
@@ -134,6 +140,7 @@ that they were skipped and return.
 | Ways to read | Direct tasks, one approval for several pictures, a first question, a locator, Private mode |
 | Located button | One click for one approval. Three clicks of a watched button through one driver, each with a new picture |
 | Covered window | The same gestures for a window under another one. The window in front, the pointer and the buttons did not change |
+| A step that takes over | The covered window came forward and got a click as the window in front. The other window then had the focus again, after one request. The first window was read behind it once more, with the title it had by then. A window that had closed did not come forward |
 | Stop in a drag, in front | One press and one release, not at the end point, and no button left down |
 | Stop in a drag, covered | One press, no release, one request to drop it, and the window no longer holds the mouse |
 | Driver ended in a drag | The same, from the app |
@@ -203,14 +210,53 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target with `native-runtime` | Passed |
 | Clippy, Windows GNU target without it, and Linux | Passed |
-| Application library under Wine | 2,224 passed, 26 ignored |
-| Application library on Linux | 1,421 passed, 7 ignored |
-| Script tests | 426 run, 7 skipped, none failed |
+| Application library under Wine | 2,526 passed, 26 ignored |
+| Application library on Linux | 1,530 passed, 7 ignored |
+| Script tests | 427 run, 7 skipped, none failed |
 
 The numbers are of the build that has the driver, the lists of controls, the
-local tools and visible pixels only together. The tests share one display, so a
-full run takes several minutes and a loaded PC can need a second try for tests
-that ran out of time.
+local tools, visible pixels only, the whole screen, store apps and work beside
+the person together. The tests share one display, so a full run takes several
+minutes and a loaded PC can need a second try for tests that ran out of time.
+
+## Store apps
+
+Calculator, Settings and other store apps show a window of their own process
+inside a frame that belongs to `ApplicationFrameHost.exe`. The approval names
+the frame. The app inside counts as part of it only if all of this is true:
+
+- the frame has the class `ApplicationFrameWindow`, and its process is the
+  `ApplicationFrameHost.exe` of the Windows system folder, by its full path;
+- exactly one visible window of the class `Windows.UI.Core.CoreWindow` lies
+  directly in the frame, and it belongs to another process.
+
+A picture remembers which window and which process that was, with the time the
+process started. A click from the picture, and every check before an input,
+needs the same frame and the same app again. So does a background task before
+it brings its window forward, and when it reads that window again later. The
+rights of both processes are tested. Any other window with two processes stays
+refused, and so does a third program inside the frame. The app and the driver
+each look for themselves ([`store_app.rs`](../../src-tauri/src/store_app.rs),
+[`whole.rs`](../../src-tauri/src/desktop_driver/directory/whole.rs)).
+
+One case stays refused that C# allowed: a gesture in a covered store app while
+another store app is in front, because one process owns both frames.
+
+## One whole display
+
+For a read without an app the driver takes one display, by the name Windows
+has for it. C# took all displays as one picture. The reply names a display and
+no window, so it never counts as the picture of an app.
+
+A click from such a picture names the window and the process that the app
+found at the point and showed in its question. The driver sends it only if all
+of this is still true: the displays are as they were in the picture, the window
+at that point is that one, both it and the program in front may get input from
+the app, it does not hide itself from captures, and no other program holds the
+mouse. The window need not be in front and is not brought there. Before that
+the app compares the pixels around the point with those of a new picture. See
+[`capture/display.rs`](../../src-tauri/src/desktop_driver/capture/display.rs) and
+[`input/pointer.rs`](../../src-tauri/src/desktop_driver/input/pointer.rs).
 
 ## What needs real Windows
 
@@ -218,10 +264,12 @@ No speed, memory or size was measured on Windows, and nothing was compared
 with the C# driver side by side. The Phase 2 gate stays open.
 
 1. **Pictures.** First the [hosted check](#the-hosted-check). It covers one
-   plain window at 100%, and whether Windows says of an ordinary window that it
-   [allows pictures](driver-cases.md#what-real-windows-can-do-differently-from-wine).
+   plain window at 100%, and whether Windows says anything about an ordinary
+   window that [allows pictures](driver-cases.md#what-real-windows-can-do-differently-from-wine).
    Then: maximized, snapped, borderless and store apps, mixed scaling,
    Windows 10 and 11, no graphics card, remote desktop, HDR.
+   Calculator and Settings: read, click, type and scroll, in front and
+   covered. The tests build such a frame from two ordinary programs.
 2. **Time.** Read, picture and click must fit in the one second a watched
    button allows. Compare `--probe-driver` with the last C# build.
 3. **Input in front.** Swapped buttons, first of all in a drag. Displays left
@@ -239,7 +287,12 @@ with the C# driver side by side. The Phase 2 gate stays open.
    security software objects to one unsigned program that captures and clicks.
 7. **The capture border.** Shown for a moment, never in the picture, gone
    after a stop.
-8. **The area mode.** The [click benchmark](../live/click_bench/README.md#in-the-windows-app)
+8. **A whole display.** Read it without an app, with one and with two displays
+   and different scaling. Click Start, an icon near the clock, the hidden
+   icons and an icon on the desktop. The question must name `explorer` and the
+   part of Windows. Open a menu or let a message appear over the point before
+   the yes: no click. Vayun's own windows must be missing in the picture.
+9. **The area mode.** The [click benchmark](../live/click_bench/README.md#in-the-windows-app)
    from the bar: clicks a minute, the age of the pictures, the border of the
    stream around the display, and one end each by mouse, key, Esc and another
    app in front.

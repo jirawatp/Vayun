@@ -19,7 +19,7 @@ use super::{
 };
 use crate::accessibility::{Call, Door};
 use crate::desktop_driver::{
-    directory::{identity::Window, system::Hwnd},
+    directory::{system::Hwnd, whole::Whole},
     request::{LastInput, Request},
     screen::{require_awake, require_interactive, Desktop, Rect},
     wire::{Code, Failure, Result},
@@ -71,7 +71,7 @@ const NOT_ANSWERED: Failure = Failure::new(
 const REPLACED: Failure = unavailable("another action took the mouse in this window");
 
 /// Everything that must still be true directly before a message.
-pub(super) fn guard(world: &World, root: &Window, to: &Recipient, owner: &Owner, request: &Request) -> Result<()> {
+pub(super) fn guard(world: &World, root: &Whole, to: &Recipient, owner: &Owner, request: &Request) -> Result<()> {
     request.check()?;
     root.validate()?;
     to.check(&*world.win)?;
@@ -103,7 +103,7 @@ pub(super) struct Press {
 
 pub(super) struct Pair<'a> {
     world: &'a World,
-    root: &'a Window,
+    root: &'a Whole,
     source: Recipient,
     owner: &'a Owner,
     sent: &'a mut Sent,
@@ -139,7 +139,7 @@ pub(super) struct Pair<'a> {
 impl<'a> Pair<'a> {
     pub(super) fn new(
         world: &'a World,
-        root: &'a Window,
+        root: &'a Whole,
         source: Recipient,
         owner: &'a Owner,
         sent: &'a mut Sent,
@@ -378,7 +378,7 @@ impl<'a> Pair<'a> {
         }
         let loan = Loan {
             window: self.source.hwnd,
-            pid: self.root.pid(),
+            pid: self.source.pid,
             thread: self.source.thread,
             button: (!neutral).then_some(self.press.button),
         };
@@ -404,7 +404,7 @@ impl<'a> Pair<'a> {
         request.sending()?;
         let limit = ms(600).min(request.remaining().saturating_sub(ms(120)));
         let mut stop = || guard(self.world, self.root, &self.source, self.owner, request);
-        self.shield = Some(self.world.helpers.shield(self.root, limit, &mut stop)?);
+        self.shield = Some(self.world.helpers.shield(self.root.window(), limit, &mut stop)?);
         self.sent.shielded = true;
         self.validate(request)?;
         self.first_hit()
@@ -854,7 +854,7 @@ impl<'a> Pair<'a> {
         receiver.check(self.win())?;
         let loan = Loan {
             window: receiver.hwnd,
-            pid: self.root.pid(),
+            pid: receiver.pid,
             thread: receiver.thread,
             button: None,
         };
@@ -872,7 +872,7 @@ impl<'a> Pair<'a> {
     fn owns_nested(&mut self, window: Hwnd) -> bool {
         let win = self.win();
         win.exists(window)
-            && win.owner(window) == (self.root.pid(), self.source.thread)
+            && win.owner(window) == (self.source.pid, self.source.thread)
             && !win.visible(window)
             && !win.inside(self.root.hwnd(), window)
             && win.foreground().is_some_and(|front| front != self.root.hwnd())
@@ -898,7 +898,7 @@ impl<'a> Pair<'a> {
         {
             return;
         }
-        if win.owner(window) != (self.root.pid(), self.source.thread)
+        if win.owner(window) != (self.source.pid, self.source.thread)
             || !win.exists(window)
             || !win.post(window, message(WM_KEYUP, ESCAPE, 0xc001_0001_u32 as i32 as isize))
         {
@@ -943,7 +943,7 @@ pub(super) struct Notch {
 
 pub(super) fn wheel(
     world: &World,
-    root: &Window,
+    root: &Whole,
     source: &Recipient,
     owner: &Owner,
     sent: &mut Sent,
@@ -970,7 +970,7 @@ pub(super) fn wheel(
         request.sending()?;
         let plan = Loan {
             window: source.hwnd,
-            pid: root.pid(),
+            pid: source.pid,
             thread: source.thread,
             button: None,
         };
@@ -995,7 +995,7 @@ pub(super) fn wheel(
 
 fn turn_wheel(
     world: &World,
-    root: &Window,
+    root: &Whole,
     source: &Recipient,
     sent: &mut Sent,
     notch: &Notch,

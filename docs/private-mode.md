@@ -34,14 +34,17 @@ Vayun checks the app in each of them against your pick, letter for letter. This 
 can save, on this PC or elsewhere, for tasks from the bar and from another agent through MCP:
 
 - **The first question names the app** and says that its name goes to the model. For a hosted model it also names
-  the provider and the model. No list of apps and no saved notes go along. A task from the bar that goes on from
+  the provider and the model. No list of apps goes along, and of your [saved notes](using.md#notes-for-one-app) only
+  those for the picked app, whatever else the request names. The question says how many. A task from the bar that goes on from
   the one just finished sends the previous request and its summary, and the question says so.
 - **Each look asks again.** It takes the picked app only. If another app is in front, the look fails. A hosted
   model that accepts images gets that window as a picture, and so does a local one in Act from the bar or in
   a background window. Any other model gets the controls of that window
-  [as text](privacy.md#text-of-a-window-for-models-without-pictures). A Dry run looks at nothing.
+  [as text](privacy.md#text-of-a-window-for-models-without-pictures). In a guide one yes covers up to 16 looks at the
+  picked app within five minutes, as its question says. A Dry run looks at it once at most.
 - **A step for another app is refused**, and it is not shown. A plan with one such step is refused whole.
-- **Background input and Background mode work here too.** They use only a window of the picked app.
+- **Background input and Background mode work here too.** They use only a window of the picked app. In Background
+  mode a step may ask to take over your mouse and keyboard, and brings only that window forward.
 - **No realtime task model runs.** Qwen Omni and Streaming are set aside, and the chat model saved in
   Settings → Models takes the task. The first question names it.
 - **Turning Private mode on, or picking another app, ends the running task.**
@@ -64,4 +67,5 @@ LM Studio model. See [what goes where](privacy.md#window-pictures-for-hosted-mod
 - **What the shared app shows goes to the model**, including anything from another app that it displays, such
   as a pasted screenshot or a quoted message.
 - **Guide mode can place a circle off its target**, because Guide circles use whole-screen coordinates and
-  Private mode refuses whole-screen screenshots.
+  Private mode refuses whole-screen screenshots. The Windows build without Python is not affected: a circle there comes
+  from the look at the picked app's own window.

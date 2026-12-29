@@ -337,7 +337,7 @@ struct Display {
 }
 
 /// The display that shows the whole area, or `None`.
-fn display_of(area: Rect) -> Option<(HMONITOR, Rect)> {
+pub(in crate::desktop_driver) fn display_of(area: Rect) -> Option<(HMONITOR, Rect)> {
     let [width, height] = area.size()?.map(|side| (side / 2) as i32);
     let centre = POINT {
         x: area.left + width,

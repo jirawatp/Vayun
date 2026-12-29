@@ -30,8 +30,11 @@ use windows_sys::Win32::{
     },
 };
 
+mod beside;
 mod controls;
 mod lists;
+mod screen;
+mod takeover;
 
 const LONG: Duration = Duration::from_secs(30);
 const PROFILE: DirectedProfile = DirectedProfile::Mcp;
@@ -69,13 +72,14 @@ struct Scene {
 
 impl Scene {
     fn open(covered: bool) -> Option<Self> {
+        Self::with("app", covered)
+    }
+
+    fn with(role: &str, covered: bool) -> Option<Self> {
         real_input().then(|| {
             let alone = Alone::wait();
-            // Wine counts a window that appears under the pointer as input. The
-            // shield of a drag is one.
-            // SAFETY: plain values.
-            unsafe { SetCursorPos(5, 5) };
-            let mut app = Program::named("app");
+            pointer_away();
+            let mut app = Program::named(role);
             assert_eq!(app.ask("picture 7"), "1");
             let mut scene = Self {
                 desktop: Desktop::new(Path::new("not used")),
@@ -101,6 +105,7 @@ impl Scene {
     fn again<T>(&mut self, mut act: impl FnMut(&mut Self) -> Result<T>) -> T {
         let end = Instant::now() + LONG;
         loop {
+            pointer_away();
             let front = self.cover.as_mut().unwrap_or(&mut self.app);
             front.ask("front");
             self.settled();
@@ -155,9 +160,16 @@ impl Scene {
             None => json!({"version": 1, "kind": "read"}),
         };
         self.again(|scene| {
+            // The questions before a step without a name look at the screen.
+            if read.get("app").is_none() {
+                scene.desktop.ask_screen()?;
+            }
             let shown = scene.perform(&read)?;
             assert_eq!(shown[1]["type"], "image");
             scene.settled();
+            if read.get("app").is_none() {
+                scene.desktop.under(action)?;
+            }
             scene.perform(action)?;
             Ok(scene.settled())
         })
@@ -259,6 +271,14 @@ fn children(of: u32) -> Vec<String> {
     found
 }
 
+/// Far from every window of these tests. Wine counts a window that appears
+/// under the pointer as input, and the shield of a drag is one. On a loaded PC
+/// a move of the test before this one can still arrive and has to be undone.
+fn pointer_away() {
+    // SAFETY: plain values.
+    unsafe { SetCursorPos(5, 5) };
+}
+
 fn pointer() -> [i32; 2] {
     let mut at = POINT::default();
     // SAFETY: one exclusive buffer.
@@ -320,7 +340,7 @@ fn the_window_in_front_gets_every_kind_of_approved_input() {
     ];
     assert_eq!(scene.send(&chord), keys);
 
-    // Without a name the same window is asked for in pixels of the screen.
+    // Without a name the whole screen is shown, and points are its pixels.
     let bare = json!({"version": 1, "kind": "click", "x": AT[0] + 50, "y": AT[1] + 60});
     assert_eq!(scene.send(&bare), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"]);
     let point = json!({"version": 1, "kind": "point", "x": AT[0] + 33, "y": AT[1] + 44});
@@ -337,6 +357,50 @@ fn the_window_in_front_gets_every_kind_of_approved_input() {
     scene.desktop.retire();
     assert!(driver != 0 && ended(driver));
     assert_eq!(scene.desktop.connect(&scene.cancel).err(), Some(RESTARTING));
+}
+
+/// Calculator and Settings: a frame, and in it the window of another program.
+#[test]
+fn a_store_app_is_clicked_through_its_frame_and_nothing_else_there_is() {
+    for covered in [false, true] {
+        let Some(mut scene) = Scene::with("frame", covered) else {
+            return;
+        };
+        let mut inner = Program::start(&format!("content {}", scene.app.number()));
+        let mut guest = Program::start(&format!("guest {}", scene.app.number()));
+        let picture = scene.picture();
+        let click = |x, y| json!({"x": x, "y": y});
+        let app = scene.action("click", click(50, 100));
+        let lines = scene.again(|scene| {
+            inner.seen();
+            scene.perform(&picture)?;
+            scene.settled();
+            scene.perform(&app)?;
+            Ok(scene.settled())
+        });
+        assert_eq!(lines, [""; 0], "the frame gets nothing");
+        assert_eq!(inner.seen(), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"], "{covered}");
+        // The title belongs to the frame.
+        let title = scene.action("click", click(50, 20));
+        assert_eq!(scene.send(&title), ["0x201 0x1 50,20 10", "0x202 0x0 50,20 00"]);
+        // A window of a third program in the same frame.
+        let other = scene.action("click", click(250, 20));
+        scene.again(|scene| {
+            scene.perform(&picture)?;
+            assert!(scene.perform(&other).is_err());
+            assert_eq!(scene.settled(), [""; 0]);
+            Ok(())
+        });
+        assert_eq!(guest.seen(), [""; 0]);
+        // Another app in the same place is not the one of the picture.
+        scene.again(|scene| {
+            scene.perform(&picture)?;
+            inner = Program::start(&format!("content {}", scene.app.number()));
+            assert!(scene.perform(&app).is_err());
+            Ok(())
+        });
+        assert_eq!(inner.seen(), [""; 0]);
+    }
 }
 
 #[test]
@@ -402,7 +466,12 @@ fn every_way_to_read_the_window_in_front_is_answered() {
         scene.desktop.first_image(first, &scene.cancel)
     });
     assert_eq!(size(first, &app), whole);
-    let private = scene.again(|scene| Desktop::policy_image(Path::new("not used"), &app, &picture, &scene.cancel));
+    let private = scene.again(|scene| {
+        let mut closed = Desktop::with_door(Path::new("not used"), Door::Closed);
+        closed
+            .private_image(&app, &picture, &scene.cancel)
+            .map(|(_, image)| image)
+    });
     assert_eq!(size(private, &app), whole);
     let click = scene.action("click", json!({"x": 50, "y": 60}));
     let lines = scene.again(|scene| {

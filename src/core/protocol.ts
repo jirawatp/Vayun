@@ -48,11 +48,11 @@ export type AgentEvent =
       h: number;
       label: string;
       /**
-       * The agent follows along. The event then stands for step `n` that is already in the list, its place is in the
+       * The agent follows along. The event then stands for step `n` that is already on screen, its place is in the
        * pixels of the main screen, and an `answer` to this id says the person is done with the step.
        */
       next?: string;
-      /** The agent saw the person do step `n`: the list goes on by itself. */
+      /** The person did step `n`: the guide goes on by itself, or with the step that the agent names next. */
       acted?: true;
     }
   /**
@@ -61,6 +61,8 @@ export type AgentEvent =
    * overlay can refuse to allow it. `screen_text` is text read from the person's window in the area, and
    * `target` the assistant's own words for what it will click; each is left out when it breaks its limits, and
    * `preview` is then the empty string too, so the question cannot be allowed without what it says is shown.
+   * `called` is a sentence with the model's words for the step. It comes apart from a question that the MCP client's
+   * form may show too, because only the panel here shows those words. It is left out when it is too long.
    */
   | {
       type: "confirm";
@@ -68,6 +70,7 @@ export type AgentEvent =
       id: string;
       question: string;
       allow: string;
+      called?: string;
       client_form?: true;
       preview?: string;
       screen_text?: string[];
@@ -95,9 +98,10 @@ export type AgentEvent =
   /**
    * What became of a new instruction sent while the task runs (`follow_up`): `taken` by the agent, which reads it
    * before its next step, and any question then open was withdrawn, answered no; `read` once the agent has it;
-   * `not_taken` when this agent cannot change course mid-task, and the task goes on as it was.
+   * `not_taken` when this agent cannot change course mid-task, and the task goes on as it was. `whole`: the task had
+   * begun on a sentence's first words, and these are the whole of it, so they are its request and no change of it.
    */
-  | { type: "steer"; task: string; state: SteerState }
+  | { type: "steer"; task: string; state: SteerState; whole?: true }
   /**
    * The model this run of the task asks: `brain` when it is the Qwen Omni realtime brain the person chose in Settings,
    * otherwise the configured provider/model. Sent once as each run begins; the panel shows it as a small label.
@@ -160,6 +164,8 @@ export type AgentCommand =
       /** What the task asked and how it ended, for a bridge that has no memory of it. */
       previous_request?: string;
       previous_summary?: string;
+      /** The stopped task it goes on from: after a stop the next request has an id of its own. */
+      previous_task?: string;
       /** Typed while the task ran: a new instruction for that run, which the bridge never starts a run for. */
       steer?: true;
       /** As on `start`: the first words of a sentence still being said. */
@@ -276,6 +282,8 @@ export function isPreviewDataUrl(value: unknown): value is string {
 export const SCREEN_TEXT_MAX_LINES = 8;
 export const SCREEN_TEXT_MAX_CHARS = 80;
 export const TARGET_MAX_CHARS = 200;
+/** A title has at most 160 characters, and the sentence around it says whose words they are. */
+const CALLED_MAX_CHARS = 240;
 
 /** Characters as the bridge counts them: code points, not UTF-16 units. */
 const chars = (text: string): number => [...text].length;
@@ -294,8 +302,13 @@ export function isTarget(value: unknown): value is string {
   return typeof value === "string" && chars(value) <= TARGET_MAX_CHARS;
 }
 
+/** What the model calls a step, in one sentence. */
+function isCalled(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && chars(value) <= CALLED_MAX_CHARS;
+}
+
 /** The one event type each optional mark belongs to; anything but `true` is left out. */
-const MARKS = { early: "voice_request", withdrawn: "stopped", acted: "guide" } as const;
+const MARKS = { early: "voice_request", withdrawn: "stopped", acted: "guide", whole: "steer" } as const;
 
 function keepMarks(event: Record<string, unknown>, json: Record<string, unknown>): void {
   for (const [mark, type] of Object.entries(MARKS)) if (event["type"] === type && json[mark] === true) event[mark] = true;
@@ -326,6 +339,7 @@ export function parseEvent(line: string): AgentEvent | null {
     if (json["client_form"] === true && !("preview" in json || "screen_text" in json || "target" in json)) {
       event["client_form"] = true;
     }
+    if (isCalled(json["called"])) event["called"] = json["called"];
     // A picture that was sent stays a picture question even when it may not be shown: "" marks it missing.
     if ("preview" in json) event["preview"] = isPreviewDataUrl(json["preview"]) ? json["preview"] : "";
     // Text that was sent but breaks its limits is not "no text": the question says it is shown, so it is a

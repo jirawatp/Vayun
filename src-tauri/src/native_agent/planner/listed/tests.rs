@@ -118,6 +118,7 @@ fn a_list_goes_with_one_request_and_a_step_keeps_what_it_was_for() {
         // Its check is proposed here, without a request.
         let check = planner.verification("Clicked", &AtomicBool::new(false));
         assert_eq!(action(check)["view"], "tree");
+        assert_eq!(planner.remaining, MAX_TURNS - 2, "both requests, and no look");
         let (done, body) = step(&mut planner, Some(LATER), json!({"done":"Saved"}));
         assert!(matches!(done, Ok(Turn::Done(_))), "{args:?}");
         let (_, request) = parts(&body);
@@ -278,15 +279,18 @@ fn a_model_without_lists_can_name_no_control() {
 }
 
 #[test]
-fn a_guide_reads_the_list_once_and_its_rules_say_so() {
+fn a_guide_gets_a_list_for_each_step_and_its_rules_say_so() {
     let mut planner = planner(&["--local-preview"]);
     planner.enable_guide();
     let (first, body) = step(&mut planner, None, read_notes());
     assert_eq!(action(first)["view"], "tree");
     assert!(!parts(&body).0.contains("caption"));
-    let steps = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
-    let (shown, body) = step(&mut planner, Some(FORM), steps);
-    assert!(matches!(shown, Ok(Turn::GuidePlan(steps)) if steps.len() == 2));
+    let next = json!({"app":"Notes","step":{"title":"Click Save","element":2}});
+    let (shown, body) = step(&mut planner, Some(FORM), next);
+    let Ok(Turn::GuideStep(shown)) = shown else {
+        panic!("no step")
+    };
+    assert_eq!((shown.title.as_str(), shown.place), ("Click Save", Place::Element(2)));
     let (rules, request) = parts(&body);
     // Every sentence about a caption has one about the list in its place.
     assert!(
@@ -294,13 +298,15 @@ fn a_guide_reads_the_list_once_and_its_rules_say_so() {
         "{rules}"
     );
     assert_eq!(request["window"], FORM);
+    assert_eq!(planner.step_followed().unwrap()["view"], "tree");
 }
 
 #[test]
-fn pictures_dry_runs_and_other_workers_get_no_lists() {
+fn pictures_and_other_workers_get_no_lists() {
     for args in [
         &["--local-act"][..],
         &["--local-preview"],
+        &["--local-dry"],
         &["--handoff-text"],
         &[BAR],
         &[HANDOFF_MULTI_EDITOR],
@@ -308,8 +314,7 @@ fn pictures_dry_runs_and_other_workers_get_no_lists() {
         assert!(works_with(&launch(args)), "{args:?}");
     }
     for args in [
-        &["--local-dry"][..],
-        &["--local-visual"],
+        &["--local-visual"][..],
         &["--restricted"],
         &["--fake"],
         &["--cloud-bar"],
@@ -320,10 +325,6 @@ fn pictures_dry_runs_and_other_workers_get_no_lists() {
     ] {
         assert!(!works_with(&launch(args)), "{args:?}");
     }
-    let dry = Planner::new(&launch(&["--local-dry"]), "Save the note")
-        .unwrap()
-        .enable_lists();
-    assert!(dry.is_err());
     let mut late = planner(&["--local-act"]);
     action(step(&mut late, None, read_notes()).0);
     assert!(late.enable_lists().is_err());

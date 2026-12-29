@@ -159,6 +159,9 @@ pub struct VoiceKey {
     pub variables: Vec<&'static str>,
     /// Demo runs no model, so cloud voice is off in it whatever key there is.
     pub demo: bool,
+    /// This build gets a task ready before the sentence ends. Settings offers it on Windows only when it is said here.
+    #[serde(rename = "earlyStart")]
+    pub early_start: bool,
 }
 
 pub fn key(
@@ -187,6 +190,7 @@ fn key_status(source: VoiceSource, settings: &Settings, missing: Vec<&'static st
         state,
         variables,
         demo: settings.model.is_demo(),
+        early_start: cfg!(all(windows, feature = "native-runtime")),
     }
 }
 

@@ -33,7 +33,15 @@ fn set_mode(mode: &str, background: bool) -> String {
     json!({"dir":"command","type":"set_mode","mode":mode,"background":background}).to_string()
 }
 
+/// The worker without the argument for numbers beside pictures, which has a test of its own.
 fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, vars: Vars<'_>) -> Route {
+    whole(route, saved, command, pending, vars).map(|mut launch| {
+        launch.args.retain(|arg| arg != NUMBERS);
+        launch
+    })
+}
+
+fn whole(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, vars: Vars<'_>) -> Route {
     route(&Ask {
         dir: Path::new("app"),
         saved,
@@ -43,23 +51,30 @@ fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, v
         voiced: false,
         var: &|name| {
             vars.iter()
+                .chain(&[SEARCH_OFF])
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| OsString::from(*value))
         },
     })
 }
 
-/// The arguments without the one for lists, which has a test of its own.
+/// The search on this PC is on without a variable and adds one argument. It has a test of its own.
+const SEARCH_OFF: (&str, &str) = ("VAYUN_NATIVE_LOCATOR", "0");
+
+/// The arguments without the ones for lists and for taking over, which have tests of their own.
 fn args(route: Route) -> Vec<String> {
     let launch = route.expect("a worker");
     assert!(launch.program.as_os_str().is_empty(), "never a process");
     assert_eq!(launch.args[0], "--native-agent");
     let lists = launch.args.iter().filter(|arg| *arg == LISTS).count();
     assert!(lists <= 1 && !launch.args.iter().any(|arg| arg == "--hosted-pictures" && lists > 0));
-    launch.args[1..].iter().filter(|arg| *arg != LISTS).cloned().collect()
+    let apart = |arg: &&String| *arg != LISTS && *arg != TAKE_OVER;
+    launch.args[1..].iter().filter(apart).cloned().collect()
 }
 
 const LISTS: &str = "--window-controls";
+const TAKE_OVER: &str = "--may-take-over";
+const NUMBERS: &str = "--picture-controls";
 
 fn steps(ask: &Ask<'_>) -> Route {
     drive(
@@ -129,7 +144,6 @@ fn idle_voice_settings_and_the_saved_mode_never_change_a_typed_task() {
     }
 }
 
-// The locator takes typed words only. `bar_worker` tells them by the microphone.
 #[test]
 fn a_request_beside_a_conversation_is_checked_as_a_spoken_one() {
     let settings = saved("ollama/qwen3-vl:4b");
@@ -217,14 +231,14 @@ fn a_hosted_model_gets_window_pictures_unless_the_launcher_turns_them_off() {
         cases.extend([(bar as Pick, saved(model)), (handoff, saved(model))]);
     }
     for (take, settings) in cases {
-        for (mode, sees) in [("act", true), ("guide", true), ("dry", false)] {
+        for mode in ["act", "guide", "dry"] {
             let marked = |vars: &[(&str, &str)]| {
                 let args = args(pick(take, &settings, &start(mode), None, vars));
                 args.iter().filter(|arg| *arg == "--hosted-pictures").count()
             };
             // The saved model decides. No variable is needed, and 1 changes nothing.
-            assert_eq!(marked(&[]), usize::from(sees), "{mode}");
-            assert_eq!(marked(&[(NAME, "1")]), usize::from(sees), "{mode}");
+            assert_eq!(marked(&[]), 1, "{mode}");
+            assert_eq!(marked(&[(NAME, "1")]), 1, "{mode}");
             for off in ["0", "", "true"] {
                 assert_eq!(marked(&[(NAME, off)]), 0, "{mode} {off}");
             }
@@ -289,15 +303,72 @@ fn a_task_that_does_not_pause_on_input_only_gains_a_marker() {
     }
 }
 
+/// The rule of `Gate.check`: never while input goes directly to controls. And
+/// only for Background mode of the bar, whichever model runs it.
 #[test]
-fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task_in_front() {
+fn only_background_mode_of_the_bar_may_ask_to_take_over() {
+    let live = Settings {
+        task_model: TaskModel::QwenOmni,
+        ..saved("openai/offline-check")
+    };
+    let everyone = [saved("ollama/qwen3-vl:4b"), saved("ollama/llama3.2"), live]
+        .into_iter()
+        .chain(elsewhere());
+    let act = set_mode("act", false);
+    let behind = set_mode("act", true);
+    for on in everyone {
+        for (private_mode, pause_on_input) in [(false, true), (false, false), (true, true)] {
+            let beside = Settings {
+                private_mode,
+                private_app: private_mode.then(|| "Notes".into()),
+                pause_on_input,
+                ..on.clone()
+            };
+            let direct = Settings {
+                background_input: true,
+                ..beside.clone()
+            };
+            for (route, settings, command, pending, may) in [
+                (bar as Pick, &beside, covered(), None, true),
+                (bar, &beside, follow_up(), Some(behind.as_str()), true),
+                (bar, &beside, start("act"), None, false),
+                (bar, &beside, follow_up(), Some(act.as_str()), false),
+                (bar, &beside, start("guide"), None, false),
+                (bar, &direct, covered(), None, false),
+                (bar, &direct, start("act"), None, false),
+                (handoff, &beside, start("act"), None, false),
+                (handoff, &direct, start("act"), None, false),
+            ] {
+                let Ok(launch) = pick(route, settings, &command, pending, &[]) else {
+                    // Some models take no follow-up in Private mode. The others must be there.
+                    assert!(
+                        command["type"] == "follow_up" || private_mode,
+                        "{command} {}",
+                        settings.model.model
+                    );
+                    continue;
+                };
+                let found = launch.args.iter().filter(|arg| *arg == TAKE_OVER).count();
+                assert_eq!(found, usize::from(may), "{command} {:?}", launch.args);
+                let kind = native_agent::kind_of(&launch);
+                assert!(!kind.args.iter().any(|arg| arg == TAKE_OVER), "{:?}", launch.args);
+                assert_eq!(launch.args.contains(&"--no-pause-on-input".to_owned()), !pause_on_input);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_model_that_sees_pictures_hears_of_the_local_tools_unless_the_launcher_turns_them_off() {
     const ON: (&str, &str) = ("VAYUN_NATIVE_LOCATOR", "1");
     let marked = |args: &[String]| args.last().is_some_and(|arg| arg == locator::PLANNER);
     let live = Settings {
         task_model: TaskModel::QwenOmni,
         ..saved("openai/offline-check")
     };
-    for settings in elsewhere().into_iter().chain([live]) {
+    let here = saved("ollama/qwen3-vl:4b");
+    for settings in elsewhere().into_iter().chain([live, here]) {
+        let local = settings.model.provider == "ollama";
         let act = set_mode("act", false);
         for (command, pending) in [(start("act"), None), (follow_up(), Some(act.as_str()))] {
             let plain = args(pick(bar, &settings, &command, pending, &[]));
@@ -305,33 +376,44 @@ fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task
             assert!(marked(&with) && !marked(&plain));
             with.pop();
             assert_eq!(with, plain, "nothing else changes");
+            let blind = if local {
+                "VAYUN_LOCAL_VISUAL_AGENT"
+            } else {
+                "VAYUN_HOSTED_PICTURES"
+            };
             for vars in [
                 &[("VAYUN_NATIVE_LOCATOR", "0")][..],
+                &[("VAYUN_NATIVE_LOCATOR", "yes")],
                 &[ON, ("VAYUN_LOCATE", "off")],
-                &[ON, ("VAYUN_HOSTED_PICTURES", "0")],
+                &[ON, (blind, "0")],
             ] {
                 assert!(
                     !marked(&args(pick(bar, &settings, &command, pending, vars))),
                     "{vars:?}"
                 );
             }
-            // The words may have been dictated.
+            // No variable is needed, and the words may be spoken, as in the bridge.
+            let ask = |settings: &Settings, voiced| {
+                args(bar(&Ask {
+                    dir: Path::new("app"),
+                    saved: settings,
+                    command: &command,
+                    pending,
+                    fake: false,
+                    voiced,
+                    var: &|_| None,
+                }))
+            };
             let voice = Settings {
                 mic_on: true,
                 ..settings.clone()
             };
-            assert_eq!(args(pick(bar, &voice, &command, pending, &[ON])), plain);
-            // Or said to a conversation.
-            let said = Ask {
-                dir: Path::new("app"),
-                saved: &settings,
-                command: &command,
-                pending,
-                fake: false,
-                voiced: true,
-                var: &|name| (name == ON.0).then(|| ON.1.into()),
-            };
-            assert_eq!(args(bar(&said)), plain);
+            let with = args(whole(bar, &settings, &command, pending, &[ON]));
+            assert_eq!(ask(&settings, false), with);
+            if pending.is_none() {
+                assert_eq!(ask(&settings, true), with);
+                assert_eq!(ask(&voice, false), with);
+            }
         }
         for mode in ["guide", "dry"] {
             assert!(!marked(&args(pick(bar, &settings, &start(mode), None, &[ON]))));
@@ -343,8 +425,22 @@ fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task
             private_app: Some("Notes".into()),
             ..settings
         };
-        assert!(!marked(&args(pick(bar, &private, &start("act"), None, &[ON]))));
+        // Kept to the picked app, as every other part of the task.
+        let with = args(pick(bar, &private, &start("act"), None, &[ON]));
+        assert!(marked(&with) && with.iter().any(|arg| arg == "Notes"));
+        assert!(!marked(&args(pick(bar, &private, &start("act"), None, &[]))));
+        for command in [start("guide"), start("dry"), covered()] {
+            assert!(!marked(&args(pick(bar, &private, &command, None, &[ON]))));
+        }
+        assert!(!marked(&args(pick(handoff, &private, &start("act"), None, &[ON]))));
     }
+}
+
+#[test]
+fn classic_never_gets_the_marker_of_the_local_tools() {
+    let on: Vars<'_> = &[("VAYUN_AGENT", "classic"), ("VAYUN_NATIVE_LOCATOR", "1")];
+    let chosen = args(pick(bar, &saved("ollama/qwen3-vl:4b"), &start("act"), None, on));
+    assert!(!chosen.is_empty() && chosen.iter().all(|arg| arg != locator::PLANNER));
 }
 
 #[test]
@@ -483,7 +579,7 @@ fn private_tasks_need_no_variable_and_keep_the_exact_app() {
         assert_eq!(refused(&visual, ask(start("act")), &vars), Some(why::PRIVATE_OFF));
         assert!(refused(&visual, ask(start("dry")), &vars).is_none());
     }
-    // A dry run stays away from the window, whatever the launcher asks for.
+    // A dry run gets no window as a picture, whatever the launcher asks for.
     let vars = [("VAYUN_LOCAL_PREVIEW", "1")];
     let dry = args(pick(bar, &visual, &ask(start("dry")), None, &vars));
     assert_eq!(dry, ["--local-dry", PICKED, app, thai]);
@@ -530,7 +626,7 @@ fn a_hosted_model_in_private_mode_gets_the_one_app_in_every_mode() {
             for (mode, tail) in [
                 ("act", &guide[1..]),
                 ("guide", &guide[..]),
-                ("dry", &["--hosted-dry"][..]),
+                ("dry", &["--hosted-dry", "--hosted-pictures"]),
             ] {
                 let fresh = pick(bar, &settings, &start(mode), None, &[]).unwrap();
                 assert_eq!(fresh.args[1..4], ["--cloud-bar", PICKED, "Notes"], "{mode}");
@@ -541,11 +637,9 @@ fn a_hosted_model_in_private_mode_gets_the_one_app_in_every_mode() {
                 let remote = args(pick(handoff, &settings, &start(mode), None, &[]));
                 assert_eq!(remote[..3], ["--cloud-handoff", PICKED, "Notes"]);
                 assert_eq!(remote[3..], *tail);
-                if mode != "dry" {
-                    let captions = args(pick(bar, &settings, &start(mode), None, BLIND));
-                    assert!(!captions.contains(&"--hosted-pictures".into()), "{captions:?}");
-                    assert_eq!(captions[1..3], [PICKED, "Notes"]);
-                }
+                let captions = args(pick(bar, &settings, &start(mode), None, BLIND));
+                assert!(!captions.contains(&"--hosted-pictures".into()), "{captions:?}");
+                assert_eq!(captions[1..3], [PICKED, "Notes"]);
             }
             for route in [bar as Pick, handoff] {
                 let off = [("VAYUN_PRIVATE_VISUAL_AGENT", "0")];
@@ -616,8 +710,10 @@ fn models_that_run_elsewhere_work_in_a_background_window_with_pictures() {
         ] {
             for (settings, command) in [(&settings, covered()), (&direct, covered()), (&direct, start("act"))] {
                 let launch = pick(bar, settings, &command, None, vars).unwrap();
-                assert_eq!(launch.args[1..], shown(bar_worker, flag));
-                assert!(background_drive::bar(&launch) && native_agent::supports_cloud(&launch));
+                assert_eq!(args(Ok(launch.clone())), shown(bar_worker, flag));
+                assert!(
+                    background_drive::bar(&launch) && native_agent::supports_cloud(&native_agent::kind_of(&launch))
+                );
                 let pending = set_mode("act", command.get("background").is_some());
                 let mut next = follow_up();
                 next["notes"] = json!({"Mail":["a"]});
@@ -820,15 +916,33 @@ fn notes_that_cannot_go_along_are_named_and_not_the_request() {
         request["text"] = json!("Look at Mail");
         request["notes"] = json!({"Mail":["a"]});
         assert!(pick(bar, &settings, &request, None, &[]).is_ok());
-        // Every note is a valid one, but the request names too many apps.
+        // A request may name every app that has notes.
         let names: Vec<_> = (0..10).map(|app| format!("App{app}")).collect();
         request["text"] = json!(names.join(" "));
         for app in &names {
             request["notes"][app] = json!(vec!["ก".repeat(200); 5]);
         }
         request["notes"].as_object_mut().unwrap().remove("Mail");
-        assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::NOTES));
-        request["text"] = json!("x".repeat(5000));
+        assert!(pick(bar, &settings, &request, None, &[]).is_ok());
+        request["notes"]["App1"] = json!(["two\nlines"]);
+        let private = Settings {
+            private_mode: true,
+            private_app: Some("Notes".into()),
+            ..settings.clone()
+        };
+        let seeing = saved("ollama/qwen3-vl:4b");
+        for (name, settings) in [("text", &settings), ("private", &private), ("pictures", &seeing)] {
+            let refused = pick(bar, settings, &request, None, &[]).err();
+            assert_eq!(refused, Some(why::NOTES), "{mode} {name}");
+        }
+        if mode == "act" {
+            let mut covered = request.clone();
+            covered["background"] = json!(true);
+            for settings in [&settings, &private, &seeing] {
+                assert_eq!(pick(bar, settings, &covered, None, &[]).err(), Some(why::NOTES));
+            }
+        }
+        request["text"] = json!("x".repeat(16 * 1024 + 1));
         assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::REQUEST));
     }
 }
@@ -1018,7 +1132,7 @@ fn each_model_in_the_way_is_named_without_its_name() {
         assert!(pick(steps, &settings, &Value::Null, None, &[]).is_ok());
     }
     let mut long = start("act");
-    long["text"] = json!("x".repeat(5000));
+    long["text"] = json!("x".repeat(16 * 1024 + 1));
     for model in ["ollama/llama3.2", "ollama/qwen3-vl:4b", "openai/offline-check"] {
         assert_eq!(pick(bar, &saved(model), &long, None, &[]).err(), Some(why::REQUEST));
     }
@@ -1127,7 +1241,7 @@ fn another_agents_task_names_what_keeps_it_out() {
     assert_eq!(launch.env, hosted.model.env());
     for (mode, flags) in [
         ("guide", &["--hosted-guide", "--hosted-pictures"][..]),
-        ("dry", &["--hosted-dry"]),
+        ("dry", &["--hosted-dry", "--hosted-pictures"]),
     ] {
         let shown = start(mode);
         assert_eq!(
@@ -1308,7 +1422,7 @@ fn a_task_policy_ignores_idle_settings_and_says_what_it_needs() {
     };
     let probe = pick(bar, &private, &start("act"), None, vars);
     let expected = args(probe);
-    assert_eq!(expected, ["--policy-image", "Notes"]);
+    assert_eq!(expected, ["--task-policy", "Notes"]);
     for settings in idle_voice() {
         let settings = Settings {
             mode: OverlayMode::Guide,
@@ -1324,10 +1438,6 @@ fn a_task_policy_ignores_idle_settings_and_says_what_it_needs() {
         assert_eq!(launch.args[1..], expected);
     }
     assert!(!single_use(&pick(bar, &private, &start("act"), None, &[]).unwrap()));
-    assert_eq!(
-        pick(bar, &private, &start("guide"), None, vars).err(),
-        Some(why::POLICY_REQUEST)
-    );
     for settings in [
         saved("ollama/qwen3-vl:4b"),
         saved("demo/scripted"),
@@ -1358,14 +1468,95 @@ fn a_task_policy_ignores_idle_settings_and_says_what_it_needs() {
     }
 }
 
+/// The worker does not depend on the mode, or a follow-up in another one would lose the conversation.
+#[test]
+fn a_task_policy_has_one_worker_for_every_mode_and_for_follow_ups() {
+    let raw = r#"{"app":"Notes","actions":["tree","image"],"model_origin":"http://localhost:11434"}"#;
+    let vars: Vars<'_> = &[("VAYUN_TASK_POLICY", raw)];
+    let own = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        language: Language::Thai,
+        ..saved("ollama/qwen3-vl:4b")
+    };
+    let worded = |mut command: Value| {
+        command["language"] = json!("th");
+        command["notes"] = json!({"Notes":["Titles are red."]});
+        command["front_app"] = json!("Notes");
+        command
+    };
+    for mode in ["act", "guide", "dry"] {
+        let first = pick(bar, &own, &worded(start(mode)), None, vars);
+        let pending = set_mode(mode, false);
+        let next = pick(bar, &own, &worded(follow_up()), Some(&pending), vars);
+        for launch in [first, next] {
+            assert_eq!(
+                args(launch),
+                ["--task-policy", "Notes", "--reply-language=th"],
+                "{mode}"
+            );
+        }
+    }
+    let reason = |command: &Value, pending: Option<&str>| pick(bar, &own, command, pending, vars).err();
+    let mut background = worded(start("act"));
+    background["background"] = json!(true);
+    let mut early = worded(start("act"));
+    early["early"] = json!(true);
+    let next = worded(follow_up());
+    for (command, pending) in [
+        (&background, None),
+        (&early, None),
+        (&next, None),
+        (&next, Some(set_mode("act", true))),
+        (&next, Some(set_mode("background", false))),
+        (&start("act"), None),
+    ] {
+        assert_eq!(
+            reason(command, pending.as_deref()),
+            Some(why::POLICY_REQUEST),
+            "{command}"
+        );
+    }
+    let mut notes = worded(start("act"));
+    notes["notes"] = json!({"Notes":[1]});
+    assert_eq!(reason(&notes, None), Some(why::NOTES));
+}
+
+#[test]
+fn a_task_policy_takes_the_first_task_and_its_follow_ups_and_no_conversation() {
+    let mut first = None;
+    let command = |kind: &str, task: &str| json!({"type":kind,"task":task});
+    for (kind, task, taken) in [
+        ("follow_up", "a", false),
+        ("start", "a", true),
+        ("follow_up", "a", true),
+        ("start", "b", false),
+        ("follow_up", "b", false),
+        ("start", "a", false),
+        ("follow_up", "a", true),
+    ] {
+        assert_eq!(takes_place(&mut first, &command(kind, task)), taken, "{kind} {task}");
+    }
+    assert!(!takes_place(&mut None, &json!({"type":"start"})));
+
+    let vars: Vars<'_> = &[("VAYUN_TASK_POLICY", "{}")];
+    let voice = json!({"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"});
+    let saved = saved("ollama/qwen3-vl:4b");
+    assert_eq!(pick(bar, &saved, &voice, None, vars).err(), Some(why::POLICY_VOICE));
+}
+
 #[test]
 fn a_picture_search_that_cannot_run_says_so() {
     let mut search = start("act");
     search["text"] = json!("/locate Notes | Save");
     let sees = saved("ollama/qwen3-vl:4b");
     let reason = |settings: &Settings, vars: Vars<'_>| pick(bar, settings, &search, None, vars).err();
-    // The feature is off without its own variable, whatever the model.
-    assert_eq!(reason(&sees, &[]), Some(why::LOCATE));
+    // It runs without a variable, and the launcher can turn it off.
+    const ON: (&str, &str) = ("VAYUN_NATIVE_LOCATOR", "1");
+    assert_eq!(args(pick(bar, &sees, &search, None, &[ON])), ["--local-visual"]);
+    for off in [&[SEARCH_OFF][..], &[ON, ("VAYUN_LOCATE", "off")]] {
+        assert_eq!(reason(&sees, off), Some(why::LOCATE));
+    }
     for settings in [
         saved("demo/scripted"),
         Settings {
@@ -1378,7 +1569,7 @@ fn a_picture_search_that_cannot_run_says_so() {
             ..sees.clone()
         },
     ] {
-        assert_eq!(reason(&settings, &[]), Some(why::LOCATE));
+        assert_eq!(reason(&settings, &[ON]), Some(why::LOCATE));
     }
     for (name, value, expected) in [
         ("VAYUN_AGENT", "classic", why::CLASSIC),
@@ -1428,7 +1619,7 @@ fn only_typed_words_start_a_picture_search() {
         assert!(why::LOCATE.contains(text.split(' ').next().unwrap()));
     }
     for part in [
-        "VAYUN_NATIVE_LOCATOR=1",
+        "VAYUN_NATIVE_LOCATOR unset or 1",
         "VAYUN_NATIVE_LOCATOR_CLICK",
         "VAYUN_NATIVE_WATCH_AND_CLICK",
         "microphone",
@@ -1552,6 +1743,10 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
         (bar, sees(), start("guide")),
         (bar, private(blind()), start("act")),
         (bar, private(blind()), start("guide")),
+        (bar, blind(), start("dry")),
+        (bar, sees(), start("dry")),
+        (bar, private(blind()), start("dry")),
+        (handoff, blind(), start("dry")),
         (bar, blind(), covered()),
         (bar, private(blind()), covered()),
         (bar, direct(blind()), start("act")),
@@ -1582,15 +1777,12 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
             }
         }
     }
-    // Never in place of a picture, for a dry run, or for the older worker that shows one step.
+    // Never in place of a picture, or for the older worker that shows one step.
     for (route, settings, command, vars) in [
         (bar as Pick, sees(), start("act"), &[(ALL, "1")][..]),
         (bar, sees(), covered(), &[(ALL, "1")]),
         (bar, private(sees()), start("act"), &[(ALL, "1")]),
         (handoff, sees(), start("act"), &[(ALL, "1")]),
-        (bar, blind(), start("dry"), &[(ALL, "1")]),
-        (bar, private(blind()), start("dry"), &[(ALL, "1")]),
-        (handoff, blind(), start("dry"), &[(ALL, "1")]),
         (
             bar,
             blind(),
@@ -1601,7 +1793,6 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
         (bar, hosted(), covered(), &[(ALL, "1")]),
         (handoff, hosted(), start("act"), &[(ALL, "1")]),
         (bar, hosted(), start("act"), &[(HOSTED, "0")]),
-        (bar, hosted(), start("dry"), &[(HOSTED, "0"), (ALL, "1")]),
     ] {
         assert_eq!(given(route, &settings, &command, vars), 0, "{command} {vars:?}");
     }
@@ -1609,6 +1800,7 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
     for (route, settings, command) in [
         (bar as Pick, hosted(), start("act")),
         (bar, hosted(), start("guide")),
+        (bar, hosted(), start("dry")),
         (bar, hosted(), covered()),
         (bar, private(hosted()), covered()),
         (handoff, hosted(), start("act")),
@@ -1622,4 +1814,68 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
     }
     // The steps of another agent have lists of their own.
     assert_eq!(given(steps, &blind(), &Value::Null, &[(ALL, "1")]), 0);
+}
+
+/// The bridge's reads gave both, so a picture brings the controls of its window. Never instead of the list, for a
+/// dry run, or when somebody turned the controls off.
+#[test]
+fn a_model_with_pictures_gets_the_controls_of_each_window_too() {
+    let sees = || saved("ollama/qwen3-vl:4b");
+    let hosted = || saved("openai/offline-check");
+    let live = || Settings {
+        task_model: TaskModel::QwenOmni,
+        ..hosted()
+    };
+    let private = |settings| Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..settings
+    };
+    let direct = |settings| Settings {
+        background_input: true,
+        ..settings
+    };
+    let numbers = |route: Pick, settings: &Settings, command: &Value, vars: Vars<'_>| {
+        let launch = whole(route, settings, command, None, vars).unwrap();
+        let has = |name: &str| launch.args.iter().filter(|arg| *arg == name).count();
+        assert!(has(LISTS) == 0 && has("--hosted-controls") == 0, "{:?}", launch.args);
+        // The worker knows its own kind, whatever stands in front of it.
+        assert!(!native_agent::kind_of(&launch).args.iter().any(|arg| arg == NUMBERS));
+        has(NUMBERS)
+    };
+    for (route, settings, command) in [
+        (bar as Pick, sees(), start("act")),
+        (bar, private(sees()), start("act")),
+        (bar, sees(), covered()),
+        (bar, private(sees()), covered()),
+        (bar, direct(sees()), start("act")),
+        (handoff, sees(), start("act")),
+        (handoff, direct(sees()), start("act")),
+        (bar, hosted(), start("act")),
+        (bar, hosted(), start("guide")),
+        (bar, private(hosted()), start("act")),
+        (bar, hosted(), covered()),
+        (bar, live(), start("act")),
+        (bar, live(), covered()),
+        (handoff, hosted(), start("act")),
+        (handoff, hosted(), start("guide")),
+        (handoff, private(hosted()), start("act")),
+        (handoff, direct(hosted()), start("act")),
+        (handoff, live(), start("act")),
+    ] {
+        assert_eq!(numbers(route, &settings, &command, &[]), 1, "{settings:?} {command}");
+        for off in ["0", "", "yes"] {
+            let vars = [("VAYUN_WINDOW_CONTROLS", off)];
+            assert_eq!(numbers(route, &settings, &command, &vars), 0, "{command}");
+        }
+        let private = settings.private_mode;
+        let keep_on = Settings {
+            pause_on_input: false,
+            ..settings
+        };
+        assert_eq!(numbers(route, &keep_on, &command, &[]), 1, "{private}");
+    }
+    for (route, command) in [(bar as Pick, start("dry")), (handoff, start("dry"))] {
+        assert_eq!(numbers(route, &hosted(), &command, &[]), 0, "{command}");
+    }
 }

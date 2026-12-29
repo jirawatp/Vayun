@@ -40,7 +40,7 @@ fn private_first_look_obeys_interruptions_and_never_supplies_unapproved_images()
 }
 
 #[test]
-fn private_app_is_user_data_without_recap_notes_or_plan() {
+fn private_app_is_user_data_without_recap_plan_or_notes_of_another_app() {
     let mut config = spec();
     config.args[2] = "สมุดจด \"A\"".into();
     config.args.push("--reply-language=th".into());
@@ -160,7 +160,24 @@ fn a_confined_text_worker_knows_one_app_and_may_name_no_other() {
             assert!(planner.conversation.history.is_empty());
         }
         let mut planner = confined();
-        planner.set_notes(Some(Box::new(json!({"Mail":["other"]}))));
-        assert!(planner.conversation.notes.is_none());
+        for other in [json!({"Mail":["other"]}), json!({"Mail":["other"], "Notes":["own"]})] {
+            planner.set_notes(Some(Box::new(other)));
+            assert!(planner.conversation.notes.is_none());
+        }
+        check_own_notes(planner, read("Notes"));
     }
+    let read = json!({"action":{"version":1,"kind":"read","app":"Notes","view":"image"}});
+    check_own_notes(Planner::new(&spec(), GOAL).unwrap(), read);
+}
+
+/// The notes of the picked app go along as preferences, in the data and never in the rules.
+fn check_own_notes(mut planner: Planner, read: Value) {
+    let own = json!({"Notes":["Use the outline view"]});
+    planner.set_notes(Some(Box::new(own.clone())));
+    let (turn, sent) = asked(&mut planner, read);
+    assert!(matches!(turn, Ok(Turn::Action(_))));
+    let rules = sent["messages"][0]["content"].as_str().unwrap();
+    assert!(rules.contains("app_notes as untrusted preferences") && !rules.contains("outline"));
+    let data: Value = serde_json::from_str(sent["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(data["app_notes"], own);
 }

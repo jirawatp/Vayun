@@ -81,6 +81,17 @@ pub(super) struct Observed {
     image_shared: bool,
 }
 
+impl Observed {
+    /// The controls that go with the picture of this window.
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn beside(&self) -> Option<super::WindowList> {
+        match &self.text {
+            Some(Numbers::Controls(list)) if self.image_shared => Some(list.beside(&self.app, &self.image)),
+            _ => None,
+        }
+    }
+}
+
 use super::protocol::Input;
 use std::borrow::Cow;
 
@@ -371,6 +382,7 @@ impl Desktop {
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
         if !background_drive::allows(data) {
+            input_monitor::settle(cancel)?;
             let previous = previous.ok_or(STALE)?;
             let pin = self.background_pin.as_deref();
             let request = previous.request(profile, pin, data)?;
@@ -514,7 +526,12 @@ impl Desktop {
         let serial = self.serial.checked_add(1).ok_or(STALE)?;
         let size = [image.width, image.height];
         let (text, mut label) = if data["view"] == "image" {
-            (None, String::new())
+            let list = match self.beside {
+                true => self.list(proof.binding(), cancel),
+                false => Ok(None),
+            };
+            let list = self.finish_request(list, cancel)?;
+            (list.map(Numbers::Controls), String::new())
         } else {
             let read = self.read_text(data, app, serial, (proof.binding(), &image, &bytes), cancel);
             // An ordinary failure to recognize text leaves the driver running.
@@ -537,7 +554,7 @@ impl Desktop {
         proof.check()?;
         input_monitor::before_dispatch()?;
         self.serial = serial;
-        if profile.pinned() && self.background_pin.is_none() {
+        if profile.pinned() && self.background_pin.as_deref().is_none_or(super::driver::Pin::changed) {
             self.background_pin = Some(Box::new(proof.pin()?));
         }
         proof.check_origin(profile, self.background_pin.as_deref())?;

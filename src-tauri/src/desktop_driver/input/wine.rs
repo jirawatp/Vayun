@@ -215,7 +215,7 @@ impl Desk {
         };
         let geometry = Geometry::new(AT, area.size().unwrap(), 1280).unwrap();
         let layout = cx.desktop.layout().unwrap();
-        binding.capture = Some(cx.captures.add(&binding, geometry, layout, area, 96).unwrap());
+        binding.capture = Some(cx.captures.add(&binding, geometry, layout, area, 96, None).unwrap());
         Self { pane, cx, binding }
     }
 

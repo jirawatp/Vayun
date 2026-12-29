@@ -8,8 +8,8 @@ use super::system::{Point, Win32};
 use crate::desktop_driver::{
     directory::{
         events::{Registry, Watch},
-        identity::Window,
         system::Hwnd,
+        whole::Whole,
     },
     screen::Rect,
     wire::{Code, Failure, Result},
@@ -30,17 +30,21 @@ pub(super) const ENDED: Failure = Failure::stale("the control that receives the 
 pub(super) struct Recipient {
     pub(super) hwnd: Hwnd,
     pub(super) thread: u32,
-    root: Window,
+    /// In a store app that of the app, not of its frame.
+    pub(super) pid: u32,
+    root: Whole,
     watch: Arc<Watch>,
 }
 
 impl Recipient {
-    pub(super) fn bind(win: &dyn Win32, registry: &Arc<Registry>, root: &Window, hwnd: Hwnd) -> Result<Self> {
+    pub(super) fn bind(win: &dyn Win32, registry: &Arc<Registry>, root: &Whole, hwnd: Hwnd) -> Result<Self> {
         // Watch first, so that an end while we look is noticed.
         let watch = Arc::new(registry.watch(hwnd));
+        let (pid, thread) = win.owner(hwnd);
         let bound = Self {
             hwnd,
-            thread: win.owner(hwnd).1,
+            thread,
+            pid,
             root: root.clone(),
             watch,
         };
@@ -60,7 +64,8 @@ impl Recipient {
         if !win.exists(self.hwnd)
             || self.watch.ended()
             || !win.inside(self.root.hwnd(), self.hwnd)
-            || win.owner(self.hwnd) != (self.root.pid(), self.thread)
+            || win.owner(self.hwnd) != (self.pid, self.thread)
+            || !self.root.owns(self.hwnd, self.pid)
             || self.thread == 0
         {
             return Err(ENDED);
@@ -92,7 +97,7 @@ pub(super) fn to_client(win: &dyn Win32, window: Hwnd, screen: Point) -> Result<
 
 /// Which control of `root` a press at this point goes to. A disabled one is
 /// refused: a real click would not reach anything behind it either.
-pub(super) fn recipient(win: &dyn Win32, registry: &Arc<Registry>, root: &Window, screen: Point) -> Result<Recipient> {
+pub(super) fn recipient(win: &dyn Win32, registry: &Arc<Registry>, root: &Whole, screen: Point) -> Result<Recipient> {
     let mut window = root.hwnd();
     for _ in 0..DEPTH {
         let class = win.class(window).ok_or(ENDED)?;

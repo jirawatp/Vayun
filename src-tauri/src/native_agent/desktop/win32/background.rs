@@ -1,5 +1,6 @@
 //! Non-activating interlocks for a single native caption resolved by the driver.
 //! No activation, accessibility lookup or foreground fallback.
+mod beside;
 mod editor;
 mod press;
 mod receiver;
@@ -12,6 +13,7 @@ pub(in crate::native_agent::desktop) use receiver::Receiver;
 use super::{
     bounds, check_integrity, frame, process_name, uncloaked, GetForegroundWindow, Image, IsWindowEnabled, Result, STALE,
 };
+use crate::store_app::{content, Content};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetAncestor, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GA_ROOT,
@@ -21,6 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub(in crate::native_agent::desktop) struct BackgroundWindow {
     hwnd: usize,
     pid: u32,
+    /// The store app in this window, if it is the frame of one.
+    app: Option<Content>,
     title: String,
     process: String,
     rect: [i32; 4],
@@ -82,14 +86,34 @@ impl BackgroundWindow {
             return Err(STALE);
         }
         check_integrity(pid)?;
+        let app = content(hwnd as usize);
+        if let Some(app) = app {
+            check_integrity(app.pid)?;
+        }
         Ok(Self {
             hwnd: hwnd as usize,
             pid,
+            app,
             title: title.to_owned(),
             process: process.to_owned(),
             rect: bounds(hwnd)?,
             extended: frame(hwnd)?,
         })
+    }
+
+    pub(in crate::native_agent::desktop) fn identity(&self) -> (usize, u32) {
+        (self.hwnd, self.pid)
+    }
+
+    /// The very same window, which may have another title or size by now. The
+    /// frame of a store app is another one with another app in it.
+    pub(in crate::native_agent::desktop) fn same(&self, other: &Self) -> bool {
+        self.identity() == other.identity() && self.process == other.process && self.app == other.app
+    }
+
+    /// Whether the store app in this frame is still the one of the read.
+    pub(in crate::native_agent::desktop) fn same_app(&self) -> bool {
+        content(self.hwnd) == self.app
     }
 
     pub(in crate::native_agent::desktop) fn check(&self, image: &Image) -> Result<()> {
@@ -113,23 +137,24 @@ impl BackgroundWindow {
 
     pub(in crate::native_agent::desktop) fn check_directed(&self, image: &Image) -> Result<()> {
         self.check(image)?;
+        self.covered().then_some(()).ok_or(STALE)
+    }
+
+    /// Another program is in front, and this window takes input.
+    fn covered(&self) -> bool {
         // SAFETY: Re-query the current foreground without activating either
         // window. A disabled owner may have a modal child taking its input.
         let mut owner = 0;
         unsafe {
             let front = GetForegroundWindow();
-            if front.is_null()
-                || front as usize == self.hwnd
-                || GetWindowThreadProcessId(front, &mut owner) == 0
-                || owner == 0
-                || owner == self.pid
-                || IsWindowEnabled(self.hwnd as _) == 0
-                || GetForegroundWindow() != front
-            {
-                return Err(STALE);
-            }
+            !front.is_null()
+                && front as usize != self.hwnd
+                && GetWindowThreadProcessId(front, &mut owner) != 0
+                && owner != 0
+                && owner != self.pid
+                && IsWindowEnabled(self.hwnd as _) != 0
+                && GetForegroundWindow() == front
         }
-        Ok(())
     }
 }
 

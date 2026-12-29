@@ -7,7 +7,7 @@
 //! these checks too, but in another process and a little earlier.
 use super::system::{Point, System};
 use crate::desktop_driver::{
-    directory::{events::Watch, identity::Window, system::Hwnd, Windows},
+    directory::{events::Watch, system::Hwnd, whole::Whole, Windows},
     request::Request,
     screen::{require_awake, require_interactive, Desktop, Layout, Rect},
     session::Context,
@@ -31,12 +31,12 @@ pub(super) struct Eyes {
 
 /// The window that has the foreground and is meant to get the input.
 pub(super) struct Front {
-    window: Window,
+    window: Whole,
     rect: Rect,
 }
 
 impl Front {
-    pub(super) const fn new(window: Window, rect: Rect) -> Self {
+    pub(super) const fn new(window: Whole, rect: Rect) -> Self {
         Self { window, rect }
     }
 
@@ -52,6 +52,13 @@ pub(super) struct Place {
     pub(super) layout: Layout,
     /// The scale of the window then. Zero, which is unknown, fits nothing.
     pub(super) dpi: u32,
+}
+
+/// Where a click on a picture of the whole screen goes: the window that the
+/// person was told about, wherever it is in the order of windows.
+pub(super) struct Over {
+    pub(super) window: Whole,
+    pub(super) layout: Layout,
 }
 
 /// Where typed input goes.
@@ -71,7 +78,7 @@ impl Eyes {
     /// The window in front right now, for input that names no window.
     pub(super) fn front(&self, windows: &Windows) -> Result<Front> {
         let hwnd = self.system.foreground().ok_or(refuse("no window has the foreground"))?;
-        let window = windows.identify(hwnd)?;
+        let window = windows.whole(windows.identify(hwnd)?)?;
         let rect = self.system.rect(hwnd).ok_or(refuse("the window has no position"))?;
         Ok(Front::new(window, rect))
     }
@@ -103,7 +110,7 @@ impl Eyes {
         if !self.system.shown(hwnd) || !self.system.enabled(hwnd) {
             return Err(refuse("the window is hidden, minimised or blocked by a dialog"));
         }
-        if !self.system.drivable(front.window.pid()) {
+        if !front.window.programs().all(|pid| self.system.drivable(pid)) {
             return Err(refuse("the window belongs to a program with higher rights"));
         }
         Ok(())
@@ -140,9 +147,10 @@ impl Eyes {
         if !place.layout.shows(point) {
             return Err(refuse("the point is on no display"));
         }
-        let pid = place.front.window.pid();
-        let inside =
-            |window: Hwnd| self.system.root(window) == Some(place.front.hwnd()) && self.system.pid(window) == pid;
+        let inside = |window: Hwnd| {
+            self.system.root(window) == Some(place.front.hwnd())
+                && place.front.window.owns(window, self.system.pid(window))
+        };
         let queue = self.system.queue().ok_or(refuse("the input queue could not be read"))?;
         if !queue.capture.is_none_or(inside) {
             return Err(refuse("another window has captured the mouse"));
@@ -157,6 +165,49 @@ impl Eyes {
             return Err(refuse("the cursor cannot move to the point"));
         }
         Ok(queue.capture.unwrap_or(hit))
+    }
+
+    /// Before a click on a picture of the whole screen. The window need not be
+    /// in front: the taskbar never is, and a click by hand brings others there.
+    /// Everything else is as strict as for the window in front.
+    pub(super) fn over(&self, request: &Request, to: &Over, point: Point) -> Result<Hwnd> {
+        require_awake(&*self.desktop)?;
+        self.free(BUTTONS.into_iter().chain(MODIFIERS))?;
+        require_interactive(&*self.desktop, request)?;
+        if self.desktop.layout()? != to.layout || !to.layout.shows(point) {
+            return Err(refuse("the displays changed"));
+        }
+        let hwnd = to.window.hwnd();
+        to.window.validate()?;
+        if !self.system.shown(hwnd) || !self.system.enabled(hwnd) {
+            return Err(refuse("the window is hidden, minimised or blocked by a dialog"));
+        }
+        let front = self.system.foreground().map(|front| self.system.pid(front));
+        if !to.window.programs().chain(front).all(|pid| self.system.drivable(pid)) {
+            return Err(refuse("the window belongs to a program with higher rights"));
+        }
+        // The picture did not show it, so nobody saw what would be clicked.
+        if self.system.protected(hwnd) {
+            return Err(refuse("the window does not allow pictures of its content"));
+        }
+        let queue = self.system.queue().ok_or(refuse("the input queue could not be read"))?;
+        // An open menu holds the mouse for the window it belongs to. A click
+        // elsewhere would go to that program instead of the one named.
+        let own = |window: Hwnd| to.window.programs().any(|pid| pid == self.system.pid(window));
+        if !queue.capture.is_none_or(own) {
+            return Err(refuse("another window has captured the mouse"));
+        }
+        let inside = |window: &Hwnd| {
+            self.system.root(*window) == Some(hwnd)
+                && to.window.owns(*window, self.system.pid(*window))
+                && self.system.enabled(*window)
+        };
+        let hit = self.system.hit(point).filter(inside);
+        let hit = hit.ok_or(refuse("the point is covered or blocked"))?;
+        if !self.system.clip().is_some_and(|area| area.contains(point)) {
+            return Err(refuse("the cursor cannot move to the point"));
+        }
+        Ok(hit)
     }
 
     pub(super) fn reader(&self, windows: &Windows) -> Result<Reader> {
@@ -190,7 +241,7 @@ impl Eyes {
         if focus != Some(*window) && !(begun && focus.is_none()) {
             return Err(refuse("the keyboard focus changed"));
         }
-        let same = *pid == reader.front.window.pid()
+        let same = reader.front.window.owns(*window, *pid)
             && self.system.pid(*window) == *pid
             && self.system.root(*window) == Some(reader.front.hwnd())
             && !watch.ended();

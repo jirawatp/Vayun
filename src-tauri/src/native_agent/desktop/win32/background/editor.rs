@@ -33,7 +33,9 @@ struct Control {
     area: [i32; 4],
 }
 
-#[derive(Clone, PartialEq, Eq)]
+/// What the person's own window has. All zero for a look beside the person,
+/// which leaves it out, like the number of the clipboard.
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Desktop {
     front: usize,
     owner: u32,
@@ -177,16 +179,20 @@ fn queue(thread: u32, active: HWND) -> Result<GUITHREADINFO> {
     Ok(gui)
 }
 
-fn snapshot(window: &BackgroundWindow) -> Result<(Control, Desktop, [i32; 2])> {
+fn snapshot(window: &BackgroundWindow, beside: bool) -> Result<(Control, Desktop, [i32; 2])> {
     let root = window.hwnd as HWND;
     let (mut owner, mut pid, mut child) = (0, 0, 0);
     // SAFETY: only borrowed HWNDs and writable local PID outputs. No queue
     // attachment or window activation. Check both threads independently.
     unsafe {
-        let front = GetForegroundWindow();
+        let front = if beside {
+            super::beside::front()
+        } else {
+            GetForegroundWindow()
+        };
         let front_thread = GetWindowThreadProcessId(front, &mut owner);
         let thread = GetWindowThreadProcessId(root, &mut pid);
-        let clipboard = GetClipboardSequenceNumber();
+        let clipboard = if beside { 0 } else { GetClipboardSequenceNumber() };
         let style = GetWindowLongW(root, GWL_STYLE) as u32;
         if owner == 0
             || owner == pid
@@ -194,7 +200,7 @@ fn snapshot(window: &BackgroundWindow) -> Result<(Control, Desktop, [i32; 2])> {
             || pid != window.pid
             || pid == std::process::id()
             || thread == front_thread
-            || clipboard == 0
+            || (clipboard == 0 && !beside)
             || !ordinary_window(root)
             || style & (WS_POPUP | WS_CHILD | WS_VISIBLE) != WS_VISIBLE
             || GetAncestor(root, GA_ROOTOWNER) != root
@@ -215,7 +221,6 @@ fn snapshot(window: &BackgroundWindow) -> Result<(Control, Desktop, [i32; 2])> {
         {
             return Err(STALE);
         }
-        let foreground = queue(front_thread, front)?;
         let gui = queue(thread, root)?;
         let field = gui.hwndFocus;
         if field == root
@@ -235,20 +240,26 @@ fn snapshot(window: &BackgroundWindow) -> Result<(Control, Desktop, [i32; 2])> {
             clipboard,
             area,
         };
-        let desktop = Desktop {
-            front: front as usize,
-            owner,
-            thread: front_thread,
-            focus: foreground.hwndFocus as usize,
-            cursor: super::super::cursor()?,
+        let desktop = if beside {
+            Desktop::default()
+        } else {
+            Desktop {
+                front: front as usize,
+                owner,
+                thread: front_thread,
+                focus: queue(front_thread, front)?.hwndFocus as usize,
+                cursor: super::super::cursor()?,
+            }
         };
         Ok((control, desktop, center))
     }
 }
 
 impl BackgroundWindow {
-    pub(in crate::native_agent::desktop) fn editor(&self) -> Result<Editor> {
-        let before = snapshot(self)?;
+    /// `beside`: the person goes on working, so only this window has to stay
+    /// as it is.
+    pub(in crate::native_agent::desktop) fn editor(&self, beside: bool) -> Result<Editor> {
+        let before = snapshot(self, beside)?;
         let (control, _, center) = &before;
         let path = self.receiver(*center)?;
         if !path.ends_at(control.hwnd, control.thread) || !unmasked(control.hwnd as HWND) {
@@ -257,7 +268,7 @@ impl BackgroundWindow {
         // The metadata query can run the app's window procedure. Recheck
         // the complete path, both input queues and the clipboard sequence.
         let checked = self.receiver(*center)?;
-        if path != checked || !checked.ends_at(control.hwnd, control.thread) || snapshot(self)? != before {
+        if path != checked || !checked.ends_at(control.hwnd, control.thread) || snapshot(self, beside)? != before {
             return Err(STALE);
         }
         let (control, desktop, _) = before;

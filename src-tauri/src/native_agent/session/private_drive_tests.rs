@@ -424,7 +424,6 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
     let start =
         json!({"dir":"command","type":"start","task":"p","mode":"act","text":"inspect Notes","ui":["confirm_picture"]});
     for revoke in [
-        json!({"type":"set_mode","dir":"command","mode":"guide"}),
         json!({"type":"private_mode","dir":"command","on":false}),
         json!({"type":"input_settings","dir":"command","pause_on_input":true}),
     ] {
@@ -437,17 +436,24 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
             ("type", json!("drive")),
             ("type", json!("follow_up")),
             ("background", json!(true)),
-            ("notes", json!({"Notes":["a"]})),
+            ("notes", json!({"Notes":["two\nlines"]})),
         ] {
             let mut wrong = start.clone();
             wrong[key] = bad;
             assert_eq!(f.send(wrong).last().unwrap()["type"], "failed");
         }
-        let trace = f.send(start.clone());
+        let mut noted = start.clone();
+        noted["text"] = json!("Copy it to Mail");
+        noted["notes"] = json!({"Notes":["a"], "Mail":["b", "c"]});
+        let trace = f.send(noted);
         let ask = trace.last().unwrap();
         assert_eq!(ask["type"], "confirm");
         assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
-        assert!(ask["question"].as_str().unwrap().contains("Private app “Notes”"));
+        let question = ask["question"].as_str().unwrap();
+        assert!(
+            question.starts_with("Include 1 saved app note(s) for the selected app “Notes” with each call to ollama/")
+        );
+        assert!(question.contains("Private app “Notes”"));
         assert!(!f.engine.bar_plans(f.engine.task.as_ref().unwrap()));
         assert!(!f
             .engine
@@ -455,6 +461,9 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
         assert!(f
             .engine
             .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"image"})));
+        assert!(f
+            .send(json!({"type":"set_mode","dir":"command","mode":"guide"}))
+            .is_empty());
         let kept = revoke["type"] == "input_settings";
         let trace = f.send(revoke);
         assert_eq!(trace.last().unwrap()["type"], if kept { "thinking" } else { "failed" });
@@ -482,7 +491,7 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
         ("background", json!(false)),
         ("mode", json!("guide")),
         ("type", json!("follow_up")),
-        ("notes", json!({"Notes":["private"]})),
+        ("notes", json!({"Notes":["two\nlines"]})),
         ("type", json!("drive")),
         ("previous_summary", json!("unknown")),
     ] {
@@ -490,16 +499,25 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
         invalid[key] = value;
         assert_eq!(f.send(invalid).last().unwrap()["type"], "failed");
     }
-    let trace = f.send(start);
+    let mut noted = start;
+    noted["notes"] = json!({"Notes":["a"], "Mail":["b", "c"]});
+    let trace = f.send(noted);
     let event = trace.last().unwrap();
     assert_eq!(event["type"], "confirm");
     assert!(event["id"].as_str().unwrap().starts_with("native-private-"));
-    assert!(event["question"].as_str().unwrap().contains("background window"));
+    let question = event["question"].as_str().unwrap();
+    assert!(question.starts_with("Include 1 saved app note(s) for apps named in this request or in front "));
+    assert!(question.contains("background window"));
     assert!(!f.engine.bar_plans(f.engine.task.as_ref().unwrap()));
     assert!(!f
         .engine
         .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"tree","full":true})));
-    let trace = f.send(json!({"type":"set_mode","dir":"command","mode":"act","background":false}));
+    // Act is for the next task. This one stays in the background.
+    assert!(f
+        .send(json!({"type":"set_mode","dir":"command","mode":"act","background":false}))
+        .is_empty());
+    assert!(f.engine.hands_free() && f.engine.task.as_ref().unwrap().waiting.is_some());
+    let trace = f.send(json!({"type":"private_mode","dir":"command","on":false}));
     assert_eq!(trace.last().unwrap()["type"], "failed");
     assert!(f.send(deny(&event["id"])).is_empty());
 }

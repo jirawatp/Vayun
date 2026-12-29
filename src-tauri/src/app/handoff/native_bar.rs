@@ -295,6 +295,7 @@ mod tests {
         let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
         agent.send(&start("act").to_string());
         assert_eq!(next()["type"], "thinking");
+        assert_eq!(next()["type"], "task_model");
         let event = next();
         assert_eq!(event["type"], "confirm");
         assert!(event.to_string().contains("short window captions"));

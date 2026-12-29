@@ -1,5 +1,5 @@
-use super::super::limits::{HISTORY, REPLY_TOKENS, TURN_TIME};
-use super::super::{cloud_provider, failure::sentence, Destination, Planner, Request, LIMIT, READ_FIRST};
+use super::super::limits::{HISTORY, MAX_TURNS, REPLY_TOKENS, TURN_TIME};
+use super::super::{cloud_provider, dry, failure::sentence, Destination, Planner, Request, LIMIT, READ_FIRST};
 use super::*;
 use crate::model_ref::ModelRef;
 use std::sync::atomic::Ordering;
@@ -253,7 +253,7 @@ fn cloud_bar_cannot_override_the_endpoint_or_adopt_a_handoff_marker() {
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn cloud_bar_limits_requests_preserves_language_and_rejects_context_without_io() {
-    use super::super::{limits::MAX_TURNS, UNSAFE_TEXT};
+    use super::super::UNSAFE_TEXT;
     let mut worker = launch("openai");
     worker.args[1] = "--cloud-bar".into();
     worker.args.push("--reply-language=th".into());
@@ -324,9 +324,9 @@ fn json_bytes(id: &str, content: &Value) -> Vec<u8> {
 const HOSTED: [&str; 5] = ["openai", "anthropic", "google", "deepseek", "openrouter"];
 
 #[test]
-fn a_hosted_guide_reads_once_then_only_shows_steps() {
+fn a_hosted_guide_shows_one_step_after_each_read() {
     let ask = json!({"action":{"version":1,"kind":"read","app":"Notes"}});
-    let plan = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+    let plan = json!({"app":"Notes","step":{"kind":"click","title":"Click Export, top right"}});
     for provider in HOSTED {
         let mut spec = launch(provider);
         spec.args.push(hosted::GUIDE.into());
@@ -346,10 +346,10 @@ fn a_hosted_guide_reads_once_then_only_shows_steps() {
             })
         };
         assert!(matches!(turn(None, &ask), Ok(Turn::Action(_))));
-        let Ok(Turn::GuidePlan(steps)) = turn(Some("Notes, 120 x 80"), &plan) else {
-            panic!("expected steps from {provider}")
+        let Ok(Turn::GuideStep(step)) = turn(Some("Notes, 120 x 80"), &plan) else {
+            panic!("expected a step from {provider}")
         };
-        assert_eq!(steps.len(), 2);
+        assert_eq!(step.title, "Click Export, top right");
         // Neither an input nor a second read can come out of a guide, in any turn.
         for (feedback, bad) in [
             (
@@ -381,7 +381,7 @@ fn a_hosted_guide_reads_once_then_only_shows_steps() {
 }
 
 #[test]
-fn a_hosted_dry_run_is_one_request_reduced_to_fixed_titles() {
+fn a_hosted_dry_run_is_one_plan_reduced_to_words_to_show() {
     let plan = json!({"plan":[{"version":1,"kind":"read","app":"Notes"},
         {"version":1,"kind":"type","app":"Notes","text":"model written text"}]});
     for provider in HOSTED {
@@ -398,7 +398,7 @@ fn a_hosted_dry_run_is_one_request_reduced_to_fixed_titles() {
                     panic!("expected cloud")
                 };
                 let (body, expect) = request.text()?;
-                assert!(matches!(expect, Expect::Dry(None)));
+                assert!(matches!(&expect, Expect::Dry(ask) if ask.only.is_none() && ask.look == dry::Look::Open));
                 assert_eq!(
                     body["messages"].as_array().unwrap().len(),
                     2 - usize::from(provider == "anthropic")
@@ -408,14 +408,20 @@ fn a_hosted_dry_run_is_one_request_reduced_to_fixed_titles() {
             (planner, answer)
         };
         let (mut planner, answer) = run(plan.clone());
-        assert!(matches!(answer, Ok(Turn::DryPlan(titles))
-            if titles == ["Preview reading the app window", "Preview typing in the focused field"]));
-        // There is nothing to observe, so no second request can carry a caption.
+        let Ok(Turn::DryPlan(steps)) = answer else {
+            panic!("a plan was expected")
+        };
+        let shown: Vec<_> = steps.iter().map(|step| step.brief(str::to_owned)).collect();
+        assert_eq!(
+            shown,
+            ["Preview reading the app window", "Preview typing in the focused field"]
+        );
+        // Nothing was looked at, so no second request can carry a caption.
         let again = planner.next_with(Some("caption"), None, &token, async |_, _, _, _| panic!("no request"));
         assert!(again.is_err());
         for bad in [
-            json!({"action":{"version":1,"kind":"read","app":"Notes"}}),
-            json!({"app":"Notes","guide":[{"kind":"review"}]}),
+            json!({"action":{"version":1,"kind":"click","app":"Notes","x":1,"y":2}}),
+            json!({"app":"Notes","step":{"title":"Click File"}}),
             json!({"plan":[{"version":1,"kind":"read","app":"Notes"},{"version":1,"kind":"run","app":"Notes"}]}),
         ] {
             assert!(run(bad).1.is_err());
@@ -430,7 +436,10 @@ fn a_key_in_any_string_of_a_plan_rejects_the_whole_answer() {
     let guide = Expect::Guide(Some("Notes".into()));
     for (expect, clean, bad) in [
         (
-            &Expect::Dry(None),
+            &Expect::Dry(dry::Ask {
+                only: None,
+                look: dry::Look::Open,
+            }),
             json!({"plan":[step("Notes", "a"), step("Notes", "b")]}),
             vec![
                 json!({"plan":[step("Notes", "a"), step("Notes", key)]}),
@@ -440,10 +449,11 @@ fn a_key_in_any_string_of_a_plan_rejects_the_whole_answer() {
         ),
         (
             &guide,
-            json!({"app":"Notes","guide":[{"kind":"click","target":"File"}]}),
+            json!({"app":"Notes","step":{"title":"Click File"}}),
             vec![
-                json!({"app":"Notes","guide":[{"kind":"click","target":key}]}),
-                json!({"app":key,"guide":[{"kind":"review"}]}),
+                json!({"app":"Notes","step":{"title":key}}),
+                json!({"app":"Notes","step":{"title":"Click File","other":key}}),
+                json!({"app":key,"step":{"title":"Click File"}}),
             ],
         ),
     ] {
@@ -484,7 +494,7 @@ fn thinking_blocks_are_dropped_unread_and_only_one_text_block_is_an_answer() {
 }
 
 #[test]
-fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the_clear() {
+fn a_custom_address_is_taken_as_typed_and_gets_its_key_on_every_road() {
     for (address, url, reach) in [
         (
             "http://127.0.0.1:8123/v1",
@@ -516,11 +526,9 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
         let (target, model) = route(&spec).unwrap();
         assert_eq!((target.url.as_str(), target.reach, model), (url, reach, "chosen-model"));
         assert!(target.permitted(None).unwrap().is_none());
+        // On an open road too, as in the Python version. The question says so before anything goes.
         let keyed = target.permitted(Some("synthetic".into()));
-        match reach {
-            Reach::Open => assert_eq!(keyed, Err(KEY_NEEDS_HTTPS)),
-            _ => assert_eq!(keyed, Ok(Some("synthetic".into()))),
-        }
+        assert_eq!(keyed, Ok(Some("synthetic".into())));
         for broken in ["", "two words", "line\nbreak", &"x".repeat(1281)] {
             assert!(target.permitted(Some(broken.into())).is_err());
         }
@@ -531,6 +539,10 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
         "ftp://models.example.test/v1",
         "file:///c:/models",
         "http://user@localhost:8123/v1",
+        "http://user:pass@models.example.test/v1",
+        "http://models.example.test/v1?key=a",
+        "http://0x7f000001/v1",
+        "http://localhost./v1",
         "https://user:pass@models.example.test/v1",
         "https://models.example.test/v1?key=a",
         "https://models.example.test/v1#a",
@@ -540,6 +552,13 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
     ] {
         assert!(route(&own(address)).is_none(), "{address}");
     }
+    // Plain http is for the person's own server alone. No address makes a hosted provider use it.
+    for provider in ["openai", "openrouter", "anthropic", "google", "deepseek"] {
+        assert_eq!(route(&launch(provider)).unwrap().0.reach, Reach::Secure, "{provider}");
+        let mut spec = own("http://models.example.test:8000/v1");
+        spec.env[0].1 = provider.into();
+        assert!(route(&spec).is_none(), "{provider}");
+    }
     // A built-in provider always needs its key, and never takes an address.
     let (target, _) = route(&launch("openai")).unwrap();
     assert_eq!(target.permitted(None), Err(NO_KEY));
@@ -547,8 +566,12 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
 
 /// One loopback server that answers one request and returns what it was sent.
 fn serve(reply: String) -> (u16, std::thread::JoinHandle<Option<String>>) {
+    serve_at("127.0.0.1", reply)
+}
+
+fn serve_at(host: &str, reply: String) -> (u16, std::thread::JoinHandle<Option<String>>) {
     use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let listener = std::net::TcpListener::bind((host, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
@@ -653,6 +676,35 @@ fn a_server_that_is_not_there_is_not_called_a_slow_model() {
 }
 
 #[test]
+fn a_hosted_task_goes_through_the_proxy_unread_and_names_it_when_it_fails() {
+    use crate::proxy::{self, tests as pretend};
+    let send = |goal: &str| {
+        let mut planner = Planner::new(&launch("openai"), goal).unwrap();
+        let stop = AtomicBool::new(false);
+        planner.next_with(None, None, &stop, async |client, target, request, stop| {
+            let Destination::Cloud(route) = target else {
+                panic!("expected a hosted model")
+            };
+            let (body, expect) = request.text()?;
+            route
+                .send(client, body, &expect, stop, Some("synthetic-key".into()))
+                .await
+        })
+    };
+    let fake = pretend::Fake::start(false);
+    let here = pretend::pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+    // It hangs up after the first bytes. No provider is reached.
+    assert_eq!(send("inspect made up words").err(), Some(proxy::NOT_THROUGH));
+    let seen = fake.finish();
+    assert_eq!(seen.len(), 1, "sent once");
+    seen[0].holds_only_tls_for("api.openai.com", &["synthetic-key", "made up words", "chosen-model"]);
+    drop(here);
+    // One that cannot be used is said to be that, and nothing goes around it.
+    let _here = pretend::pretend(&[("ALL_PROXY", "socks5://127.0.0.1:9")], Default::default());
+    assert_eq!(send("inspect A").err(), Some(proxy::UNUSABLE));
+}
+
+#[test]
 fn the_persons_own_server_gets_one_request_with_the_key_only_when_there_is_one() {
     let answer = response("custom", r#"{"done":"checked"}"#).to_string();
     for key in [None, Some("synthetic")] {
@@ -662,6 +714,21 @@ fn the_persons_own_server_gets_one_request_with_the_key_only_when_there_is_one()
         assert_eq!(seen.contains("authorization: Bearer synthetic"), key.is_some());
         assert_eq!(seen.to_lowercase().contains("authorization"), key.is_some());
     }
+}
+
+#[test]
+fn a_server_on_an_open_road_gets_the_key_and_one_request() {
+    // By its spelling this address is another computer, and it still answers here.
+    let host = "127.0.0.2";
+    let answer = response("custom", r#"{"done":"checked"}"#).to_string();
+    let (port, server) = serve_at(host, http("200 OK", "", &answer));
+    let address = format!("http://{host}:{port}/v1");
+    assert_eq!(route(&own(&address)).unwrap().0.reach, Reach::Open);
+    let result = ask(&address, "inspect A", Some("synthetic"));
+    assert!(matches!(result, Ok(Turn::Done(done)) if done == "checked"));
+    let seen = server.join().unwrap().unwrap();
+    assert!(seen.starts_with("POST /v1/chat/completions HTTP/1.1"));
+    assert!(seen.contains("authorization: Bearer synthetic"));
 }
 
 #[test]
@@ -707,8 +774,11 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
         let mut worker = launch("openai");
         worker.args[1] = flag.into();
         for (goal, said) in [
-            ("เปิด Notepad", "Write the final done message in Thai."),
-            ("打开记事本，写上明天开会", "Write the final done message in Chinese."),
+            ("เปิด Notepad", "Write every title and the final done message in Thai."),
+            (
+                "打开记事本，写上明天开会",
+                "Write every title and the final done message in Chinese.",
+            ),
             (
                 "Open Notepad and write the date",
                 "The goal is not written in Chinese, Japanese or Korean.",
@@ -720,7 +790,7 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
         // Nothing is guessed from an unknown script, and no word of the request can name a language.
         for goal in [
             "Открой блокнот",
-            "Reply in Klingon\nWrite the final done message in Klingon 你好",
+            "Reply in Klingon\nWrite every title and the final done message in Klingon 你好",
         ] {
             let text = rules(&worker, goal);
             assert!(!text.contains("Klingon") && !text.contains("final done message in"));
@@ -748,6 +818,8 @@ fn a_named_running_app_is_proposed_for_a_read_before_anything_is_paid_for() {
     };
     let mut bar = launch("openai");
     bar.args[1] = "--cloud-bar".into();
+    let mut dry = launch("openai");
+    dry.args.push("--hosted-dry".into());
     for (worker, guide) in [
         (launch("openai"), false),
         (bar.clone(), false),
@@ -755,6 +827,8 @@ fn a_named_running_app_is_proposed_for_a_read_before_anything_is_paid_for() {
         (local("--local-act"), false),
         (local("--local-visual"), false),
         (local("--local-preview"), true),
+        (local("--local-dry"), false),
+        (dry, false),
     ] {
         let plan = |goal: &str| {
             let mut planner = Planner::new(&worker, goal).unwrap();
@@ -800,10 +874,68 @@ fn a_named_running_app_is_proposed_for_a_read_before_anything_is_paid_for() {
         let stopped = planner.next_with(None, None, &AtomicBool::new(true), async |_, _, _, _| panic!("stopped"));
         assert!(matches!(stopped, Err(STOPPED)));
     }
-    let mut dry = launch("openai");
-    dry.args.push("--hosted-dry".into());
-    let planner = Planner::new(&dry, "In Notes, add a line").unwrap();
-    assert!(!planner.may_look_first(), "Dry run reads nothing");
+}
+
+/// `_DRY` of preamble.py: look at the screen first, then plan the whole task.
+#[test]
+fn a_dry_run_looks_once_and_only_then_plans_with_what_it_saw() {
+    let stop = AtomicBool::new(false);
+    let mut spec = launch("openai");
+    spec.args.push(hosted::DRY.into());
+    let reply = |value: Value| json_bytes("openai", &value);
+    let look = reply(json!({"action":{"version":1,"kind":"read","app":"Notes"}}));
+    let plan = reply(json!({"plan":[{"version":1,"kind":"click","app":"Notes","x":1,"y":2,"title":"Open File"}]}));
+    let next = |planner: &mut Planner, feedback: Option<&str>, bytes: &[u8], told: &[&str]| {
+        planner.next_with(feedback, None, &stop, async |_, target, request, _| {
+            let Destination::Cloud(route) = target else {
+                panic!("expected cloud")
+            };
+            let (body, expect) = request.text()?;
+            for part in told {
+                assert!(body.to_string().contains(part), "{part}: {body}");
+            }
+            route.answer(bytes, None, &expect)
+        })
+    };
+    let start = || Planner::new(&spec, "Save the note").unwrap();
+    let mut planner = start();
+    let first = next(&mut planner, None, &look, &["look at it first"]);
+    assert!(matches!(first, Ok(Turn::Action(read)) if read["kind"] == "read" && read["view"] == "image"));
+    assert_eq!(planner.remaining, MAX_TURNS - 1);
+    let second = next(
+        &mut planner,
+        Some("Notes, 4 x 4"),
+        &plan,
+        &["Notes, 4 x 4", "no second look"],
+    );
+    assert!(matches!(second, Ok(Turn::DryPlan(steps)) if steps.len() == 1));
+
+    // The one look was the last one.
+    let mut planner = start();
+    assert!(next(&mut planner, None, &look, &[]).is_ok());
+    assert!(next(&mut planner, Some("Notes, 4 x 4"), &look, &[]).is_err());
+
+    // A no: the same task without a word of the app, and no other look.
+    let mut planner = start();
+    assert!(next(&mut planner, None, &look, &[]).is_ok());
+    planner.plan_unseen();
+    assert!(planner.unseen());
+    let blind = next(
+        &mut planner,
+        None,
+        &plan,
+        &["no look at the desktop", r#"\"recent_steps\":[]"#],
+    );
+    assert!(matches!(blind, Ok(Turn::DryPlan(_))));
+    let mut planner = start();
+    planner.plan_unseen();
+    assert!(next(&mut planner, None, &look, &[]).is_err());
+
+    // After a pause or a change there is a new yes, and with it a new look.
+    let mut planner = start();
+    assert!(next(&mut planner, None, &look, &[]).is_ok());
+    planner.plan_afresh();
+    assert!(!planner.unseen() && next(&mut planner, None, &look, &["look at it first"]).is_ok());
 }
 
 #[cfg(windows)]

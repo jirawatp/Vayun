@@ -10,7 +10,7 @@ use super::{
 };
 use crate::agent::{DriveCall, Route};
 use crate::backend::Invocation;
-use crate::native_agent::{self, background_drive, classic::Choice, locator, policy_image, private_drive};
+use crate::native_agent::{self, background_drive, classic::Choice, locator, policy_worker, private_drive};
 use crate::settings::{OverlayMode, Settings, TaskModel, VoiceSource};
 use std::ffi::{OsStr, OsString};
 
@@ -171,7 +171,7 @@ impl Ask<'_> {
             return if blind && self.lists(HOSTED) {
                 native_agent::hosted::with_controls(launch)
             } else {
-                native_agent::hosted::with_pictures(launch, self.switch(HOSTED))
+                self.numbered(native_agent::hosted::with_pictures(launch, self.switch(HOSTED)))
             };
         }
         let pictures = if native_agent::text_handoff_requested(&kind) {
@@ -181,10 +181,24 @@ impl Ask<'_> {
         };
         // The older worker of the launcher shows one step, from captions only.
         let single = self.switch("VAYUN_LOCAL_PREVIEW") == Some(true) && kind.args.iter().any(|arg| arg == PREVIEW);
-        if native_agent::visual_model(&kind).is_none() && !single && self.lists(pictures) {
+        if !native_agent::gets_pictures(&kind) && !single && self.lists(pictures) {
             native_agent::with_lists(launch)
         } else {
+            self.numbered(launch)
+        }
+    }
+
+    /// A worker with pictures gets the controls of each window with them, as in the bridge. Never with
+    /// **Visible pixels only**, and the variable for the lists turns this off too. The typed search commands tell no
+    /// model of a window.
+    fn numbered(&self, launch: Invocation) -> Invocation {
+        if self.saved.sees_pixels_only()
+            || self.switch("VAYUN_WINDOW_CONTROLS") == Some(false)
+            || locator::marked(self.command)
+        {
             launch
+        } else {
+            native_agent::with_numbers(launch)
         }
     }
 
@@ -201,10 +215,13 @@ impl Ask<'_> {
     /// Whether the text and fields of the request are ones a worker reads,
     /// in whatever mode.
     fn readable(&self) -> bool {
-        // Saved notes are no part of the request.
-        let Some(command) = native_agent::app_notes::without_notes(self.command) else {
+        // Saved notes are no part of the request, and `mode` has read the flag for Background.
+        let Some(mut command) = native_agent::app_notes::without_notes(self.command) else {
             return false;
         };
+        if let Some(fields) = command.as_object_mut() {
+            fields.remove("background");
+        }
         let Some(plain) = native_agent::reply::request(self.saved.language, &command) else {
             return false;
         };
@@ -262,10 +279,26 @@ pub(crate) fn choose(ask: &Ask<'_>, pick: impl FnOnce(&Ask<'_>) -> Route) -> Rou
     })
 }
 
+/// `bar`, for the overlay: the person can go on from a request that got no worker, once the reason is settled.
+pub(crate) fn bar_or_refusal(ask: &Ask<'_>) -> Route {
+    let picked = bar(ask);
+    if let Err(reason) = &picked {
+        let background = ask.mode().is_none_or(|(_, background)| background) || ask.saved.background_input;
+        if !ask.saved.private_mode && !background && !locator::marked(ask.command) {
+            native_agent::conversation::refused(ask.command, ask.pending, reason);
+        }
+    }
+    picked
+}
+
 /// A request from the person at this computer.
 pub(crate) fn bar(ask: &Ask<'_>) -> Route {
     if ask.command["type"] == "set_live_voice" {
         // A conversation is no task: which agent runs tasks has no say in it.
+        if ask.command["on"] != false && ask.is_set("VAYUN_TASK_POLICY") {
+            // It would send the screen or the person's words somewhere that the policy does not name.
+            return Err(why::POLICY_VOICE);
+        }
         return crate::native_voice::bar::choose(ask.dir, ask.saved, ask.command, ask.fake);
     }
     let agent = native_agent::classic::choice((ask.var)("VAYUN_AGENT").as_deref());
@@ -294,21 +327,22 @@ pub(crate) fn bar(ask: &Ask<'_>) -> Route {
         return private(ask, mode, background);
     }
     if background || (mode == OverlayMode::Act && ask.saved.background_input) {
-        return in_background(ask);
+        return beside(ask);
     }
     if ask.saved.brain().is_some() {
         return realtime(ask, mode).map(|launch| searching(ask, launch));
     }
     if local(ask.saved) {
-        return on_this_pc(ask, mode);
+        return on_this_pc(ask, mode).map(|launch| searching(ask, launch));
     }
     hosted_bar(ask, mode).map(|launch| searching(ask, launch))
 }
 
-/// Its model may propose a search on this computer in the picture it just got.
-/// As for a local model, words that may have been dictated do not lead there.
+/// Its model may propose a search on this computer in the picture it just got, also for words that were spoken and in
+/// Private mode, as in the bridge. Each part is asked, and a question with a picture is read in the panel before a
+/// spoken yes counts.
 fn searching(ask: &Ask<'_>, launch: Invocation) -> Invocation {
-    locator::bind(launch, !ask.perhaps_spoken(), locator::switched_on(ask.var))
+    locator::bind(launch, locator::switched_on(ask.var))
 }
 
 fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
@@ -317,8 +351,8 @@ fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
     ask.accept(launch, ask.unfit(why::CLOUD_MODEL))
 }
 
-/// Such a request may not use the locator, so it is checked as dictation even
-/// if it was typed.
+/// The words may have been dictated or said to a conversation. Such a request
+/// is checked as dictation, even if it was typed.
 fn perhaps_spoken(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
     let mut settings = quiet(ask.saved, mode);
     if ask.perhaps_spoken() {
@@ -341,7 +375,7 @@ fn on_this_pc(ask: &Ask<'_>, mode: OverlayMode) -> Route {
     let act = mode == OverlayMode::Act;
     let pictures = act && ask.pictures(LOCAL_PICTURES, why::PICTURES_VALUE)?;
     // The launcher may ask for the older worker that shows one step. In
-    // Private mode a dry run looks at nothing, so it never gets that one.
+    // Private mode a dry run is always a whole plan, so it never gets that one.
     let single = !act
         && ask
             .switch("VAYUN_LOCAL_PREVIEW")
@@ -380,18 +414,18 @@ fn confined(launch: Invocation, app: Option<&str>) -> Route {
     }
 }
 
-/// One picked app. Act and Guide keep to it, with pictures or captions, and a
-/// dry run looks at nothing. The worker holds the exact name in each case.
+/// One picked app. Every mode keeps to it, with pictures or captions. The
+/// worker holds the exact name in each case.
 fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
     let app = picked(ask)?.ok_or(why::NO_PRIVATE_APP)?;
     if mode == OverlayMode::Act {
         ask.on("VAYUN_PRIVATE_VISUAL_AGENT", why::PRIVATE_OFF)?;
     }
     if background || (mode == OverlayMode::Act && ask.saved.background_input) {
-        return confined(in_background(ask)?, Some(app));
+        return confined(beside(ask)?, Some(app));
     }
     if !local(ask.saved) {
-        return confined(hosted_bar(ask, mode)?, Some(app));
+        return confined(searching(ask, hosted_bar(ask, mode)?), Some(app));
     }
     ask.local_model()?;
     if mode != OverlayMode::Act || !ask.pictures(LOCAL_PICTURES, why::PICTURES_VALUE)? {
@@ -406,7 +440,8 @@ fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
         return Err(why::PRIVATE_APP);
     }
     let launch = private_bar::select(ask.dir, &settings, ask.command, ask.pending, false, false);
-    ask.accept(launch, why::REQUEST)
+    ask.accept(launch, ask.unfit(why::REQUEST))
+        .map(|launch| searching(ask, launch))
 }
 
 fn realtime(ask: &Ask<'_>, mode: OverlayMode) -> Route {
@@ -425,6 +460,18 @@ fn with_brain(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
         task_model,
         ..quiet(ask.saved, mode)
     }
+}
+
+/// The bar's task in a covered window. In Background mode a step may ask to
+/// take over the mouse and keyboard. While input goes directly to controls it
+/// may not: the refusal of `Gate.check` in the bridge.
+fn beside(ask: &Ask<'_>) -> Route {
+    let launch = in_background(ask)?;
+    Ok(if ask.saved.background_input {
+        launch
+    } else {
+        native_agent::with_takeover(launch)
+    })
 }
 
 /// Input goes to the window itself, never through the real mouse or keyboard.
@@ -451,15 +498,18 @@ fn in_background(ask: &Ask<'_>) -> Route {
         background_input: true,
         ..quiet(ask.saved, OverlayMode::Background)
     };
-    // Core adds saved notes before it knows the worker. This one takes none,
-    // and Agent drops them from the line as well.
+    // The worker chooses among the notes itself. Here they only have to be ones that it can read.
     let mut command = native_agent::app_notes::without_notes(ask.command).ok_or(why::REQUEST)?;
     if !ask.follow_up() {
         command["background"] = true.into();
     }
     let flag = background_bar::profile(ask.var);
     let launch = background_bar::select_with(ask.dir, &settings, &command, ask.pending, false, false, flag);
-    ask.accept(launch.map(|launch| sight.bind(launch)), why::REQUEST)
+    let unfit = ask.unfit(why::REQUEST);
+    ask.accept(
+        launch.filter(|_| unfit != why::NOTES).map(|launch| sight.bind(launch)),
+        unfit,
+    )
 }
 
 /// A model that runs elsewhere, in one background window. It works from pictures, or from the controls if it takes
@@ -495,8 +545,8 @@ fn background_input(ask: &Ask<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// One picture for one task, whatever else is saved. The worker always ends on
-/// the person's input here, also when they turned the pause off.
+/// Reads for one task and its follow-ups, whatever else is saved. The person's input always pauses it here, also when
+/// they turned the pause off.
 fn policy(ask: &Ask<'_>, raw: &OsStr) -> Route {
     ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
     let settings = Settings {
@@ -504,18 +554,48 @@ fn policy(ask: &Ask<'_>, raw: &OsStr) -> Route {
         private_app: ask.saved.private_app.clone(),
         ..quiet(ask.saved, OverlayMode::Act)
     };
-    if ask.demo() || !local(&settings) || !settings.private_mode {
+    let keyless = local(&settings) || settings.model.provider == "custom";
+    if ask.demo() || !keyless || !settings.private_mode {
         return Err(why::POLICY_PROFILE);
     }
-    if ask.pending.is_some() || !native_agent::visual_start(ask.command) {
+    let (mode, background) = ask.mode().ok_or(why::POLICY_REQUEST)?;
+    let name = match mode {
+        OverlayMode::Guide => "guide",
+        OverlayMode::Dry => "dry",
+        _ => "act",
+    };
+    let plain = native_agent::app_notes::without_notes(ask.command);
+    let plain = plain
+        .as_ref()
+        .and_then(|c| native_agent::reply::request(ask.saved.language, c));
+    if background || !plain.is_some_and(|command| policy_worker::admitted(&command, name)) {
         return Err(why::POLICY_REQUEST);
     }
-    policy_image::choose(ask.dir, raw, &settings, ask.command)
+    if ask.command.get("notes").is_some() && native_agent::app_notes::select_local(ask.command).is_err() {
+        return Err(why::NOTES);
+    }
+    // The worker is the same for every mode, so a follow-up in another one goes on in the same conversation.
+    policy_worker::choose(ask.dir, raw, &settings)
 }
 
-/// Whether the launcher let this worker run one task only.
+/// Whether the launcher let this worker run one task only. Its follow-ups belong to it.
 pub(crate) fn single_use(launch: &Invocation) -> bool {
-    policy_image::requested(launch)
+    policy_worker::requested(launch)
+}
+
+/// The first task takes the policy's one place, and only its own follow-ups go on in it.
+pub(crate) fn takes_place(first: &mut Option<String>, command: &Value) -> bool {
+    let Some(task) = command["task"].as_str() else {
+        return false;
+    };
+    match first {
+        Some(first) => command["type"] == "follow_up" && first == task,
+        None if command["type"] == "start" => {
+            *first = Some(task.to_owned());
+            true
+        }
+        None => false,
+    }
 }
 
 fn classic(ask: &Ask<'_>) -> Route {
@@ -556,6 +636,7 @@ pub(crate) fn locate(ask: &Ask<'_>) -> Route {
         || ask.saved.private_mode
         || ask.saved.background_input
         || ask.perhaps_spoken()
+        || !locator::switched_on(ask.var)
         || !locator::requested(ask.command)
     {
         return Err(why::LOCATE);
@@ -624,7 +705,7 @@ pub(crate) fn handoff(ask: &Ask<'_>) -> Route {
     }
     let launch = match ask.switch("VAYUN_NATIVE_HANDOFF_PREVIEW") {
         Some(false) => return Err(why::HANDOFF_PREVIEW),
-        // That worker reads the window in front. In Private mode a dry run looks at nothing.
+        // That worker reads the window in front. In Private mode a dry run is always a whole plan.
         Some(true) if app.is_none() => select(ask.dir, &settings, false, route, ask.command),
         _ if mode == OverlayMode::Dry => dry_handoff(ask.dir, &settings, ask.command, true, false),
         _ => text::handoff(ask.dir, &settings, ask.command, true, false),

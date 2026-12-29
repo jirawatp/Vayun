@@ -7,9 +7,9 @@
 | Mode | What happens |
 | --- | --- |
 | Act | The agent does the task. It brings the app it works in to the front, so you see what it does. It tries to ask first before sending, deleting or paying. |
-| Background | As Act, with the same questions, but the app is left where it is and touching the mouse or keyboard does not pause it: you keep using the computer while it works. A step that needs the real mouse and keyboard, such as a click at a point on the screen, still asks first and brings its app forward, and while that step runs, touching the mouse or keyboard pauses it as in Act. |
+| Background | As Act, with the same questions, but the app is left where it is and touching the mouse or keyboard does not pause it: you keep using the computer while it works. A step that needs the real mouse and keyboard, such as a click at a point on the screen, still asks first and brings its app forward, and while that step runs, touching the mouse or keyboard pauses it as in Act. When the task ends or you press Pause, the app you had in front comes back, unless you went to another one meanwhile or the system does not allow it. |
 | Dry run | The agent plans and shows each step; nothing is clicked or typed. When it is done, **Run it for real** does the same request in Act mode. A follow-up has no such button. |
-| Guide | The agent shows you each step to do yourself. |
+| Guide | The agent shows you each step to do yourself, with a circle where it can tell the place. On Windows it names one step at a time and looks at the app again after each one ([how](#a-guide-on-windows)). |
 
 Choose the mode in the panel before you run a task; a task started by voice uses the mode chosen there. The app starts
 in the mode you last picked. A mode another agent sets, or **Run it for real**, lasts until the app closes. Background
@@ -30,11 +30,18 @@ off in Settings → Privacy and safety.
 
 Keep short notes the agent follows in one app, for example Mail: *Sign emails with 'Best, Sam'*. Add and remove
 them in Settings → Notes for one app. A task gets an app's notes when its request names the app, or when that app
-was in front as you last opened the bar (on macOS and Windows). Other tasks never see them. You can keep notes for 10 apps, 5 notes per
+was in front as you last opened the bar (on macOS and Windows). In Private mode it gets those of the app you picked and
+no others. Other tasks never see them. You can keep notes for 10 apps, 5 notes per
 app, 200 characters per note. The check before risky steps never reads notes, and the agent is told that
 notes change no confirmation. *Never send notes* keeps them stored and sends none.
 
 ### How sure is "asks first"?
+
+**In the Windows app** (the build without Python) every step asks: each look at a window, and each click, keystroke
+or text. No setting turns that off, so Settings → Privacy shows the two confirmation switches on and fixed. A yes
+covers one step. Only an agreement for repeated clicks covers more, and it names its area and limits. In the Demo,
+which sends no input, you can change both switches. What follows about them is for the other builds.
+“Pause when I use the mouse or keyboard” works in all of them.
 
 In Settings → Privacy, the two confirmation switches and “Pause when I use the mouse or keyboard”
 take effect in the running task, including a task driven over MCP. Each new step uses the saved settings.
@@ -47,6 +54,35 @@ click or keystroke*. With it on, every step that changes anything waits for you.
 
 For your first try, open an app with nothing sensitive in it. Before you allow a step that sends, pays or deletes, check
 the target and the content yourself.
+
+### What a step is called on Windows
+
+A step in the bar names the app and the kind of step. Beside them, in quotes, stand the words that the agent chose for
+it, in [your language](#my-language): `Notes · click · “Open the File menu”`. The question about the step ends with the same words and
+says whose they are, the model's or those of the agent that is connected. They are its claim. What will happen is the part before them:
+the app, the action and the target. Words such as *delete* or *pay* add a warning to the question. No words take a
+warning away.
+
+### A dry run on Windows
+
+The model may look at one app before it plans. Vayun asks first, and the question says what the model gets. Say no, and
+the plan is made from your request alone. Each step in the bar shows the app, the kind of step and the model's own words
+in quotes. A step without such words shows the text it would type or the keys it would press. Nothing is clicked or typed.
+
+### A guide on Windows
+
+The first look at an app asks. That yes also covers up to 15 more looks at the same app within five minutes, one after
+each step you do, and the question says so. You do every click and type every word yourself: a guide sends no input, and
+using the mouse or keyboard does not pause it.
+
+- The step stands in the bar in the model's own words. A circle on the main screen shows the place, if the model could
+  tell it from the look. The circle goes when you scroll, press a key, click elsewhere or change the window, because the
+  place may be wrong by then. The words stay.
+- A click in the circle finishes a step that takes one click. For any other step press **Next** when you are done.
+- The next look waits until the app is in front again. An open menu cannot be looked at, so a step names the menu and
+  its entry together.
+- Pause, and a change of the request, end what the yes covers. The next look then asks again. A step that you leave
+  alone for ten minutes ends the guide.
 
 ## Change course mid-task
 
@@ -63,7 +99,9 @@ Turn on **Settings → Privacy and safety → Send input directly to controls (W
 before starting a task. The agent can click or type in supported controls even when another window covers
 them. Global mouse and keyboard input and repeated clicking are disabled. If a control requires the foreground,
 the agent needs your help. Keep the window open and restored. Apps may bring themselves forward.
-**Pause when I use the mouse or keyboard** still pauses the task in Act mode if enabled. This switch is
+**Pause when I use the mouse or keyboard** still pauses the task in Act mode if enabled. In Background mode you
+can go on working: only a step for the very window you are using is held back, and the agent looks at it and asks
+again. This switch is
 off by default and leaves your confirmation settings unchanged. In the isolated native Windows build it works with
 every task model. One that accepts no images gets the controls of the window
 [as text](privacy.md#text-of-a-window-for-models-without-pictures). If a window reports none, the task ends with a
@@ -73,8 +111,9 @@ message instead of taking your mouse.
 
 Vayun normally asks Windows for the buttons, fields and text that an app reports about itself, as a screen reader
 does. Turn on **Settings → Privacy and safety → Visible pixels only (Windows)** to stop that. Vayun then works from a
-picture of the window in front, with the text that Windows recognizes in it on this PC. The switch is off by default and
-is shown only in the Windows build without Python. Changing it ends a running task.
+picture of the window in front, with the text that Windows recognizes in it on this PC. A step that names no app uses
+[a picture of the whole screen](privacy.md#one-whole-screen-on-windows), with a question of its own. The switch is off
+by default and is shown only in the Windows build without Python. Changing it ends a running task.
 
 While it is on:
 
@@ -89,7 +128,8 @@ While it is on:
 - **The window has to be in full view.** If another window covers it, or it moves or changes while a question is open,
   nothing is sent and Vayun looks again.
 - **The local search and its repeated clicks stay.** They [look at pictures alone](local-model.md), also without this
-  setting. You switch them on when you start Vayun.
+  setting. The search is on when the files of its model are on this PC. The repeated clicks need a switch when you
+  start Vayun.
 
 Vayun still uses the names of running apps, the titles of windows and the Start menu to find the app you name.
 [What was checked](../qa/windows-runtime/visible-pixels.md) lists each rule.
@@ -132,8 +172,8 @@ Settings → Appearance has three choices, each independent of the others:
 - **While a task runs**: what the bar shows, from the next task you send:
   - **Current step** (default), the pill: one steady line. It never changes width or jumps.
   - **All steps**, the panel: every step with a tick, the full answer, earlier turns, and a box to follow up. When the
-    task ends, open the panel or click the mic to say the follow-up. A line under the box says whether dictation is
-    listening.
+    task ends, also after a stop or a failure, open the panel or click the mic to say the follow-up. A line under the box
+    says whether dictation is listening.
 
 <table>
   <tr>
@@ -150,6 +190,8 @@ Press **⌥Space** to open the panel and type there, and again to go back to the
 instead, choose **All steps** under "While a task runs".
 
 The box grows with your request. **Enter** runs it and **Shift+Enter** starts a new line.
+On Windows a request can hold 16 KB of text, together with what you change while it runs. A line under the box says
+how much to take out when it is longer, and nothing is sent.
 
 **History** opens your finished tasks inside the panel. Click one to see its whole request and its result. **Edit and
 run again** puts the request back in the box and turns dictation off, so that it does not replace the request. Turn it

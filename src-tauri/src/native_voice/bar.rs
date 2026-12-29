@@ -2,6 +2,7 @@
 //! task worker, microphone implementation, or desktop capability.
 use crate::{
     backend::Invocation,
+    brain::Brain,
     settings::{Settings, VoiceSource},
     voice_setup,
 };
@@ -17,6 +18,7 @@ const OPENROUTER: &str = "--realtime-voice-openrouter";
 const ANSWERS: &str = "--voice-answers";
 const TASK_PICTURE: &str = "--voice-task-picture";
 const IDLE_PICTURE: &str = "--voice-screen";
+const EARLY: &str = "--voice-early";
 
 /// What the person agreed to for this conversation, beyond talking.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -27,14 +29,17 @@ pub(crate) struct Shares {
     pub(crate) task: bool,
     /// "Show my screen when no task runs".
     pub(crate) idle: bool,
+    /// "Start while I am still speaking". It gives the voice service nothing more: the task begins to get ready.
+    pub(crate) early: bool,
 }
 
 impl Shares {
-    fn marks(self) -> [(&'static str, bool); 3] {
+    fn marks(self) -> [(&'static str, bool); 4] {
         [
             (ANSWERS, self.answers),
             (TASK_PICTURE, self.task),
             (IDLE_PICTURE, self.idle),
+            (EARLY, self.early),
         ]
     }
 
@@ -45,6 +50,7 @@ impl Shares {
             answers: has(ANSWERS),
             task: has(TASK_PICTURE),
             idle: has(IDLE_PICTURE),
+            early: has(EARLY),
         };
         let written = shares.marks().into_iter().filter(|(_, on)| *on).map(|(mark, _)| mark);
         written.eq(marks.iter().map(String::as_str)).then_some(shares)
@@ -64,6 +70,8 @@ impl Shares {
             answers: one("voice_answers", settings.voice_approvals, VOICE_ANSWERS)?,
             task: one("voice_screen", pictures.is_some_and(|p| p.task), VOICE_PICTURES)?,
             idle: one("voice_screen_idle", pictures.is_some_and(|p| p.idle), VOICE_PICTURES)?,
+            // The page does not ask for it. As in Python, Qwen Omni gets whole requests only.
+            early: settings.early_start && settings.brain() != Some(Brain::QwenOmni),
         })
     }
 }
@@ -382,11 +390,12 @@ mod tests {
 
     #[test]
     fn what_is_shared_is_read_back_exactly_or_not_at_all() {
-        for bits in 0..8 {
+        for bits in 0..16 {
             let shares = Shares {
                 answers: bits & 1 != 0,
                 task: bits & 2 != 0,
                 idle: bits & 4 != 0,
+                early: bits & 8 != 0,
             };
             let marks: Vec<&str> = shares
                 .marks()
@@ -403,6 +412,10 @@ mod tests {
             assert_eq!(said("voice_answers"), on(shares.answers));
             assert_eq!(said("voice_screen"), on(shares.task));
             assert_eq!(said("voice_screen_idle"), on(shares.idle));
+            assert!(
+                !line.to_string().contains("early"),
+                "the worker has it from its arguments"
+            );
             assert_eq!(
                 said("voice_sound"),
                 if bits % 2 == 0 { Value::Null } else { json!(false) }
@@ -412,6 +425,8 @@ mod tests {
             &[ANSWERS, ANSWERS][..],
             &[TASK_PICTURE, ANSWERS],
             &[IDLE_PICTURE, TASK_PICTURE],
+            &[EARLY, ANSWERS],
+            &[EARLY, EARLY],
             &["--voice"],
             &[ANSWERS, ""],
             &[ANSWERS, TASK_PICTURE, IDLE_PICTURE, "--bar"],
@@ -468,6 +483,7 @@ mod tests {
             answers: true,
             task: true,
             idle: true,
+            early: false,
         };
         assert_eq!(agreed(&saved, &all), Ok(shared));
         saved.voice_pictures.insert(
@@ -487,6 +503,31 @@ mod tests {
         );
         let odd = json!({"voice_answers": "yes"});
         assert!(Shares::agreed(&saved, source, &odd).is_err());
+    }
+
+    #[test]
+    fn only_the_saved_setting_lets_a_task_begin_early_and_never_for_qwen_omni() {
+        use crate::settings::TaskModel;
+        let agreed = |saved: &Settings| {
+            let command = serde_json::from_str(Provider::Gemini.opening(true)).unwrap();
+            Shares::agreed(saved, VoiceSource::Gemini, &command)
+        };
+        assert_eq!(
+            agreed(&Settings::default()),
+            Ok(Shares::default()),
+            "off unless it is turned on"
+        );
+        let mut saved = Settings {
+            early_start: true,
+            ..Settings::default()
+        };
+        let early = Shares {
+            early: true,
+            ..Shares::default()
+        };
+        assert_eq!(agreed(&saved), Ok(early));
+        saved.task_model = TaskModel::QwenOmni;
+        assert_eq!(agreed(&saved), Ok(Shares::default()));
     }
 
     #[test]
@@ -522,6 +563,7 @@ mod tests {
                 answers: true,
                 task: true,
                 idle: false,
+                early: false,
             };
             assert_eq!(parse(&config), Some((tag, shared)));
             settings.private_mode = true;

@@ -2,7 +2,7 @@
 //! to send input. The pending second question alone owns the foreground
 //! pin. Clearing it for any reason, including a pause, drops the pin.
 use super::*;
-use crate::native_agent::{desktop::FirstWindow, planner, visual_model};
+use crate::native_agent::{desktop::FirstWindow, planner, run_log::RunLog, visual_model};
 
 #[cfg(test)]
 mod tests;
@@ -34,7 +34,9 @@ impl<F: Fn(String)> Engine<F> {
         goal: &str,
         cancelled: &Arc<AtomicBool>,
         issued: Instant,
+        log: &RunLog,
     ) -> Result<String, &'static str> {
+        log.step(READ, None, false);
         #[cfg(test)]
         if let Some(check) = &self.current_fixture {
             return (check.answer)(pin, goal);
@@ -51,7 +53,10 @@ impl<F: Fn(String)> Engine<F> {
         if issued.elapsed() >= expiry::LIFETIME || interrupted(cancelled) {
             return Err(INTERRUPTED);
         }
-        planner::read_current(&self.invocation, goal, &app, image, cancelled)
+        let sent = Instant::now();
+        let answer = planner::read_current(&self.invocation, goal, &app, image, cancelled);
+        log.model_call(sent, sent.elapsed());
+        answer
     }
 
     pub(super) fn current_approved(
@@ -79,7 +84,7 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             };
-            match self.read_current(*pin, goal, cancelled, issued) {
+            match self.read_current(*pin, goal, cancelled, issued, &task.log) {
                 Ok(summary) if input_monitor::armed() && !interrupted(cancelled) => {
                     task.steps = 1;
                     self.done(task, &summary);

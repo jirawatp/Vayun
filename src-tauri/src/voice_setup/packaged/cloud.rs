@@ -61,6 +61,7 @@ pub(crate) fn key(
             state: KeyState::Missing,
             variables: setup::needs(source).to_vec(),
             demo: true,
+            early_start: true,
         });
     }
     if !priced(source, shell) {

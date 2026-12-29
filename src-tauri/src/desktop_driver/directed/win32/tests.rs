@@ -65,7 +65,11 @@ impl Driver {
         let geometry = Geometry::new([rect.left, rect.top], rect.size().unwrap(), 1280).unwrap();
         let layout = cx.desktop.layout().unwrap();
         let dpi = win.dpi(program.hwnd);
-        target["capture"] = cx.captures.add(&binding, geometry, layout, rect, dpi).unwrap().into();
+        target["capture"] = cx
+            .captures
+            .add(&binding, geometry, layout, rect, dpi, None)
+            .unwrap()
+            .into();
         Self {
             session: Session::new("s".into(), false, cx),
             target,

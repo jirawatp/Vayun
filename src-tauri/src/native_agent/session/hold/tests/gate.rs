@@ -24,7 +24,7 @@ fn begun() -> (Check, Heard) {
     let mut check = Check::new(&["--local-visual"]);
     let heard = check.listen(true, true);
     check.send(start("act"));
-    assert_eq!(kinds(&check.take()), ["thinking"]);
+    assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
     (check, heard)
 }
 
@@ -84,7 +84,7 @@ fn a_task_says_thinking_and_nothing_else_until_voice_let_it_go_on() {
 fn without_a_conversation_that_listens_a_task_starts_as_ever() {
     let mut check = Check::new(&["--local-visual"]);
     check.send(start("act"));
-    assert_eq!(kinds(&check.take()), ["thinking", "confirm"]);
+    assert_eq!(kinds(&check.take()), ["thinking", "task_model", "confirm"]);
     assert!(check.engine.gate_timeout().is_none());
 }
 
@@ -154,12 +154,12 @@ fn say_it_now(_: &str) -> bool {
 #[test]
 fn words_that_cut_a_task_as_it_begins_are_followed_as_they_were_meant() {
     for (say, expected) in [
-        ("stop", &["thinking", "stopped"][..]),
-        ("withdraw", &["thinking", "stopped"]),
-        ("pause", &["thinking", "paused"]),
+        ("stop", &["thinking", "task_model", "stopped"][..]),
+        ("withdraw", &["thinking", "task_model", "stopped"]),
+        ("pause", &["thinking", "task_model", "paused"]),
         (
             "pause and go on",
-            &["thinking", "confirm", "paused", "resumed", "confirm"],
+            &["thinking", "task_model", "confirm", "paused", "resumed", "confirm"],
         ),
     ] {
         let mut check = Check::new(&["--cloud-handoff"]);
@@ -275,7 +275,6 @@ fn a_hold_that_starts_and_ends_around_the_first_question_does_not_lose_it() {
 fn private_mode_or_a_setting_while_the_task_waits_asks_nothing() {
     for (command, end) in [
         (json!({"type":"private_mode","on":true}), "failed"),
-        (json!({"type":"set_mode","mode":"dry"}), "failed"),
         (json!({"type":"input_settings","pause_on_input":true}), "paused"),
     ] {
         let (mut check, heard) = begun();
@@ -367,7 +366,7 @@ fn words_of_a_task_for_one_app_never_reach_voice() {
         ("private", |engine| engine.private = true),
         ("one app", |engine| engine.one_app = Some("Notes".into())),
         ("scoped", |engine| engine.scoped_drive = true),
-        ("policy", |engine| engine.invocation.args.push("--policy-image".into())),
+        ("policy", |engine| engine.invocation.args.push("--task-policy".into())),
     ];
     for (name, close) in one {
         let mut check = Check::planning();
@@ -469,7 +468,7 @@ fn only_the_image_the_model_was_given_is_kept_for_voice() {
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn a_search_a_watch_and_a_read_by_policy_wait_for_voice_too() {
-    use crate::native_agent::policy_image;
+    use crate::native_agent::{policy_worker, session::policy_read::Reads};
     const POLICY: &str = r#"{"app":"Notes","actions":["image"],"model_origin":"http://localhost:11434"}"#;
     for (kind, text) in [
         ("search", "/locate Notes | draft indicator"),
@@ -481,9 +480,10 @@ fn a_search_a_watch_and_a_read_by_policy_wait_for_voice_too() {
     ] {
         for say in ["go on", "stop", "pause", "nothing"] {
             let mut check = if kind == "policy" {
-                let mut check = Check::new(&["--policy-image", "Notes"]);
+                let mut check = Check::new(&["--task-policy", "Notes"]);
                 let launch = &check.engine.invocation;
-                check.engine.policy = Some(policy_image::bind(launch, std::ffi::OsStr::new(POLICY)).unwrap());
+                let gate = policy_worker::bind(launch, std::ffi::OsStr::new(POLICY)).unwrap();
+                check.engine.policy = Some(Reads::new(gate));
                 check
             } else {
                 Check::new(&["--local-visual"])
@@ -494,7 +494,13 @@ fn a_search_a_watch_and_a_read_by_policy_wait_for_voice_too() {
             let mut command = start("act");
             command["text"] = json!(text);
             check.send(command);
-            assert_eq!(kinds(&check.take()), ["thinking"], "{kind}");
+            // Only the reading asks a task model.
+            let first: &[&str] = if kind == "policy" {
+                &["thinking", "task_model"]
+            } else {
+                &["thinking"]
+            };
+            assert_eq!(kinds(&check.take()), first, "{kind}");
             let Ok(TaskNote::Begun { request, .. }) = heard.0.try_recv() else {
                 panic!("{kind}")
             };

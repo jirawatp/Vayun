@@ -106,9 +106,11 @@ fn local_follow_up_benchmark() {
                 monitor.accept(&mut engine, parse(&follow));
                 prepare.push(start.elapsed().as_nanos() as u64);
                 let trace = events.take();
-                assert_eq!(trace.len(), 2);
+                assert_eq!(trace.len(), 3);
                 let first = parse_json(trace[0].as_bytes()).unwrap();
-                let event = parse_json(trace[1].as_bytes()).unwrap();
+                let label = parse_json(trace[1].as_bytes()).unwrap();
+                let event = parse_json(trace[2].as_bytes()).unwrap();
+                assert_eq!(label["type"], "task_model");
                 assert!(
                     first["type"] == "thinking"
                         && first["task"] == task
@@ -215,12 +217,13 @@ fn cloud_preflight_fails_closed_without_a_key_or_for_unrelated_commands() {
     start["type"] = json!("start");
     engine.accept(start.clone(), &token());
     let output = take(&events);
-    assert_eq!(output.len(), 2);
-    assert_eq!(output[1]["type"], "failed");
-    assert_eq!(output[1]["reason"], "The selected cloud model needs an API key.");
+    assert_eq!(output.len(), 3);
+    assert_eq!(output[1]["type"], "task_model");
+    assert_eq!(output[2]["type"], "failed");
+    assert_eq!(output[2]["reason"], "The selected cloud model needs an API key.");
     // The bar drops a failed event without a string detail. That leaves
     // the UI busy even though the MCP client has the terminal reply.
-    assert_eq!(output[1]["detail"].as_str(), Some(""));
+    assert_eq!(output[2]["detail"].as_str(), Some(""));
     engine.key_available = |_| panic!("rejected commands cannot look up credentials");
     for (kind, mode) in [
         ("drive", "act"),
@@ -243,7 +246,8 @@ fn cloud_consent_names_the_destination_and_revocation_blocks_late_answers() {
     let mut start = drive();
     start["type"] = json!("start");
     engine.accept(start, &token());
-    let out = take(&events);
+    let mut out = take(&events);
+    assert_eq!(out.remove(1)["model"], "openai/offline-check");
     assert_eq!(out[1]["type"], "confirm");
     for notice in [
         "openai/offline-check",
@@ -1079,7 +1083,7 @@ fn native_scroll_drag_and_ocr_targets_require_observation_before_consent() {
 
 #[test]
 fn stop_pause_settings_and_private_mode_revoke_approval() {
-    for control in ["stop", "pause", "input_settings", "private_mode", "set_mode"] {
+    for control in ["stop", "pause", "input_settings", "private_mode"] {
         let (mut engine, out) = harness(&[]);
         let t = token();
         engine.accept(drive(), &t);
@@ -1386,8 +1390,7 @@ fn local_handoff_pause_revokes_consent_and_resume_needs_a_new_answer() {
 fn local_handoff_restricted_changes_end_the_task_and_revoke_all_consent() {
     for control in [
         json!({"type":"private_mode","on":true}),
-        json!({"type":"set_mode","mode":"dry"}),
-        json!({"type":"set_mode","mode":"act","background":true}),
+        json!({"type":"input_settings","background":true}),
     ] {
         let (mut engine, out) = harness(&[]);
         let mut start = drive();
@@ -1534,6 +1537,7 @@ fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     let start = json!({"dir":"command","type":"start","task":"t","mode":"act","text":"check demo"});
     backend.send(&start.to_string()).unwrap();
     assert_eq!(receive()["type"], "thinking");
+    assert_eq!(receive()["type"], "task_model");
     let ask = receive();
     assert_eq!(ask["type"], "confirm");
     assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
@@ -1614,6 +1618,7 @@ fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     // request may have been received, so only a new yes may send another.
     backend.send(&start.to_string()).unwrap();
     assert_eq!(receive()["type"], "thinking");
+    assert_eq!(receive()["type"], "task_model");
     let ask = receive();
     assert_eq!(ask["type"], "confirm");
     backend.send(&answer(&ask["id"], true).to_string()).unwrap();

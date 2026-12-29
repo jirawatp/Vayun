@@ -17,7 +17,10 @@ use super::{
 };
 use crate::{
     mcp_native::{scrub::Scrubber, CONTROLS, COVERED},
-    native_agent::commitment::label::{risky_element, risky_visual},
+    native_agent::{
+        commitment::label::{risky_element, risky_visual},
+        title::unseen,
+    },
 };
 use serde_json::{json, Value};
 use std::{
@@ -199,15 +202,6 @@ pub(super) struct Aim {
     /// The control's middle in the picture.
     pub(super) at: [i32; 2],
     row: usize,
-}
-
-/// Nobody sees these, but a model could read them, and they can cut a word in
-/// two for a rule that looks for it.
-fn unseen(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Whether these words on a control ask for a warning. The role and the name
@@ -718,6 +712,13 @@ impl List {
             row.words(),
             row.number
         )
+    }
+
+    /// Where a control is on the desktop, for a circle around it.
+    #[cfg(windows)]
+    pub(super) fn place(&self, number: u64) -> Result<[i32; 4]> {
+        let row = &self.rows[self.find(&serde_json::json!({ "element": number }))?];
+        row.rect.filter(|_| !row.offscreen).ok_or(HIDDEN)
     }
 
     /// Whether the control's own words ask for a warning. Unnamed controls are

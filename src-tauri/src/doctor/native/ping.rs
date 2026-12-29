@@ -34,10 +34,10 @@ pub(super) fn target<'a>(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or(NO_ADDRESS)?;
-            // Reuse the pre-normalization checks against userinfo, fragments,
-            // numeric aliases, encoded paths and cleartext outside loopback.
-            let id = super::task_model_id(&model.model).ok_or(INVALID_MODEL)?;
-            crate::decision::validate("custom", base, id).map_err(|_| BAD_ADDRESS)?;
+            super::task_model_id(&model.model).ok_or(INVALID_MODEL)?;
+            // The same rule as for a task: userinfo, fragments, numeric
+            // aliases and encoded paths are refused before normalization.
+            crate::decision::task_server(base).ok_or(BAD_ADDRESS)?;
             base
         }
         None => return Err(BAD_ADDRESS),
@@ -61,7 +61,11 @@ pub(super) fn target<'a>(
         "chat/completions"
     };
     let endpoint = Url::parse(&format!("{}/{route}", base.trim_end_matches('/'))).map_err(|_| BAD_ADDRESS)?;
-    if endpoint.scheme() != "https" && !matches!(endpoint.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+    // Plain http leaves this computer only for a server of the person's own.
+    if provider.address.is_some()
+        && endpoint.scheme() != "https"
+        && !matches!(endpoint.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    {
         return Err(BAD_ADDRESS);
     }
     Ok(Some(Target {
@@ -118,9 +122,8 @@ async fn request(target: &Target<'_>) -> Result<(), &'static str> {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
     ];
-    let client = Client::builder()
+    let client = crate::proxy::honour(Client::builder())
         .resolve_to_addrs("localhost", &addresses)
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(TIMEOUT)
@@ -140,7 +143,10 @@ async fn request(target: &Target<'_>) -> Result<(), &'static str> {
         value.set_sensitive(true);
         request = request.header(header, value);
     }
-    let mut response = request.send().await.map_err(|_| UNAVAILABLE)?;
+    let mut response = request.send().await.map_err(|error| {
+        let proxy = crate::proxy::trouble(&target.endpoint).filter(|_| error.is_connect());
+        proxy.unwrap_or(UNAVAILABLE)
+    })?;
     if !response.status().is_success() {
         return Err(rejected(response.status().as_u16()));
     }
@@ -192,7 +198,7 @@ mod tests {
     fn custom_pings_check_the_address_before_normalization() {
         let model = ModelRef::parse("custom/offline").unwrap();
         for base in [
-            "http://example.invalid/v1",
+            "http://guest@example.invalid/v1",
             "http://127.1/v1",
             "https://guest@example.invalid/v1",
             "https://example.invalid/../v1",
@@ -209,6 +215,35 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(local.endpoint.as_str(), "http://127.0.0.1:8100/v1/chat/completions");
+        // A task may use such a server, so the check asks it too. `open_line` says what that exposes.
+        let open = target(&model, Some("http://example.invalid:8000/v1"), Some("synthetic"), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            open.endpoint.as_str(),
+            "http://example.invalid:8000/v1/chat/completions"
+        );
+        assert_eq!(open.key, Some("synthetic"));
+    }
+
+    #[test]
+    fn a_ping_goes_through_the_proxy_unread_and_names_it_when_it_fails() {
+        use crate::proxy::{
+            tests::{pretend, Fake},
+            NOT_THROUGH,
+        };
+        let model = ModelRef::parse("anthropic/chosen-model").unwrap();
+        let target = target(&model, None, Some("synthetic-key"), None).unwrap().unwrap();
+        let fake = Fake::start(false);
+        let _here = pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+        let answer = send(&target);
+        assert_eq!((answer.ok, answer.reason.as_str()), (false, NOT_THROUGH));
+        let seen = fake.finish();
+        assert_eq!(seen.len(), 1, "sent once");
+        seen[0].holds_only_tls_for(
+            "api.anthropic.com",
+            &["synthetic-key", "chosen-model", "Reply with OK."],
+        );
     }
 
     #[test]

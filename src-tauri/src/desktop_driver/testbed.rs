@@ -34,7 +34,7 @@ use windows_sys::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetCapture, GetKeyState, ReleaseCapture, SendInput, SetCapture, SetFocus, INPUT, INPUT_MOUSE,
+                GetCapture, GetFocus, GetKeyState, ReleaseCapture, SendInput, SetCapture, SetFocus, INPUT, INPUT_MOUSE,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, PostMessageW,
@@ -180,6 +180,9 @@ pub(super) const DONE: u32 = WM_APP + 1;
 /// Where the window of the role `app` is, and how large.
 pub(crate) const AT: [i32; 2] = [200, 160];
 pub(crate) const SIZE: [i32; 2] = [400, 300];
+/// Where the windows of the roles `content` and `guest` are in it.
+const CONTENT: [i32; 4] = [0, 40, 400, 260];
+const GUEST: [i32; 4] = [200, 0, 100, 40];
 
 const TARGET: &str = "--driver-test-target";
 
@@ -346,10 +349,21 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
 /// One window. `whole` and `child` are small and never activated, the second
 /// one has a control. `front` is off the screen and comes to the front, `cover`
 /// does so over a part of the window of `app`, which is as large as the one of
-/// a real program and can be in front or not.
+/// a real program and can be in front or not. `frame` is the same as the frame
+/// of a store app. `content N` is the window of such an app in the window N,
+/// and `guest N` one that only has another program.
 fn open(title: &[u16], role: &str) -> HWND {
-    HOLDS.store(role != "app", Ordering::Relaxed);
-    let class = w!("VayunTestTarget");
+    let (role, parent) = role.split_once(' ').unwrap_or((role, "0"));
+    let parent: HWND = std::ptr::without_provenance_mut(parent.parse().unwrap());
+    HOLDS.store(
+        !matches!(role, "app" | "frame" | "content" | "guest"),
+        Ordering::Relaxed,
+    );
+    let class = match role {
+        "frame" => w!("ApplicationFrameWindow"),
+        "content" => w!("Windows.UI.Core.CoreWindow"),
+        _ => w!("VayunTestTarget"),
+    };
     // SAFETY: static names, a title that ends with a zero and outlives the
     // calls, a static procedure with the required signature.
     unsafe {
@@ -383,9 +397,14 @@ fn open(title: &[u16], role: &str) -> HWND {
         let (extended, area) = match role {
             "front" => (0, [-4000, -4000, 120, 80]),
             "cover" => (0, [AT[0] + 40, AT[1] + 30, 120, 90]),
-            "app" => (0, [AT[0], AT[1], SIZE[0], SIZE[1]]),
+            "app" | "frame" => (0, [AT[0], AT[1], SIZE[0], SIZE[1]]),
+            "content" => (0, CONTENT),
+            "guest" => (0, GUEST),
             _ => (quiet, [40, 60, 120, 80]),
         };
+        if !parent.is_null() {
+            return make(0, WS_CHILD | WS_VISIBLE, area, parent);
+        }
         let window = make(extended, WS_POPUP, area, null_mut());
         if role == "child" {
             make(0, WS_CHILD | WS_VISIBLE, [10, 10, 100, 60], window);
@@ -419,6 +438,12 @@ fn obey(window: HWND, line: &str) -> String {
                 let front = to_front(window);
                 SetFocus(window);
                 return u8::from(front).to_string();
+            }
+            // Something else in this window, as after a click of the person.
+            "focus" => {
+                let other = if GetFocus() == window { null_mut() } else { window };
+                SetFocus(other);
+                i32::from(GetFocus() == other)
             }
             "hold" => i32::from(HOLDS.swap(true, Ordering::Relaxed)),
             "title" => SetWindowTextW(window, wide(rest).as_ptr()),
@@ -562,6 +587,11 @@ impl Program {
         program
     }
 
+    /// The window as a number, for a program that puts its own into it.
+    pub(crate) fn number(&self) -> isize {
+        self.hwnd.0
+    }
+
     fn answer(&mut self) -> String {
         let mut line = String::new();
         self.answers.read_line(&mut line).unwrap();
@@ -570,7 +600,7 @@ impl Program {
 
     /// `seen` gives everything it got since the last time, `capture` says who
     /// holds its mouse and `asked` how often it was asked for its accessibility
-    /// object. `front`, `hold`, `title X`, `move X,Y`, `picture N` and
+    /// object. `front`, `focus`, `hold`, `title X`, `move X,Y`, `picture N` and
     /// `elements N` do that. `pixel X,Y` is what the window really shows there.
     pub(crate) fn ask(&mut self, what: &str) -> String {
         writeln!(self.child.stdin.as_mut().unwrap(), "{what}").unwrap();
