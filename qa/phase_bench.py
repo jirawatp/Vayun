@@ -75,8 +75,9 @@ def open_build(text):
         exe = folder / "vayun.exe"
         if not exe.is_file():
             raise SystemExit(f"{label}: no vayun.exe in this folder")
-        # An installed copy is somebody's, and a cargo folder has gigabytes no installation has.
-        if any((folder / name).exists() for name in ("uninstall.exe", "Uninstall.exe", "deps", ".fingerprint")):
+        # An installed copy is somebody's, and a cargo folder has gigabytes no installation has. Since 1.101 cargo makes
+        # neither deps nor .fingerprint there.
+        if any((folder / name).exists() for name in ("uninstall.exe", "Uninstall.exe", "deps", ".fingerprint", ".cargo-lock")):
             raise SystemExit(f"{label}: give an unpacked copy, not an installation or a cargo target folder")
         paths = sorted(folder.rglob("*"))
         if any(path.is_symlink() or path.is_junction() for path in paths):

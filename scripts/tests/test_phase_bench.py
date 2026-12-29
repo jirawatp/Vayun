@@ -238,12 +238,13 @@ class Builds(unittest.TestCase):
         def link():
             (self.folder / "link").symlink_to(self.folder / "vayun.exe")
 
-        for change in (lambda: (self.folder / "uninstall.exe").touch(), lambda: (self.folder / "deps").mkdir(), link):
+        for change in (lambda: (self.folder / "uninstall.exe").touch(), lambda: (self.folder / "deps").mkdir(), link,
+                       lambda: (self.folder / ".cargo-lock").touch()):
             change()
             with self.assertRaises(SystemExit) as refused:
                 kit.open_build(f"end={self.folder}")
             self.assertNotIn(str(self.folder), str(refused.exception))
-            for name in ("uninstall.exe", "link"):
+            for name in ("uninstall.exe", "link", ".cargo-lock"):
                 (self.folder / name).unlink(missing_ok=True)
             if (self.folder / "deps").exists():
                 (self.folder / "deps").rmdir()
