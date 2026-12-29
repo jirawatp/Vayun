@@ -339,7 +339,8 @@ impl Paths {
         config.model.transducer = self.transducer.each_ref().map(|path| path.as_ptr());
         config.model.tokens = self.tokens.as_ptr();
         config.model.provider = c"cpu".as_ptr();
-        config.model.num_threads = 2;
+        // One step over 160 ms of sound is too small to share: a second thread mostly waits, awake, for the first.
+        config.model.num_threads = 1;
         config.model.model_type = self.model_type.map_or(ptr::null(), CStr::as_ptr);
         config.model.modeling_unit = c"cjkchar".as_ptr();
         config.decoding_method = c"greedy_search".as_ptr();
@@ -612,7 +613,7 @@ mod tests {
         );
         assert_eq!(
             (cfg.sample_rate, cfg.feature_dim, cfg.model.num_threads),
-            (16_000, 80, 2)
+            (16_000, 80, 1)
         );
         assert_eq!(cfg.enable_endpoint, 0);
         assert!(cfg.hotwords_file.is_null());
