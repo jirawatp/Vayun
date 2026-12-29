@@ -78,6 +78,9 @@ function recap(state: OverlayState): { previous_request: string; previous_summar
 
 const soundField = (state: OverlayState): { voice_sound?: false } => (state.voiceSound ? {} : { voice_sound: false });
 
+/** A running task shows its time, and an ended one stays fresh for `NOTICE_MS`. */
+const needsClock = (state: OverlayState): boolean => isRunning(state.phase) || state.fresh;
+
 /** Joins the three parts: intents and agent events go into the reducer; the result is drawn. */
 export class Controller {
   private state: OverlayState;
@@ -94,7 +97,8 @@ export class Controller {
   /** When the task shown last ended, while the bar still shows it fresh. */
   private endedAt: number | null = null;
   private readonly unsubscribe: () => void;
-  private readonly ticker: ReturnType<typeof setInterval>;
+  /** Runs while `needsClock`: at rest nothing wakes the page. */
+  private ticker: ReturnType<typeof setInterval> | null = null;
   private voiceAlertTimer: ReturnType<typeof setTimeout> | null = null;
   /** The saves of the picture boxes still on their way. */
   private savingPictures: Promise<void> | null = null;
@@ -119,7 +123,6 @@ export class Controller {
       if (event.type === "voice_answer") this.spokenAnswer(event.task, event.id, event.allow);
       if (event.type === "live_voice") this.followVoice(event);
     });
-    this.ticker = setInterval(() => this.tick(), TICK_MS);
     deps.render(this.state);
   }
 
@@ -223,7 +226,7 @@ export class Controller {
     this.clientQuestion = null;
     this.closeVoice("closing");
     this.unsubscribe();
-    clearInterval(this.ticker);
+    this.stopClock();
     if (this.voiceAlertTimer !== null) clearTimeout(this.voiceAlertTimer);
   }
 
@@ -250,6 +253,10 @@ export class Controller {
     const closing = next.phase === "idle" || next.phase === "stopped";
     const closed = this.state.phase !== "idle" && this.state.phase !== "stopped" && closing;
     if (next.fresh && !this.state.fresh) this.endedAt = this.deps.clock();
+    if (needsClock(next) !== needsClock(this.state)) {
+      this.stopClock();
+      if (needsClock(next)) this.ticker = setInterval(() => this.tick(), TICK_MS);
+    }
     this.state = next;
     if (render) this.deps.render(next);
     // A closed overlay shows nothing: cloud voice does not listen unseen. The bridge says when it is off.
@@ -613,6 +620,11 @@ export class Controller {
     if (!canRunForReal(this.state)) return;
     this.apply({ type: "ui/setMode", mode: "act" });
     this.retry();
+  }
+
+  private stopClock(): void {
+    if (this.ticker !== null) clearInterval(this.ticker);
+    this.ticker = null;
   }
 
   private tick(): void {
