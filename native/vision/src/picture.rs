@@ -38,6 +38,12 @@ pub fn bgr_on_white(row: &[u8], kind: Kind, out: &mut Vec<u8>) {
     }
 }
 
+/// Adds red, green and blue as opaque BGRA.
+#[inline(never)]
+pub fn opaque(rgb: &[u8], out: &mut Vec<u8>) {
+    put(rgb, out, |[red, green, blue]| [blue, green, red, 255]);
+}
+
 fn put<const N: usize, const M: usize>(
     row: &[u8],
     out: &mut Vec<u8>,
@@ -186,6 +192,9 @@ mod tests {
             bgr_on_white(&row, kind, &mut out);
             assert_eq!(out, white, "{kind:?}");
         }
+        let mut out = Vec::new();
+        opaque(&[1, 2, 3, 4, 5, 6], &mut out);
+        assert_eq!(out, [3, 2, 1, 255, 6, 5, 4, 255]);
     }
 
     fn shares(list: &[(usize, &[f32])]) -> Shares {

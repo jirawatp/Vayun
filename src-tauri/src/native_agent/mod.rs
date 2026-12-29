@@ -620,6 +620,8 @@ impl Backend {
                 locator::eye::EYE.set(eye);
             }
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(windows)]
+                let recognizer = ocr::keep();
                 let mut monitor = input_monitor::Monitor::new(&config);
                 monitor.pause_on_input(pausing);
                 let emit: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(emit);
@@ -657,10 +659,14 @@ impl Backend {
                             }
                             Err(_) => break,
                         }
-                    } else if let Ok(message) = rx.recv() {
-                        message
                     } else {
-                        break;
+                        // Nothing runs, and this can take for ever.
+                        #[cfg(windows)]
+                        recognizer.rest();
+                        match rx.recv() {
+                            Ok(message) => message,
+                            Err(_) => break,
+                        }
                     };
                     if done.load(Ordering::Acquire) {
                         break;

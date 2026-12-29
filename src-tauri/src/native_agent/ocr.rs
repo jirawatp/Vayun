@@ -1,19 +1,28 @@
 //! Local OCR of an already approved, bounded window image. Only Windows' installed
 //! recognizers are used. This module opens no windows, files or provider connections.
-use std::sync::mpsc;
+use super::{input_monitor, locator};
+use std::cell::{Cell, RefCell};
+use std::marker::PhantomData;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
-use windows_future_ocr::{AsyncOperationCompletedHandler, AsyncOperationWithProgressCompletedHandler, AsyncStatus};
+use vayun_vision::picture::opaque;
+use windows_future_ocr::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation};
 use windows_ocr::{
     Foundation::Rect,
-    Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
-    Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
+    Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap},
+    Media::Ocr::{OcrEngine, OcrResult},
+    Storage::Streams::DataWriter,
     Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
 };
 
 const UNAVAILABLE: &str = "Local Windows OCR is unavailable for this window or language.";
 const INVALID: &str = "The window image or OCR results could not be verified.";
 const TIMEOUT: &str = "Local Windows OCR timed out. Observe the window again.";
+const STOPPED: &str = "Local Windows OCR was stopped.";
+/// For one picture, from its file to its text.
+const LIMIT: Duration = Duration::from_secs(2);
+/// How soon a stop is noticed.
+const LOOK: Duration = Duration::from_millis(10);
 const MAX_EDGE: u32 = 1280;
 const MAX_LINES: u32 = 256;
 const MAX_WORDS: u32 = 2048;
@@ -46,37 +55,85 @@ fn native<T>(result: windows_ocr::core::Result<T>) -> Result<T> {
     result.map_err(|_| UNAVAILABLE)
 }
 
-// WriteAsync has progress events, while decode and OCR have only a final
-// result. Both use one completion callback and the same end-to-end deadline.
-// No polling loop, extra worker, or retry on a delayed completion.
-macro_rules! finish {
-    ($call:expr, $until:expr) => {
-        finish!($call, $until, AsyncOperationCompletedHandler)
-    };
-    ($call:expr, $until:expr, $handler:ident) => {{
-        if Instant::now() >= $until {
-            return Err(TIMEOUT);
+thread_local! {
+    static KEEPS: Cell<bool> = const { Cell::new(false) };
+    static KEPT: RefCell<Option<Recognizer>> = const { RefCell::new(None) };
+}
+
+/// Fields go in this order, so the engine is gone before its apartment is left.
+struct Recognizer {
+    engine: OcrEngine,
+    _apartment: Apartment,
+}
+
+impl Recognizer {
+    fn open() -> Result<Self> {
+        // SAFETY: runs on the native agent's worker. If it is already in a
+        // conflicting apartment, refuse the call without changing that apartment.
+        native(unsafe { RoInitialize(RO_INIT_MULTITHREADED) })?;
+        let apartment = Apartment;
+        let engine = native(OcrEngine::TryCreateFromUserProfileLanguages())?;
+        Ok(Self {
+            engine,
+            _apartment: apartment,
+        })
+    }
+}
+
+/// While this lives, its thread keeps the recognizer from one picture to the
+/// next. A thread must not end with one: Windows would then release it while
+/// it takes the thread apart, when COM may not be used any more.
+pub(super) struct Keep(PhantomData<*const ()>);
+
+pub(super) fn keep() -> Keep {
+    KEEPS.set(true);
+    Keep(PhantomData)
+}
+
+impl Keep {
+    /// Gives its memory back until the next picture.
+    pub(super) fn rest(&self) {
+        drop(KEPT.take());
+    }
+}
+
+impl Drop for Keep {
+    fn drop(&mut self) {
+        KEEPS.set(false);
+        self.rest();
+    }
+}
+
+fn finish(op: &IAsyncOperation<OcrResult>, until: Instant, stop: &dyn Fn() -> bool) -> Result<OcrResult> {
+    if native(op.Status())? == AsyncStatus::Started {
+        let (tx, rx) = mpsc::sync_channel(1);
+        // Only signal completion here. Fetch results on the original MTA.
+        native(op.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
+            let _ = tx.try_send(());
+            Ok(())
+        })))?;
+        if let Err(reason) = wait(&rx, until, stop) {
+            let _ = op.Cancel();
+            return Err(reason);
         }
-        let op = native($call)?;
-        if native(op.Status())? == AsyncStatus::Started {
-            let (tx, rx) = mpsc::sync_channel(1);
-            // Only signal completion here. Fetch results on the original MTA.
-            native(op.SetCompleted(&$handler::new(move |_, _| {
-                let _ = tx.try_send(());
-                Ok(())
-            })))?;
-            if rx
-                .recv_timeout($until.saturating_duration_since(Instant::now()))
-                .is_err()
-            {
-                let _ = op.Cancel();
-                return Err(TIMEOUT);
-            }
+    }
+    let result = op.GetResults();
+    let _ = op.Close();
+    native(result)
+}
+
+fn wait(done: &Receiver<()>, until: Instant, stop: &dyn Fn() -> bool) -> Result<()> {
+    loop {
+        if stop() {
+            return Err(STOPPED);
         }
-        let result = op.GetResults();
-        let _ = op.Close();
-        native(result)?
-    }};
+        let left = until.saturating_duration_since(Instant::now());
+        match done.recv_timeout(left.min(LOOK)) {
+            Ok(()) => return Ok(()),
+            Err(RecvTimeoutError::Timeout) if left > LOOK => {}
+            Err(_) => return Err(TIMEOUT),
+        }
+    }
 }
 
 fn validate(png: &[u8], [w, h]: [u32; 2]) -> Result<()> {
@@ -93,39 +150,27 @@ fn validate(png: &[u8], [w, h]: [u32; 2]) -> Result<()> {
     Ok(())
 }
 
-fn decode(png: &[u8], size: [u32; 2], until: Instant) -> Result<SoftwareBitmap> {
-    let stream = native(InMemoryRandomAccessStream::new())?;
+/// The pixels of a picture of this size and no other.
+fn pixels(png: &[u8], size: [u32; 2]) -> Result<Vec<u8>> {
+    validate(png, size)?;
+    let decoded = locator::decode(png).filter(|(_, found)| *found == size);
+    decoded.map(|(rgb, _)| rgb).ok_or(INVALID)
+}
+
+fn bitmap(rgb: &[u8], [w, h]: [u32; 2]) -> Result<SoftwareBitmap> {
+    let mut bgra = Vec::with_capacity(rgb.len() / 3 * 4);
+    opaque(rgb, &mut bgra);
     let writer = native(DataWriter::new())?;
-    native(writer.WriteBytes(png))?;
+    native(writer.WriteBytes(&bgra))?;
     let buffer = native(writer.DetachBuffer())?;
-    if finish!(
-        stream.WriteAsync(&buffer),
-        until,
-        AsyncOperationWithProgressCompletedHandler
-    ) as usize
-        != png.len()
-    {
-        return Err(INVALID);
-    }
-    drop(buffer);
-    native(stream.Seek(0))?;
-    let decoder = finish!(
-        BitmapDecoder::CreateWithIdAsync(native(BitmapDecoder::PngDecoderId())?, &stream),
-        until
-    );
-    if native(decoder.FrameCount())? != 1 || [native(decoder.PixelWidth())?, native(decoder.PixelHeight())?] != size {
-        return Err(INVALID);
-    }
-    // The Windows PNG codec rejects Gray8 conversion on some machines.
-    // BGRA8 is accepted by both the decoder and OCR (at most 6.25 MiB).
-    let bitmap = finish!(
-        decoder.GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied),
-        until
-    );
-    if [native(bitmap.PixelWidth())?, native(bitmap.PixelHeight())?] != size.map(|n| n as i32) {
-        return Err(INVALID);
-    }
-    Ok(bitmap)
+    // The layout that recognition has had so far. At most 6.25 MiB.
+    native(SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+        BitmapAlphaMode::Premultiplied,
+    ))
 }
 
 fn bounds(words: impl Iterator<Item = Result<Rect>>, [w, h]: [u32; 2]) -> Result<[u32; 4]> {
@@ -169,32 +214,64 @@ fn label(text: &[u16], remaining: &mut usize) -> Result<String> {
 /// Text and [left, top, width, height] in source image pixels. Do not
 /// silently truncate a frame. An incomplete set could hide a duplicate.
 pub(super) fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
+    lines_until(png, size, &input_monitor::interrupted)
+}
+
+/// The same, given up at a stop that the caller knows of.
+pub(super) fn lines_until(png: &[u8], size: [u32; 2], stop: &dyn Fn() -> bool) -> Result<Vec<Line>> {
+    let until = Instant::now() + LIMIT;
+    flat(&pixels(png, size)?, size, until, stop)
+}
+
+/// The same from pixels in the order red, green and blue.
+pub(super) fn lines_of(rgb: &[u8], size: [u32; 2], stop: &dyn Fn() -> bool) -> Result<Vec<Line>> {
+    flat(rgb, size, Instant::now() + LIMIT, stop)
+}
+
+fn flat(rgb: &[u8], size: [u32; 2], until: Instant, stop: &dyn Fn() -> bool) -> Result<Vec<Line>> {
     #[cfg(test)]
-    if let Some(lines) = painted::lines(png) {
+    if let Some(lines) = painted::lines(rgb) {
         return Ok(lines);
     }
-    Ok(scan(png, size, false)?.into_iter().flatten().collect())
+    Ok(scan(rgb, size, false, until, stop)?.into_iter().flatten().collect())
 }
 
 /// The same reading with a place for each word. A menu bar is one line.
 pub(super) fn words(png: &[u8], size: [u32; 2]) -> Result<Vec<Vec<Line>>> {
-    scan(png, size, true)
+    let until = Instant::now() + LIMIT;
+    scan(&pixels(png, size)?, size, true, until, &input_monitor::interrupted)
 }
 
-fn scan(png: &[u8], size: [u32; 2], split: bool) -> Result<Vec<Vec<Line>>> {
-    validate(png, size)?;
-    let until = Instant::now() + Duration::from_secs(2);
-    // SAFETY: runs on the native agent's worker. If it is already in a
-    // conflicting apartment, refuse the call without changing that apartment.
-    native(unsafe { RoInitialize(RO_INIT_MULTITHREADED) })?;
-    let _apartment = Apartment;
+fn scan(rgb: &[u8], size: [u32; 2], split: bool, until: Instant, stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Line>>> {
+    if size.iter().any(|side| !(1..=MAX_EDGE).contains(side)) || rgb.len() != (size[0] * size[1] * 3) as usize {
+        return Err(INVALID);
+    }
+    let recognizer = KEPT.take().map_or_else(Recognizer::open, Ok)?;
+    let found = recognize(&recognizer.engine, rgb, size, split, until, stop)?;
+    // Only after a success. One that failed or was given up may still be busy.
+    if KEEPS.get() {
+        KEPT.set(Some(recognizer));
+    }
+    Ok(found)
+}
+
+fn recognize(
+    engine: &OcrEngine,
+    rgb: &[u8],
+    size: [u32; 2],
+    split: bool,
+    until: Instant,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<Line>>> {
     let max = native(OcrEngine::MaxImageDimension())?;
     if size.into_iter().any(|n| n > max) {
         return Err(INVALID);
     }
-    let engine = native(OcrEngine::TryCreateFromUserProfileLanguages())?;
-    let bitmap = decode(png, size, until)?;
-    let result = finish!(engine.RecognizeAsync(&bitmap), until);
+    let bitmap = bitmap(rgb, size)?;
+    if Instant::now() >= until {
+        return Err(TIMEOUT);
+    }
+    let result = finish(&native(engine.RecognizeAsync(&bitmap))?, until, stop)?;
     native(bitmap.Close())?;
     let rows = native(result.Lines())?;
     let count = native(rows.Size())?;
@@ -250,12 +327,8 @@ pub(crate) mod painted {
     /// The only text in the game of `desktop_driver/testbed.rs`, over its area.
     pub(crate) const SCORE: &str = "Score 12";
 
-    pub(super) fn lines(png: &[u8]) -> Option<Vec<Line>> {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
-        let mut pixels = vec![0; reader.output_buffer_size()?];
-        let frame = reader.next_frame(&mut pixels).ok()?;
+    pub(super) fn lines(pixels: &[u8]) -> Option<Vec<Line>> {
         let line = |(text, place): (&str, [u32; 4])| (text.to_owned(), place);
-        let pixels = &pixels[..frame.buffer_size()];
         let seed = match pixels {
             [0, 0, seed, 1, 0, again, ..] if seed == again => u32::from(*seed),
             _ if crate::desktop_driver::testbed::is_game(pixels) => return Some(vec![line((SCORE, [20, 8, 80, 16]))]),
@@ -314,6 +387,57 @@ pub(crate) mod tests {
         }
         assert_eq!(lines(&png[..24], [182, 68]), Err(INVALID));
         assert_eq!(lines(&png[..png.len() - 1], [182, 68]), Err(INVALID));
+        // Whole at both ends, but its pixels do not match their checksum.
+        let mut wrong = png.clone();
+        wrong[200] ^= 1;
+        assert!(validate(&wrong, [182, 68]).is_ok());
+        assert_eq!(lines(&wrong, [182, 68]), Err(INVALID));
+        let rgb = pixels(&png, [182, 68]).unwrap();
+        assert_eq!(rgb.len(), 182 * 68 * 3);
+        for size in [[0, 0], [182, 67], [68, 91], [1281, 1]] {
+            assert_eq!(lines_of(&rgb, size, &|| false), Err(INVALID));
+        }
+    }
+
+    #[test]
+    fn a_wait_ends_with_the_answer_a_stop_or_the_limit() {
+        let far = Instant::now() + Duration::from_secs(60);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let asked = Cell::new(0);
+        let third = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 3
+        };
+        assert_eq!(wait(&rx, far, &third), Err(STOPPED));
+        assert_eq!(asked.get(), 3);
+        assert_eq!(wait(&rx, Instant::now(), &|| false), Err(TIMEOUT));
+        let soon = Instant::now() + 3 * LOOK;
+        assert_eq!(wait(&rx, soon, &|| false), Err(TIMEOUT));
+        assert!(Instant::now() >= soon);
+        tx.send(()).unwrap();
+        assert_eq!(wait(&rx, far, &|| false), Ok(()));
+        // Windows dropped the handler without a call.
+        drop(tx);
+        assert_eq!(wait(&rx, far, &|| false), Err(TIMEOUT));
+    }
+
+    #[test]
+    fn a_recognizer_is_kept_only_while_its_thread_asked_for_it() {
+        let png = STANDARD.decode(SAMPLE).unwrap();
+        let kept = || KEPT.with_borrow(Option::is_some);
+        let _ = lines(&png, [182, 68]);
+        assert!(!kept());
+        let keep = keep();
+        // Wine has no recognizer. Without one nothing may stay behind.
+        let found = lines(&png, [182, 68]).is_ok();
+        assert_eq!(kept(), found);
+        assert_eq!(lines_of(&[], [182, 68], &|| false), Err(INVALID));
+        assert_eq!(kept(), found);
+        keep.rest();
+        assert!(!kept());
+        let _ = lines(&png, [182, 68]);
+        drop(keep);
+        assert!(!kept() && !KEEPS.get());
     }
 
     #[test]

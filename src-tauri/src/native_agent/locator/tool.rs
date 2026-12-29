@@ -133,7 +133,11 @@ pub(in crate::native_agent) fn line_at(lines: &[(String, [u32; 4])], at: [i32; 2
         dx <= MARGIN && dy <= MARGIN
     };
     let area = |(_, [_, _, width, height]): &&(String, [u32; 4])| u64::from(*width) * u64::from(*height);
-    lines.iter().filter(holds).min_by_key(area).map(|(text, _)| text.as_str())
+    lines
+        .iter()
+        .filter(holds)
+        .min_by_key(area)
+        .map(|(text, _)| text.as_str())
 }
 
 /// The recognised line that holds the point, or the nearest one.
@@ -197,6 +201,7 @@ impl Search {
         let needs = super::threshold().ok_or(FAILED)?;
         let png = STANDARD.decode(image.into_png(&request.app)?).map_err(|_| FAILED)?;
         let (rgb, size) = super::decode(&png).ok_or(FAILED)?;
+        drop(png);
         if request
             .region
             .is_some_and(|[_, _, r, b]| r as u32 > size[0] || b as u32 > size[1])
@@ -220,7 +225,7 @@ impl Search {
             };
         };
         let at = [point.x as i32, point.y as i32];
-        let note = match ocr::lines(&png, size) {
+        let note = match ocr::lines_of(&rgb, size, &stop) {
             Ok(lines) => text_at(&lines, at),
             Err(_) => "Not checked against a name: Windows gave no text recognition for this picture.".into(),
         };
