@@ -82,16 +82,20 @@ impl Drop for Stream {
     }
 }
 
+/// What stands around the base64 of 20 ms of PCM16 in the microphone's line.
+pub(crate) const PCM_LINE: (&str, &str) = (r#"{"dir":"command","type":"voice_pcm","pcm":""#, r#""}"#);
+
 fn encode(frame: &Frame) -> String {
-    let bytes: Vec<_> = frame
-        .samples
-        .iter()
-        .flat_map(|x| ((*x * 32768.0) as i16).to_le_bytes())
-        .collect();
-    format!(
-        r#"{{"dir":"command","type":"voice_pcm","pcm":"{}"}}"#,
-        STANDARD.encode(bytes)
-    )
+    let mut pcm = Vec::with_capacity(frame.samples.len() * 2);
+    for sample in &frame.samples {
+        pcm.extend_from_slice(&((*sample * 32768.0) as i16).to_le_bytes());
+    }
+    let (before, after) = PCM_LINE;
+    let mut line = String::with_capacity(before.len() + pcm.len().div_ceil(3) * 4 + after.len());
+    line.push_str(before);
+    STANDARD.encode_string(&pcm, &mut line);
+    line.push_str(after);
+    line
 }
 
 impl Duplex {
@@ -319,6 +323,27 @@ mod tests {
             assert!(device.receive(AUDIO, send.clone()));
             assert!(device.active.lock().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn a_frame_is_one_strict_line_of_16_bit_samples_at_full_scale() {
+        let samples = vec![0.0, 0.5, -0.5, 1.0, -1.0, 2.0, 1.0 / 32768.0];
+        let line = encode(&Frame { samples, t_ns: 7 });
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            (&value["dir"], &value["type"]),
+            (&"command".into(), &"voice_pcm".into())
+        );
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        let pcm = STANDARD.decode(value["pcm"].as_str().unwrap()).unwrap();
+        let heard: Vec<_> = pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair))
+            .collect();
+        assert_eq!(heard, [0, 16384, -16384, i16::MAX, i16::MIN, i16::MAX, 1]);
+        assert_eq!(line.capacity(), line.len(), "written in one piece");
     }
 
     #[test]

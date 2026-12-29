@@ -608,11 +608,11 @@ impl Backend {
         self.control(Control::On(opening))
     }
 
-    fn hear(&mut self, msg: &Value) -> io::Result<()> {
+    fn hear(&mut self, frame: Option<Frame>) -> io::Result<()> {
         let Some(live) = self.live.as_ref().filter(|live| live.inbox.listens()) else {
             return Ok(());
         };
-        let Some(frame) = Frame::parse(msg) else {
+        let Some(frame) = frame else {
             // The task waits first, and then voice goes off.
             live.inbox.listen(false);
             return self.deaf(BAD_AUDIO.into());
@@ -641,6 +641,9 @@ impl AgentBackend for Backend {
             self.shutdown();
             return Err(io::ErrorKind::BrokenPipe.into());
         }
+        if let Some(frame) = Frame::of_line(line) {
+            return self.hear(Some(frame));
+        }
         let command = (line.len() <= MAX_COMMAND)
             .then(|| parse_json(line.as_bytes()))
             .flatten()
@@ -650,7 +653,7 @@ impl AgentBackend for Backend {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid voice command"));
         };
         match kind {
-            "voice_pcm" => self.hear(msg),
+            "voice_pcm" => self.hear(Frame::parse(msg)),
             // Anything but a clear "on" is silence.
             "voice_sound" => self.order(Order::Sound(msg["on"] == true)),
             "set_live_voice" if msg["on"] == true => self.open(msg),
