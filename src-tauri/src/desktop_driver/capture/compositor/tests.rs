@@ -3,7 +3,7 @@
 //! somebody waits.
 use super::{super::tests::*, *};
 use crate::desktop_driver::{
-    capture::{display, fake::Glass},
+    capture::{display, fake::Glass, worker::Worker, Eyes, State},
     directory::system::fake::Fake,
     request::{fake::Manual, Clock},
     screen::{Desktop, Layout, Lease},
@@ -184,6 +184,17 @@ impl Card {
             Ok(Box::new(Compositor::new(card.clone(), Arc::new(surface.clone()))))
         }));
         scene
+    }
+
+    /// The same with a thread that gives everything back after this pause.
+    fn resting(&self, scene: &mut Scene, idle: Duration) {
+        let (card, place) = (self.clone(), scene.glass.clone());
+        let surface: Arc<dyn Surface> = Arc::new(place.clone());
+        let make = move || Ok(Box::new(Compositor::new(card.clone(), Arc::new(place.clone()))) as Box<dyn Source>);
+        scene.cx.capture = State(Some(Eyes {
+            worker: Worker::resting(surface.clone(), Box::new(make), idle),
+            surface,
+        }));
     }
 }
 
@@ -777,4 +788,66 @@ fn a_window_without_frames_keeps_the_device_once() {
     card.desk().silent = false;
     scene.take(1280).unwrap();
     assert_eq!(card.desk().made.devices, 2, "twice in a row can be the device");
+}
+
+/// One driver serves the whole task, and the person can read a question for
+/// longer than the graphics device is kept.
+#[test]
+fn a_driver_that_rested_starts_from_nothing_and_never_shows_an_old_picture() {
+    let (card, mut scene) = stage();
+    card.resting(&mut scene, Duration::from_millis(400));
+    let holders = Arc::strong_count(&card.0);
+    let rested = || soon("the device is gone", || Arc::strong_count(&card.0) == holders);
+    let mut turn = 1;
+    for (first, wait) in [(false, 500), (true, 124)] {
+        assert_eq!(shade(&scene.take(1280).unwrap()), turn);
+        rested();
+        turn += 1;
+        let ran = if first {
+            // The client looks once more right before an input, so the wait has something to compare with.
+            step(&card, &mut scene, |card| card.draws(40 * MS, turn))
+        } else {
+            // Nothing is left of the picture, so the wait is whole.
+            let request = scene.clock.request(LIMIT).0;
+            scene.cx.last_input.note_message(&request);
+            let start = scene.clock.now();
+            card.draws(40 * MS, turn);
+            let reply = scene.take_with(1280, &request).unwrap();
+            let ran = *card.desk().ran_at.last().unwrap();
+            ((ran - start).as_millis(), shade(&reply))
+        };
+        assert_eq!(ran, (wait, turn));
+        rested();
+        scene.clock.advance(500 * MS);
+    }
+    assert_eq!(card.desk().made.devices, 4, "one for each time it had rested");
+    assert_eq!(card.open(), [0, 0]);
+}
+
+/// The picture is made smaller while the rows of the memory are read. The same
+/// rows are what the next wait compares with.
+#[test]
+fn a_small_picture_leaves_the_whole_window_to_compare_with() {
+    let (card, mut scene) = stage();
+    for (turn, max) in [100, 60, 1280].into_iter().enumerate() {
+        let next = turn as u8 + 2;
+        let small = scene.take(max).unwrap();
+        assert_eq!(unpacked(&small).0.width, max.min(300));
+        scene.clock.advance(MS);
+        let request = scene.clock.request(LIMIT).0;
+        scene.cx.last_input.note_message(&request);
+        let start = scene.clock.now();
+        card.draws(40 * MS, next);
+        let reply = scene.take_with(max, &request).unwrap();
+        let ran = *card.desk().ran_at.last().unwrap();
+        assert_eq!((ran - start, shade(&reply)), (124 * MS, next));
+        assert_eq!(unpacked(&reply).0.width, max.min(300));
+        scene.clock.advance(500 * MS);
+    }
+    let made = card.desk().made;
+    assert_eq!(
+        (made.devices, made.memories),
+        (1, 1),
+        "one memory for every size of the picture"
+    );
 }
