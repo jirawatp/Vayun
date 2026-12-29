@@ -1,6 +1,6 @@
 //! Local OCR of an already approved, bounded window image. Only Windows' installed
 //! recognizers are used. This module opens no windows, files or provider connections.
-use super::{input_monitor, locator};
+use super::locator;
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -214,10 +214,12 @@ fn label(text: &[u16], remaining: &mut usize) -> Result<String> {
 /// Text and [left, top, width, height] in source image pixels. Do not
 /// silently truncate a frame. An incomplete set could hide a duplicate.
 pub(super) fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
-    lines_until(png, size, &input_monitor::interrupted)
+    lines_until(png, size, &|| false)
 }
 
-/// The same, given up at a stop that the caller knows of.
+/// The same, given up at a stop that the caller knows of. Not every caller may
+/// ask the input monitor here: the counter can move once more after a click of
+/// our own, and only the caller can tell that from a touch.
 pub(super) fn lines_until(png: &[u8], size: [u32; 2], stop: &dyn Fn() -> bool) -> Result<Vec<Line>> {
     let until = Instant::now() + LIMIT;
     flat(&pixels(png, size)?, size, until, stop)
@@ -239,7 +241,7 @@ fn flat(rgb: &[u8], size: [u32; 2], until: Instant, stop: &dyn Fn() -> bool) -> 
 /// The same reading with a place for each word. A menu bar is one line.
 pub(super) fn words(png: &[u8], size: [u32; 2]) -> Result<Vec<Vec<Line>>> {
     let until = Instant::now() + LIMIT;
-    scan(&pixels(png, size)?, size, true, until, &input_monitor::interrupted)
+    scan(&pixels(png, size)?, size, true, until, &|| false)
 }
 
 fn scan(rgb: &[u8], size: [u32; 2], split: bool, until: Instant, stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Line>>> {
