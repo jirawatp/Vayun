@@ -946,16 +946,21 @@ impl Session {
                 }
                 self.sentence.extend_from_slice(whole);
             }
-            let up = match self.host {
-                Host::OpenAi | Host::OpenRouter => self.up.push(whole),
-                Host::Qwen(_) => whole.to_vec(),
+            let up;
+            let sound = match self.host {
+                Host::OpenAi | Host::OpenRouter => {
+                    up = self.up.push(whole);
+                    &up
+                }
+                Host::Qwen(_) => whole,
             };
-            if !up.is_empty() {
-                send(
-                    &mut out,
+            if !sound.is_empty() {
+                out.push(Step::Send(Wire::sound(
                     "input_audio_buffer.append",
-                    json!({"audio": STANDARD.encode(up)}),
-                );
+                    r#"{"audio":""#,
+                    sound,
+                    r#"","type":"input_audio_buffer.append"}"#,
+                )));
                 self.has_audio = true;
             }
         }

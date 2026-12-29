@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{Map, Value};
 
 /// One client event for the caller's transport to send as a text frame. It may carry the person's audio or a
@@ -32,6 +33,17 @@ impl Wire {
             kind,
             text: message.to_string(),
         }
+    }
+
+    /// A message whose one changing part is sound, written in one piece: fifty of them leave each second that a person
+    /// speaks. `before` and `after` are the JSON around the sound's base64.
+    pub(crate) fn sound(kind: &'static str, before: &str, pcm: &[u8], after: &str) -> Self {
+        let length = before.len() + pcm.len().div_ceil(3) * 4 + after.len();
+        let mut text = String::with_capacity(length);
+        text.push_str(before);
+        STANDARD.encode_string(pcm, &mut text);
+        text.push_str(after);
+        Self { kind, text }
     }
 
     pub fn kind(&self) -> &'static str {
@@ -229,6 +241,21 @@ mod tests {
             .copied()
             .map(i16::from_le_bytes)
             .collect()
+    }
+
+    #[test]
+    fn a_message_with_sound_is_what_the_json_writer_would_make_of_it() {
+        for length in [2, 640, 1922] {
+            let pcm: Vec<u8> = (0..length).map(|n| (n * 7 % 256) as u8).collect();
+            let wire = Wire::sound("audio", r#"{"a":""#, &pcm, r#"","type":"audio"}"#);
+            let same = Wire::new("audio", json!({"a": STANDARD.encode(&pcm)}));
+            assert_eq!(wire, same);
+            assert_eq!(
+                wire.text.capacity(),
+                wire.text.len(),
+                "written in one piece"
+            );
+        }
     }
 
     #[test]
