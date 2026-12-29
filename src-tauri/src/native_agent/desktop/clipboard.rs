@@ -494,16 +494,23 @@ mod system {
         }
     }
 
-    // Copies and frees a palette and a metafile without the clipboard.
+    // Copies and frees a palette and a metafile without the clipboard. Windows
+    // names the type of a handle even after it is freed, so the test asks for
+    // the content instead.
     #[cfg(test)]
     #[test]
     fn picture_handles_are_copied_and_freed_by_their_kind() {
         use windows_sys::Win32::Graphics::Gdi::{
-            CloseMetaFile, CreateMetaFileW, CreatePalette, GetObjectType, LOGPALETTE, OBJ_METAFILE, OBJ_PAL,
+            CloseMetaFile, CreateMetaFileW, CreatePalette, GetMetaFileBitsEx, GetObjectType, GetObjectW, LOGPALETTE,
+            OBJ_METAFILE, OBJ_PAL,
         };
         // SAFETY: every handle is created here, checked and freed once. The
         // palette description has the one entry that it announces.
         unsafe {
+            let entries = |palette| {
+                let mut count = 0_u16;
+                (GetObjectW(palette, 2, (&raw mut count).cast()) != 0).then_some(count)
+            };
             let palette = CreatePalette(&LOGPALETTE {
                 palVersion: 0x300,
                 palNumEntries: 1,
@@ -514,8 +521,10 @@ mod system {
             assert!(copy.1 != palette && copy.size() == 0);
             assert_eq!(GetObjectType(copy.1), OBJ_PAL as u32);
             let inner = copy.1;
+            assert_eq!(entries(inner), Some(1));
             drop(copy);
-            assert_eq!(GetObjectType(inner), 0);
+            assert_eq!(entries(inner), None);
+            assert_eq!(entries(palette), Some(1));
             DeleteObject(palette);
 
             let owner = Owner::new().unwrap();
@@ -527,10 +536,11 @@ mod system {
             };
             let inner = picture.hMF;
             assert_eq!(GetObjectType(inner), OBJ_METAFILE as u32);
+            assert_ne!(GetMetaFileBitsEx(inner, 0, null_mut()), 0);
             let bytes = std::slice::from_raw_parts((&raw const picture).cast::<u8>(), std::mem::size_of_val(&picture));
             // Freeing the block alone would leave its picture behind.
             drop(Copy(3, owner.global(bytes).unwrap()));
-            assert_eq!(GetObjectType(inner), 0);
+            assert_eq!(GetMetaFileBitsEx(inner, 0, null_mut()), 0);
         }
     }
 
