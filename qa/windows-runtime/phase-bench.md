@@ -8,6 +8,39 @@ was written and tested without a Windows PC.
 It takes a few evenings. The PC has to be left alone while it measures: about 3.8 hours for the seven workloads
 of Phase 1 and 4.2 hours for the eight of Phase 2.
 
+## What is measured
+
+Every value has to be better in the end build, for every workload on its own. The names are those of `compare`. The three
+network rows are about this PC only: the MCP process and the app talk over it, and neither may reach past it.
+
+| Point | Metrics | Workload that gives it | What it leaves out |
+| --- | --- | --- | --- |
+| Start | `start_cold_ms` | every one but `question` | The file cache of Windows is not emptied, so this is not the first start after a restart. |
+| Warm start | `start_warm_ms` | `mcp-handoff`, `mcp-drive`, `mcp-decision`, `desktop-demo`, `worker`, `driver-pipe` | |
+| First answer | `client_start_ms` | `desktop-demo`, `window` | The first answer of a model needs a key, so by hand. |
+| Observation | `first_observe_ms`, `observe_new_ms`, `observe_ms`, `labels_missed` | `window`, `mcp-drive`, `desktop-demo`, `worker` | Only `window` looks at a real window. The others use invented ones and show the cost around it. |
+| Frame age | `picture_age_ms`, `stale_frames`, `frame_age_ms` | `window`, `mcp-decision` | `mcp-decision` uses invented pictures. Streaming a window is not measured: it belongs to a task of a model. |
+| Question to a person | `shown_ms`, `approval_ms` | `question`, `desktop-demo`, `worker` | A question in the panel. The page is the same, so `question` stands for it. |
+| Stop | `stop_ms`, `cancel_ms`, `close_ms` | every one but `question` | Stopping a real click or keystroke: the kit never sends one. |
+| Throughput | `work_per_s` | every one but `question` | |
+| Other waits | `tools_list_ms`, `status_ms`, `begin_ms`, `handoff_ms`, `task_ms`, `act_ms`, `plan_ms`, `plan_external_ms`, `plan_vision_ms`, `finish_ms`, `reconnect_ms`, `transaction_ms` | every one but `question` | |
+| CPU | `cpu_start_ms`, `cpu_idle_ms`, `cpu_active_ms`, `cpu_total_ms`, `cpu_active_percent` | every one but `question` | |
+| Memory, steady | `private_idle`, `ws_idle`, `growth_private` | every one but `question` | |
+| Memory, peak | `private_peak`, `ws_peak` | every one but `question` | |
+| Memory after stop | `private_stopped`, `ws_stopped` | every one but `question` | |
+| GPU | `gpu_idle_percent`, `gpu_active_percent`, `gpu_memory_idle`, `gpu_memory_peak`, `gpu_memory_stopped` | every one but `question` | Only `window` captures. A PC whose driver has no GPU counters reports `missing`. |
+| Handles | `handles_idle`, `handles_peak`, `handles_stopped`, `growth_handles` | every one but `question` | |
+| Threads | `threads_idle`, `threads_peak`, `threads_stopped`, `growth_threads` | every one but `question` | |
+| Processes | `processes_idle`, `processes_peak`, `processes_stopped` | every one but `question` | |
+| Disk space | `disk_bytes` | the two folders, exact to the byte | `compare --all` lists the bytes of each file. The size of the setup file is not in it. |
+| Disk traffic | `io_read`, `io_write` | every one but `question` | Windows counts files, pipes and devices together for a process. |
+| Network | `net_connections`, `net_requests`, `net_bytes` | `mcp-handoff`, `mcp-drive`, `mcp-decision`, `desktop-demo`, `window` | Requests to a model need a key, so by hand. |
+| Must stay at zero | `failed_runs`, `leftover`, `net_remote` | every one | |
+| Voice, silent and off | none | by hand, step 5 | A build with voice on opens the microphone. The kit never does that. |
+
+The times also exist without the CPU cap, in a session of their own (step 4). An end build that is equal at a value that
+cannot fall passes: one process, one connection for each end, no growth, no GPU use, no name missed and no stale picture.
+
 ## What it does to the PC
 
 - It starts `vayun.exe` and its workers from the two folders you name, in Demo, against a scripted app or, in `window`,
@@ -195,7 +228,42 @@ $Free = "qa\phase_bench.py", "run", "--without-cpu-cap", "--build", "reference=$
 & $Py -I -B @Free --only mcp-drive --only desktop-demo
 ```
 
-## 5. Compare
+## 5. Voice, by hand
+
+This takes about ten minutes for each build. It is the one step that needs a key, the internet and your microphone, so
+the kit never does it. Skip it if you do not want that: voice then stays open. The voice that moved into the Rust worker
+is cloud voice, and Windows has no voice without a provider.
+
+- Cloud voice connects to the provider you pick and bills your account. While nobody speaks, Vayun sends no sound, only
+  its rules from time to time. Do this in a quiet room: a noise it takes for speech is sent.
+- A key that you type into Vayun is stored in the Credential Manager of Windows, as in normal use, and stays there.
+- The local speech models are downloaded once from GitHub into `.cache\vayun\voice` in your user folder. Both builds use
+  the same files.
+
+Open each build with a profile of its own, first `$Reference` and then `$End`, and no other Vayun. `look` reads the
+counters of the Vayun that is open. It starts, changes and ends nothing, it sets no limit, and it saves nothing.
+
+```powershell
+$Build = $Reference; $Name = "reference"      # The second time: $End and "end"
+$Own = "$Work\voice\$Name"
+New-Item -ItemType Directory -Force $Own | Out-Null
+$env:VAYUN_HOME = $Own; $env:VAYUN_MCP_FILE = "$Own\mcp.json"; $env:WEBVIEW2_USER_DATA_FOLDER = "$Own\webview"
+Start-Process "$Build\vayun.exe"
+```
+
+1. Finish the welcome window with the same choices for both builds, and with "Dictation". Open the bar, wait a minute and
+   run `& $Py -I -B qa\phase_bench.py look --seconds 60`. This is voice off.
+2. Click **Voice** in the bar, pick the same provider for both builds, leave every box unticked and click
+   **Turn on cloud voice**. Wait a minute, say nothing and run `look` again. This is silent voice.
+3. Click **Turn off cloud voice**, wait a minute and run `look` a third time.
+4. Choose **Quit Vayun** from the menu of its icon next to the clock. Run
+   `Remove-Item Env:VAYUN_HOME, Env:VAYUN_MCP_FILE, Env:WEBVIEW2_USER_DATA_FOLDER`.
+
+Write the tables of both builds next to each other. In the first two, CPU, memory, handles and threads should be lower in
+the end build. The third table of a build should be close to its first one: what voice took is given back. One reading per
+build is a look and no proof, unlike the five blocks of the other workloads.
+
+## 6. Compare
 
 ```powershell
 & $Py -I -B qa\phase_bench.py compare "$Report\reference.json" "$Report\end.json" --json "$Work\verdict.json"
@@ -222,11 +290,12 @@ a new folder. For `noisy`, first find out what else ran on the PC. Do not choose
 in the write-up why the second one was made. Put the two reports and the verdict under `qa/windows-runtime/` with the
 commits of both builds.
 
-## 6. Clean up
+## 7. Clean up
 
 ```powershell
 git worktree remove --force "$Kit\..\vayun-70aabdfa"   # Phase 2: vayun-1914c1e5
 Remove-Item -Recurse "$Work\trial"
+Remove-Item -Recurse "$Work\voice"               # Settings of the two builds of step 5
 Remove-Item -Recurse "$Kit\build\vayun-phase-*"   # Only there when Windows still had a file of a run in use.
 ```
 

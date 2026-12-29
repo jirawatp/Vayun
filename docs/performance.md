@@ -70,6 +70,9 @@ starts are at least 31 seconds apart.
 Other test commands, such as `qa/bench_ui_demo.py` and `bench_local_visual.py`, need a test binary of the core that no
 installation of `70aabdfa` has. They measure one build and stay diagnostics.
 
+The [table point by point](../qa/windows-runtime/phase-bench.md#what-is-measured) says which workload gives which metric, and
+what stays open. Voice is the one point measured by hand: `look` reads the counters of a Vayun that a person has opened.
+
 **The verdicts.** Every end run is paired with every original run of the same workload, and the kit looks at all those
 differences. It takes the range that holds the real difference with at least 95% confidence. The range comes from
 counting orders and assumes no bell curve. From seven runs per build on, a single odd run cannot move it far. With fewer,

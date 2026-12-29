@@ -118,8 +118,11 @@ TOPICS = {
     "Throughput": ("work_per_s",),
     "Other waits": ("tools_list_ms", "status_ms", "begin_ms", "handoff_ms", "task_ms", "act_ms", "plan_ms",
                     "plan_external_ms", "plan_vision_ms", "finish_ms", "reconnect_ms", "transaction_ms"),
+    "Memory, steady": ("private_idle", "ws_idle", "growth_private"),
+    "Memory, peak": ("private_peak", "ws_peak"),
+    "Memory after stop": ("private_stopped", "ws_stopped"),
     **{title: tuple(name for name in METRICS if name.startswith(starts)) for title, starts in {
-        "CPU": "cpu_", "Memory": ("private_", "ws_", "growth_private"), "GPU": "gpu_",
+        "CPU": "cpu_", "GPU": "gpu_",
         "Handles": ("handles_", "growth_handles"), "Threads": ("threads_", "growth_threads"),
         "Processes": "processes_"}.items()},
     "Disk space": ("disk_bytes",),

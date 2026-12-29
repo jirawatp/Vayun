@@ -14,7 +14,7 @@ import re
 import struct
 import subprocess
 import sys
-from time import perf_counter
+from time import perf_counter, sleep
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "qa"), str(ROOT / "scripts")]
@@ -147,6 +147,74 @@ class Gpu:
         return dict(percent=values["percent"], memory=memory)
 
 
+def snapshot(kind, entry, first, following):
+    """Every process or thread of the computer, one after another in the same entry."""
+    take = _api("kernel32", "CreateToolhelp32Snapshot", win.HANDLE, win.DWORD, win.DWORD)
+    handle = win.HANDLE(take(kind, 0))
+    if handle.value in (None, ct.c_void_p(-1).value):
+        raise ct.WinError(ct.get_last_error())
+    step = {name: _api("kernel32", name, win.BOOL, win.HANDLE, ct.c_void_p) for name in (first, following)}
+    try:
+        entry.size = ct.sizeof(entry)
+        more = step[first](handle, ct.byref(entry))
+        while more:
+            yield entry
+            more = step[following](handle, ct.byref(entry))
+    finally:
+        _api("kernel32", "CloseHandle", win.BOOL, win.HANDLE)(handle)
+
+
+def processes():
+    """The parent and the name of each process."""
+    return {entry.pid: (entry.parent, entry.name.lower())
+            for entry in snapshot(2, Entry(), "Process32FirstW", "Process32NextW")}
+
+
+def tcp_table():
+    """The TCP table of this computer. Only the rows of the run are looked at, and no address is kept."""
+    table = _api("iphlpapi", "GetExtendedTcpTable", win.DWORD, ct.c_void_p, ct.POINTER(win.DWORD), win.BOOL,
+                 win.ULONG, ct.c_int, win.ULONG)
+    for version, family in ((4, 2), (6, 23)):
+        size = win.DWORD(2**16)
+        for _ in range(5):
+            data = ct.create_string_buffer(size.value)
+            status = table(data, ct.byref(size), False, family, 5, 0)  # 5: every state, with its owner.
+            if status != 122 or size.value > 2**24:  # 122: the table grew.
+                break
+        if status:
+            raise ct.WinError(status)
+        yield from tcp_rows(data.raw, version)
+
+
+def opened(running):
+    """The one Vayun that a person has open: a vayun.exe that no other vayun.exe started."""
+    own = {pid for pid, (_, name) in running.items() if name == "vayun.exe"}
+    roots = [pid for pid in own if running[pid][0] not in own]
+    if len(roots) != 1:
+        raise SystemExit("Open one Vayun first, and close the apps that use it over MCP" if roots else "No Vayun is open")
+    return roots
+
+
+def look(seconds, wait=sleep):
+    """The counters of the Vayun that is open, once a second. Nothing is started, changed or ended."""
+    if sys.platform != "win32":
+        raise SystemExit("Looking at a running Vayun needs Windows")
+    tree, gpu, readings = opened(processes()), Gpu(), []
+    for n in range(seconds + 1):
+        try:
+            totals, tree = sample(tree)
+        except OSError:  # A process ended between the list and its counters. The next second is as good.
+            totals = None
+        if totals:
+            near, far = connections(tcp_table(), set(tree))
+            shares = gpu.read(set(tree))
+            readings.append(dict(totals, gpu_percent=shares["percent"], gpu_memory=shares["memory"],
+                                 net_connections=near, net_remote=far, at=perf_counter()))
+        if n < seconds:
+            wait(1)
+    return readings
+
+
 class Job:
     """One run: its processes, their counters including those that already ended, and their end."""
 
@@ -256,6 +324,8 @@ class Host:
         self.gpu = Gpu()
         self.window = BenchWindow(ProbeFailure)  # Under the caps of the kit, but in no run, so it is never counted.
 
+    tcp = staticmethod(tcp_table)
+
     def job(self):
         return Job(self)
 
@@ -272,26 +342,11 @@ class Host:
         """Names that must not appear in a report."""
         return [os.environ.get(name, "") for name in ("USERNAME", "COMPUTERNAME", "USERDOMAIN")]
 
-    def _snapshot(self, kind, entry, first, following):
-        api = ct.WinDLL("kernel32", use_last_error=True)
-        api.CreateToolhelp32Snapshot.restype = win.HANDLE
-        snapshot = win.HANDLE(api.CreateToolhelp32Snapshot(kind, 0))
-        if snapshot.value in (None, ct.c_void_p(-1).value):
-            raise ct.WinError(ct.get_last_error())
-        try:
-            entry.size = ct.sizeof(entry)
-            more = getattr(api, first)(snapshot, ct.byref(entry))
-            while more:
-                yield entry
-                more = getattr(api, following)(snapshot, ct.byref(entry))
-        finally:
-            self.close(snapshot)
-
     def _named(self, name):
-        return any(entry.name.lower() == name for entry in self._snapshot(2, Entry(), "Process32FirstW", "Process32NextW"))
+        return any(found == name for _, found in processes().values())
 
     def resume(self, pid):
-        threads = [entry.id for entry in self._snapshot(4, Thread(), "Thread32First", "Thread32Next") if entry.owner == pid]
+        threads = [entry.id for entry in snapshot(4, Thread(), "Thread32First", "Thread32Next") if entry.owner == pid]
         if len(threads) != 1:
             raise RuntimeError("Expected one thread in a program that has not run yet")
         thread = self.open_thread(2, False, threads[0])
@@ -301,18 +356,3 @@ class Host:
                 raise RuntimeError("The program did not start as expected")
         finally:
             self.close(thread)
-
-    def tcp(self):
-        """The TCP table of this computer. Only the rows of the run are looked at, and no address is kept."""
-        table = _api("iphlpapi", "GetExtendedTcpTable", win.DWORD, ct.c_void_p, ct.POINTER(win.DWORD), win.BOOL,
-                     win.ULONG, ct.c_int, win.ULONG)
-        for version, family in ((4, 2), (6, 23)):
-            size = win.DWORD(2**16)
-            for _ in range(5):
-                data = ct.create_string_buffer(size.value)
-                status = table(data, ct.byref(size), False, family, 5, 0)  # 5: every state, with its owner.
-                if status != 122 or size.value > 2**24:  # 122: the table grew.
-                    break
-            if status:
-                raise ct.WinError(status)
-            yield from tcp_rows(data.raw, version)

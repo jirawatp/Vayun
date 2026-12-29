@@ -5,6 +5,7 @@
                                              reference first, then the end build. Writes NAME.json for each.
   run --itself --build NAME=FOLDER --out FOLDER
                                              one build in both places, to see how far the same program measures apart.
+  look --seconds 60                          the counters of a Vayun you opened yourself. Starts, changes and ends nothing.
   compare REFERENCE.json END.json            a verdict for every metric of every workload.
   summary REFERENCE.json END.json [REFERENCE.json END.json]
                                              the same for a reader: what was measured, before, after, better or not.
@@ -18,9 +19,11 @@ import argparse
 import asyncio
 import hashlib
 from importlib.util import find_spec
+from itertools import pairwise
 import json
 from pathlib import Path
 import secrets
+from statistics import median
 import sys
 import tempfile
 from typing import NamedTuple
@@ -297,6 +300,40 @@ def run(args, names):
     return 0
 
 
+def seen(readings):
+    """What a person writes down about a Vayun that was watched for a while: the usual value, and the most."""
+    def added(name):  # A process that ends takes its counters along. That is no work undone.
+        return sum(max(0, after[name] - before[name]) for before, after in pairwise(readings))
+
+    spent = readings[-1]["at"] - readings[0]["at"]
+    rows = [("CPU", "% of one core", added("cpu_ms") / spent / 10, None)]
+    for name, title, unit in (("gpu_percent", "GPU", "%"), ("private", "Private memory", "bytes"),
+                              ("ws", "Working set", "bytes"), ("gpu_memory", "GPU memory", "bytes"),
+                              ("handles", "Handles", "handles"), ("threads", "Threads", "threads"),
+                              ("processes", "Processes", "processes"),
+                              ("net_connections", "Connections inside this computer", "connections"),
+                              ("net_remote", "Connections past this computer", "connections")):
+        # The first GPU value covers no time yet.
+        values = [reading[name] for reading in readings[name == "gpu_percent":]]
+        rows.append((title, unit, *((None, None) if None in values else (median(values), max(values)))))
+    for name, title in (("read_bytes", "Read, files and pipes"), ("write_bytes", "Written, files and pipes")):
+        rows.append((title, "bytes", added(name), None))
+    return rows
+
+
+def look(args):
+    from phase_windows import look
+
+    print(f"Looking for {args.seconds} s. Nothing is started, changed or ended.\n", flush=True)
+    readings = look(args.seconds)
+    if len(readings) < 2 or readings[-1]["processes"] == 0:
+        raise SystemExit("Vayun was closed meanwhile")
+    print("| Over this time | Usual, or in total | Most |\n| --- | ---: | ---: |")
+    for title, unit, usual, most in seen(readings):
+        print(f"| {title} | {readable(usual, unit)} | {readable(most, unit)} |")
+    return 0
+
+
 class Gap:
     """The pacer of qa/profile_mcp_calls.py, with a second to spare, and also after a start that failed."""
 
@@ -493,6 +530,8 @@ def main(argv=None):
                                  help="measure the one build given in both places, for the noise of this computer")
         command.add_argument("--without-cpu-cap", action="store_true",
                              help="leave out the 10%% CPU cap, for times as in daily use. The other limits stay")
+    command = commands.add_parser("look")
+    command.add_argument("--seconds", type=int, default=60, choices=range(5, 3601), metavar="5-3600")
     command = commands.add_parser("compare")
     command.add_argument("reference", type=Path)
     command.add_argument("end", type=Path)
@@ -502,6 +541,8 @@ def main(argv=None):
     command.add_argument("reports", type=Path, nargs="+", metavar="REPORT.json",
                          help="the original and the end report, then the same two without the CPU cap if there are any")
     args = parser.parse_args(argv)
+    if args.command == "look":
+        return look(args)
     if args.command == "compare":
         return compare(args)
     if args.command == "summary":

@@ -1284,6 +1284,7 @@ files, digests, the Windows build number, the number of processors and the memor
 many connections belong to the processes it started. It saves no address, path, user name or computer name, and it sends
 nothing anywhere. The desktop app itself makes sure at every start that its folder
 `%LOCALAPPDATA%\com.jirawatp.vayun` exists. On a PC that never had Vayun, that folder stays behind.
+Its `look` command reads the counters of a Vayun that is open and prints them. It saves nothing.
 The installed app does not contain the phase comparison.
 
 The standalone Windows launcher can query its own profile directory with a

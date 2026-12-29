@@ -125,6 +125,19 @@ class Plan(unittest.TestCase):
         for name, gaps in (("mcp-drive", 1), ("desktop-demo", 2)):
             self.assertEqual(kit.minutes([name], 5) * 60, 20 * (gaps * kit.GAP_S + rules.WORKLOADS[name].seconds))
 
+    def test_the_table_for_the_owner_names_every_metric_and_the_work_that_gives_it(self):
+        text = (ROOT / "qa/windows-runtime/phase-bench.md").read_text(encoding="utf8")
+        rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in
+                text.split("## What is measured", 1)[1].split("\n## ", 1)[0].splitlines() if line.startswith("| ")][1:]
+        points = {row[0]: (set(re.findall(r"`(\w+)`", row[1])), row[2]) for row in rows}
+        self.assertEqual({point: names for point, (names, _) in points.items() if names},
+                         {topic: set(names) for topic, names in rules.TOPICS.items()})
+        for topic, (names, where) in points.items():
+            giving = {name for name, work in rules.WORKLOADS.items() if names & set(work.metrics)}
+            if giving:  # The size comes from the folders, and what must stay at zero from every run.
+                named = set(re.findall(r"`([\w-]+)`", where))
+                self.assertEqual(set(rules.WORKLOADS) - named if where.startswith("every one") else named, giving, topic)
+
     def test_every_workload_has_its_work_and_every_metric_a_meaning(self):
         self.assertEqual(set(workloads.KINDS), set(rules.WORKLOADS))
         for work in rules.WORKLOADS.values():
@@ -446,7 +459,7 @@ class Verdict(unittest.TestCase):
             run["metrics"]["private_idle"] = 3 * 2**20
         self.assertEqual(self.compare(report("reference"), end, command="summary"), 1)
         first = self.text.getvalue().split("**Not better, or not shown**")[1].split("**Better**")[0]
-        self.assertRegex(first, r"Memory \| private bytes, idle \| worker \| 100 bytes \| 3\.0 MiB \| NO, WORSE")
+        self.assertRegex(first, r"Memory, steady \| private bytes, idle \| worker \| 100 bytes \| 3\.0 MiB \| NO, WORSE")
         self.assertIn("Live models", self.text.getvalue())
         self.assertIn("FAIL", self.text.getvalue())
 
@@ -919,6 +932,43 @@ class WindowsTables(unittest.TestCase):
         table = list(windows.tcp_rows(struct.pack("<I", 5) + b"".join(rows), 6))
         self.assertEqual(windows.connections(table, {7}), (2, 2))  # The open port and the connection to outside.
 
+    def test_the_vayun_a_person_opened_is_found_and_never_guessed(self):
+        running = {4: (0, "system"), 10: (4, "explorer.exe"), 20: (10, "vayun.exe"), 21: (20, "vayun.exe"),
+                   22: (20, "msedgewebview2.exe")}
+        self.assertEqual(windows.opened(running), [20])
+        for changed, words in (({30: (10, "vayun.exe")}, "Open one Vayun"), ({20: (10, "other.exe"), 21: (20, "x")}, "No Vayun")):
+            with self.assertRaisesRegex(SystemExit, words):
+                windows.opened(running | changed)
+
+    def test_looking_at_an_open_vayun_only_reads(self):
+        counters = dict(processes=3, handles=500, threads=40, private=100 * 2**20, ws=150 * 2**20)
+        rounds = [dict(counters, cpu_ms=1000 + 20 * n, read_bytes=10 * n, write_bytes=0) for n in range(6)]
+        rounds[4]["cpu_ms"], rounds[5]["cpu_ms"] = 500, 520  # A process ended and took its share along.
+        clock = Clock()
+        taken = iter([rounds[0], rounds[1], OSError(), *rounds[3:]])
+
+        def sample(tree):
+            self.assertIn(tree, ([20], {20: 1, 21: 2}))
+            if isinstance(totals := next(taken), OSError):
+                raise totals
+            return totals, {20: 1, 21: 2}
+
+        gpu = SimpleNamespace(read=lambda pids: dict(percent=0.0, memory=5 * 2**20))
+        rows = [(2, windows.ipaddress.ip_address("127.0.0.1"), windows.ipaddress.ip_address("0.0.0.0"), 20)]
+
+        def wait(seconds):
+            clock.now += seconds
+
+        text = io.StringIO()
+        with (patch.object(windows, "processes", lambda: {20: (1, "vayun.exe")}), patch.object(windows, "sample", sample),
+              patch.object(windows, "Gpu", lambda: gpu), patch.object(windows, "tcp_table", lambda: rows),
+              patch.object(windows, "perf_counter", clock), patch.object(windows.look, "__defaults__", (wait,)),
+              patch.object(windows.sys, "platform", "win32"), redirect_stdout(text)):
+            self.assertEqual(kit.main(["look", "--seconds", "5"]), 0)
+        for line in ("| CPU | 1.6% of one core | - |", "| Private memory | 100.0 MiB | 100.0 MiB |", "| GPU | 0% | 0% |",
+                     "| Connections past this computer | 0 connections | 0 connections |", "| Read, files and pipes | 50 bytes | - |"):
+            self.assertIn(line, text.getvalue())
+
     def test_gpu_use_is_summed_for_the_run_and_unknown_when_one_part_is(self):
         items = [("pid_70_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 0, 1.5), ("pid_7_luid_0x0_0x1_phys_0", 1, 2.0),
                  ("pid_7_luid_0x0_0x1_phys_1", 0, 0.5)]
@@ -981,6 +1031,8 @@ class WindowsTables(unittest.TestCase):
     def test_measuring_is_refused_elsewhere(self):
         with self.assertRaisesRegex(SystemExit, "64-bit Windows"):
             windows.Host()
+        with patch.object(windows.sys, "platform", "linux"), self.assertRaisesRegex(SystemExit, "needs Windows"):
+            windows.look(5)
 
 
 if __name__ == "__main__":
