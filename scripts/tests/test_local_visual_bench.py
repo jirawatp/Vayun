@@ -17,12 +17,11 @@ def message(samples, **extra):
     return bench.RESULT + json.dumps(fields).encode() + b"\n"
 
 
-def child(rust, trailing=None):
-    lines = [b"running 1 test\n", b"\n"] if rust else []
-    lines += [bench.READY + b"\n", message([9]), message(list(range(51, 0, -1)))]
+def child(trailing=None):
+    lines = [b"running 1 test\n", b"\n", bench.READY + b"\n", message([9]), message(list(range(51, 0, -1)))]
     if trailing is not None:
         lines += [trailing]
-    elif rust:
+    else:
         lines += [b".\n", b"test result: ok. 1 passed; 0 failed; 0 ignored\n"]
     lines.append(b"")
     return SimpleNamespace(pid=3, stdout=SimpleNamespace(readline=AsyncMock(side_effect=lines)),
@@ -30,9 +29,9 @@ def child(rust, trailing=None):
                            wait=AsyncMock(return_value=0))
 
 
-def counters(rust, *, orphan=False, changed=False, driver=False):
+def counters(*, orphan=False, changed=False, python=False, driver=False):
     def snapshot(cpu):
-        totals = dict(console=0, python=int(not rust), driver=int(driver), capture_helper=0,
+        totals = dict(console=0, python=int(python), driver=int(driver), capture_helper=0,
                       session_helper=0, native_adapter=0, cpu_ms=cpu, processes=1, private=123, ws=321)
         return totals, {3: (23 if changed and cpu > 10 else 22)}
 
@@ -54,11 +53,14 @@ class VisualWire(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.preflight_report(target)
 
-    def test_fixture_and_worker_io_restrictions(self):
-        self.assertEqual(len(bench.fixture()), 129200)
-        for event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen", "os.system"):
-            with self.subTest(event), self.assertRaises(RuntimeError):
-                bench.offline(event, ())
+    def test_only_the_reviewed_fixture_is_measured(self):
+        bench.fixture()
+        with tempfile.TemporaryDirectory() as folder:
+            other = Path(folder) / "other.png"
+            for data in (b"x" * bench.PNG, b"x"):
+                other.write_bytes(data)
+                with patch.object(bench, "FIXTURE", other), self.assertRaises(ValueError):
+                    bench.fixture()
 
     def test_only_the_fixed_benchmark_can_be_selected(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"VAYUN_PROVIDER": "unexpected"}):
@@ -74,15 +76,6 @@ class VisualWire(unittest.TestCase):
                 other.touch()
                 with self.assertRaises(ValueError):
                     bench.command(home, other)
-            with patch.object(bench, "ROOT", home):
-                runtime = home / "src-tauri/target/release/bridge/runtime"
-                site = runtime / "Lib/site-packages/httpx"
-                site.mkdir(parents=True)
-                (site / "_content.py").touch()
-                (runtime / "python.exe").touch()
-                _, argv = bench.command(home, None)
-                self.assertEqual(argv[1:4], ["-I", "-B", "-S"])
-                self.assertEqual(argv[-1], "--worker")
 
     def test_reports_accept_only_the_expected_numeric_fields_and_fixture_size(self):
         self.assertEqual(bench.result(message([3]), 1), ([3], bench.ENCODED + 750))
@@ -118,7 +111,7 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
                 report = await suite.trial(Path("host"), None, pipe_only=True)
                 self.assertEqual(create.await_count, 1)
                 self.assertEqual(create.await_args.kwargs["creationflags"], 8)
-                self.assertIs(exercise.await_args.args[4], read)
+                self.assertIs(exercise.await_args.args[3], read)
                 self.assertEqual(exercise.await_args.kwargs, dict(pipe_only=True, spawned=(4, 2, 0)))
                 self.assertEqual(report["job_at_spawn"], (4, 2, 0))
                 read.close.assert_called_once_with()
@@ -157,27 +150,26 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
                 await bench.check_job(lambda: stats, 0)
 
     async def test_one_worker_separate_phases_and_cumulative_cpu_counters(self):
-        for rust in (False, True):
-            worker = child(rust)
-            report = await bench.exercise(worker, perf_counter_ns(), rust, counters(rust), self.job())
-            self.assertEqual(worker.stdin.write.call_args_list, [call(b"cold\n"), call(b"warm\n"), call(b"quit\n")])
-            worker.wait.assert_awaited_once()
-            self.assertEqual(report["cpu_ms"], {"cold": 10, "warm": 5})
-            self.assertEqual(report["job_at_ready"], (2, 2, 0))
-            self.assertEqual(report["cold_ns"], 9)
-            self.assertEqual(report["warm_median_ns"], 26)
-            self.assertEqual(report["warm_p95_ns"], 49)
-            self.assertEqual(report["leftover_processes"], 0)
-            for value in (bench.GOAL, bench.CAPTION, str(bench.ROOT), "data:image/"):
-                self.assertNotIn(value, json.dumps(report))
+        worker = child()
+        report = await bench.exercise(worker, perf_counter_ns(), counters(), self.job())
+        self.assertEqual(worker.stdin.write.call_args_list, [call(b"cold\n"), call(b"warm\n"), call(b"quit\n")])
+        worker.wait.assert_awaited_once()
+        self.assertEqual(report["cpu_ms"], {"cold": 10, "warm": 5})
+        self.assertEqual(report["job_at_ready"], (2, 2, 0))
+        self.assertEqual(report["cold_ns"], 9)
+        self.assertEqual(report["warm_median_ns"], 26)
+        self.assertEqual(report["warm_p95_ns"], 49)
+        self.assertEqual(report["leftover_processes"], 0)
+        for value in (str(bench.ROOT), "data:image/"):
+            self.assertNotIn(value, json.dumps(report))
 
     async def test_no_wrong_or_surviving_child_and_no_extra_output(self):
-        for bad in ({"orphan": True}, {"changed": True}, {"driver": True}):
+        for bad in ({"orphan": True}, {"changed": True}, {"python": True}, {"driver": True}):
             with self.subTest(bad), self.assertRaises(ValueError):
-                await bench.exercise(child(True), perf_counter_ns(), True, counters(True, **bad), self.job())
-        for rust, line in [(True, b"test result: ok. 0 passed; 0 failed;\n"), (False, b"unexpected\n")]:
+                await bench.exercise(child(), perf_counter_ns(), counters(**bad), self.job())
+        for line in (b"test result: ok. 0 passed; 0 failed;\n", b"unexpected\n"):
             with self.assertRaises(ValueError):
-                await bench.exercise(child(rust, line), perf_counter_ns(), rust, counters(rust), self.job())
+                await bench.exercise(child(line), perf_counter_ns(), counters(), self.job())
 
     @staticmethod
     def plan_worker():
@@ -185,30 +177,30 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
             data = dict(phase=phase, ns=list(range(1, count + 1)), model_calls=3, image_requests=2,
                         request_bytes=bench.ENCODED * 2 + 900, read_and_input_prompts=11)
             return b"VAYUN_PLAN_RESULT " + json.dumps(data).encode() + b"\n"
-        worker = child(True)
+        worker = child()
         worker.stdout.readline = AsyncMock(side_effect=[b"running 1 test\n", b"VAYUN_PLAN_READY\n",
                                                        packet("cold", 1), packet("warm", 30),
                                                        b".\n", b"test result: ok. 1 passed; 0 failed;\n", b""])
         return worker
 
     async def test_plan_costs_and_strict_worker_count(self):
-        report = await bench.exercise(self.plan_worker(), perf_counter_ns(), True, counters(True), self.job(), "batch")
+        report = await bench.exercise(self.plan_worker(), perf_counter_ns(), counters(), self.job(), "batch")
         self.assertEqual(report["process_check"], "passed")
         self.assertEqual(report["unexpected_processes"], {})
         self.assertEqual(report["warm_median_ns"], 15.5)
         self.assertEqual(report["warm_p95_ns"], 29)
         self.assertEqual(report["model_calls"], 3)
         with self.assertRaises(ValueError):
-            await bench.exercise(self.plan_worker(), perf_counter_ns(), True, counters(True), self.job(), "single")
+            await bench.exercise(self.plan_worker(), perf_counter_ns(), counters(), self.job(), "single")
         for bad in [(5, 3, 0), (2, 2, 1), (4, 2, 1), (1, 1, 0)]:
             with self.assertRaises(bench.JobMismatch):
-                await bench.exercise(self.plan_worker(), perf_counter_ns(), True, counters(True), lambda: bad, "batch")
+                await bench.exercise(self.plan_worker(), perf_counter_ns(), counters(), lambda: bad, "batch")
         with self.assertRaises(bench.JobMismatch):
-            await bench.exercise(child(True), perf_counter_ns(), True, counters(True), lambda: (5, 2, 0))
+            await bench.exercise(child(), perf_counter_ns(), counters(), lambda: (5, 2, 0))
 
     async def test_transient_worker_fails_the_comparison_even_when_the_new_host_exits_cleanly(self):
         job = Mock(side_effect=[(4, 2, 0), (4, 2, 0), (4, 2, 0), (4, 1, 0)])
-        report = await bench.exercise(self.plan_worker(), perf_counter_ns(), True, counters(True), job, "batch",
+        report = await bench.exercise(self.plan_worker(), perf_counter_ns(), counters(), job, "batch",
                                       pipe_only=True, spawned=(4, 2, 0))
         self.assertEqual(report["job_at_ready"], (4, 2, 0))
         self.assertEqual(report["process_check"], "failed")
@@ -223,15 +215,15 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
                 (normal, [normal, extra]), (normal, [normal, normal, extra]),
                 (extra, [extra, extra, (5, 2, 0)]), (extra, [extra, extra, extra, (5, 1, 0)])):
             with self.subTest(readings=readings), self.assertRaises(bench.JobMismatch):
-                await bench.exercise(self.plan_worker(), perf_counter_ns(), True, counters(True),
+                await bench.exercise(self.plan_worker(), perf_counter_ns(), counters(),
                                      Mock(side_effect=readings), "batch", pipe_only=True, spawned=initial)
         for readings in ([normal, normal, extra], [extra, extra, (5, 2, 0)]):
             with self.assertRaises(bench.JobMismatch):
-                await bench.exercise(self.plan_worker(), perf_counter_ns(), True, counters(True),
+                await bench.exercise(self.plan_worker(), perf_counter_ns(), counters(),
                                      Mock(side_effect=readings), "batch")
 
     async def test_wait_for_sampled_console_keeps_a_transient_count_failure(self):
-        console = counters(True)
+        console = counters()
         def sample(*args, **kwargs):
             totals, ids = console(*args, **kwargs)
             if ids:
@@ -240,7 +232,7 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
             return totals, ids
         job = Mock(side_effect=[(5, 3, 0), (5, 3, 0), (5, 3, 0), (5, 2, 0), (5, 1, 0)])
         with patch("asyncio.sleep", new_callable=AsyncMock) as delay:
-            report = await bench.exercise(self.plan_worker(), perf_counter_ns(), True, sample, job, "batch")
+            report = await bench.exercise(self.plan_worker(), perf_counter_ns(), sample, job, "batch")
         self.assertEqual(report["process_check"], "failed")
         self.assertEqual(report["unexpected_processes"]["exit"]["active"], 1)
         delay.assert_awaited_once()
