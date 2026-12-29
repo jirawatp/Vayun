@@ -121,7 +121,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: เน็ต (`npm ci`)
 
 - **ทำ** `npm ci` แล้ว `npx tsc --noEmit` แล้ว `npx vitest run --maxWorkers=1`
-- **ต้องได้** ไม่มี error และทุกเทสผ่าน (รอบ 21 มี 1,493 ข้อ)
+- **ต้องได้** ไม่มี error และทุกเทสผ่าน (มี 1,493 ข้อ)
 - **ถ้าไม่ได้** หน้าแถบหรือหน้าตั้งค่าเสีย หรือสคริปต์มีปัญหากับพาธของ Windows ยังไม่ต้องสร้างแพ็กเกจ
 
 ### B2 Rust ทั้งชุดด้วย MSVC
@@ -134,10 +134,10 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
   $env:CARGO_BUILD_JOBS = '1'; $env:CARGO_INCREMENTAL = '0'
   $env:CARGO_PROFILE_DEV_DEBUG = '0'; $env:CARGO_PROFILE_TEST_DEBUG = '0'
   cargo clippy --locked --manifest-path src-tauri/Cargo.toml --tests -- -D warnings
-  cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test mcp_mode --no-fail-fast -- --test-threads=1
+  cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test mcp_mode --test mcp_windows --test closed_diagnostics --test update --no-fail-fast -- --test-threads=1
   ```
 
-- **ต้องได้** clippy ไม่มีคำเตือน เทสขึ้น `test result: ok` (รอบ 21 บน Wine ผ่าน 2,526 ข้าม 26 จำนวนต่างได้เล็กน้อย)
+- **ต้องได้** clippy ไม่มีคำเตือน เทสขึ้น `test result: ok` (ชุด `--lib` บน Wine ผ่าน 2,461 ข้าม 24 จำนวนต่างได้เล็กน้อย)
   เทสของไดรเวอร์เขียนว่า `SKIPPED` และเคอร์เซอร์ไม่ขยับ
 - **ถ้าไม่ได้** เทสที่ผ่านบน Wine แต่ตกที่นี่คือจุดที่ Windows ต่างไป ให้จดชื่อเทส
   ถ้าเคอร์เซอร์ขยับให้หยุดทันที แปลว่าตัวกันไม่ให้เทสใช้จอของคุณเสีย
@@ -222,7 +222,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: ไม่ต้อง
 
 - **ทำ** จดขนาดของ `vayun.exe`, `vayun-mcp.exe` และ `*-setup.exe` ด้วย `Get-Item ... | Select-Object Name, Length`
-- **ต้องได้** `vayun.exe` ไม่เกิน 15,017,472 ไบต์ของรุ่นอ้างอิง (บนคลาวด์ด้วย GNU ได้ 20,446,720)
+- **ต้องได้** `vayun.exe` ไม่เกิน 15,017,472 ไบต์ของรุ่นอ้างอิง (บนคลาวด์ด้วย GNU ได้ 20,642,816)
   และ `vayun-mcp.exe` ไม่ใหญ่กว่าตัวที่สร้างจาก commit `f737a83`
 - **ถ้าไม่ได้** เกณฑ์จบเฟสข้อขนาดยังไม่ผ่าน งานที่ต้องทำต่ออยู่ใน [optimize.md](optimize.md)
 
