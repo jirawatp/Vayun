@@ -256,12 +256,17 @@ pub(crate) const KEEP_ON: &str = "--no-pause-on-input";
 /// the person's switch. A hosted worker has `hosted::CONTROLS` instead.
 pub(crate) const LISTS: &str = "--window-controls";
 
+/// This worker for one background window may ask to take over the person's
+/// mouse and keyboard for a step. Core adds it for the bar's Background mode,
+/// unless input goes directly to controls: then nothing else may be used.
+pub(crate) const TAKE_OVER: &str = "--may-take-over";
+
 /// **Visible pixels only**: this worker never asks a program for its controls
 /// and never works in a covered window. Core adds it last, to whatever worker
 /// a route chose, and it can only take something away.
 pub(crate) const PIXELS: &str = "--visible-pixels-only";
 
-const SWITCHES: [&str; 3] = [KEEP_ON, LISTS, PIXELS];
+const SWITCHES: [&str; 4] = [KEEP_ON, LISTS, TAKE_OVER, PIXELS];
 
 /// Where the kind of worker stands, behind the switches.
 fn kind_at(launch: &Invocation) -> usize {
@@ -286,6 +291,15 @@ pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
 pub(crate) fn with_lists(mut launch: Invocation) -> Invocation {
     if !launch.args.iter().any(|arg| arg == LISTS) && planner::works_with_lists(&kind_of(&launch)) {
         launch.args.insert(kind_at(&launch), LISTS.into());
+    }
+    launch
+}
+
+/// The same worker, if it is the bar's for one background window.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_takeover(mut launch: Invocation) -> Invocation {
+    if !launch.args.iter().any(|arg| arg == TAKE_OVER) && background_drive::valid_bar(&kind_of(&launch)) {
+        launch.args.insert(kind_at(&launch), TAKE_OVER.into());
     }
     launch
 }
@@ -413,6 +427,7 @@ impl Backend {
     ) -> io::Result<Self> {
         let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
         let lists = launch.args.iter().any(|arg| arg == LISTS);
+        let takes_over = launch.args.iter().any(|arg| arg == TAKE_OVER);
         let door = Door::new(launch.args.iter().any(|arg| arg == PIXELS));
         let plain = profile(launch);
         // From here on the picked app is no argument. The session holds it, and only a new worker changes it.
@@ -433,6 +448,14 @@ impl Backend {
             && (launch.args.iter().any(|arg| arg == PIXELS)
                 || background_drive::requested(launch)
                 || background_drive::planner(launch))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if takes_over
+            && (door.closed()
+                || local_bar.is_none()
+                || origin != WorkerOrigin::Standard
+                || !background_drive::valid_bar(launch))
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -579,6 +602,7 @@ impl Backend {
                 engine.classic = is_classic;
                 engine.one_app = one_app;
                 engine.lists = lists;
+                engine.takeover.allowed = takes_over;
                 engine.door = door;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {

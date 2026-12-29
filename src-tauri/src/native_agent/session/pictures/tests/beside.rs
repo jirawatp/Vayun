@@ -21,7 +21,7 @@ fn busy(case: &mut Case) {
     });
 }
 
-pub(super) fn start(case: &mut Case, background: Option<bool>) -> Vec<Value> {
+pub(in crate::native_agent::session) fn start(case: &mut Case, background: Option<bool>) -> Vec<Value> {
     let mut start = json!({"type":"start","text":"Save the note","mode":"act","ui":["confirm_picture"]});
     if let Some(on) = background {
         start["background"] = json!(on);
@@ -30,7 +30,7 @@ pub(super) fn start(case: &mut Case, background: Option<bool>) -> Vec<Value> {
 }
 
 /// Says yes until there is no question. Every event, in order.
-pub(super) fn agree(case: &mut Case, mut events: Vec<Value>) -> Vec<Value> {
+pub(in crate::native_agent::session) fn agree(case: &mut Case, mut events: Vec<Value>) -> Vec<Value> {
     let mut all = Vec::new();
     loop {
         assert!(all.len() < 200);

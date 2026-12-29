@@ -201,7 +201,7 @@ impl<F: Fn(String)> Engine<F> {
         let detail = if self.gives_lists() {
             listed = self.lists_detail(task);
             &listed
-        } else if self.background_planner() {
+        } else if self.background_worker() {
             "Recent actions can include typed text. The latest approved image of the background window goes along even if covered. Each image and input needs separate approval."
         } else if self.private_bar() {
             "Only the selected Private app is used. The app name, recent actions with typed text and the latest approved image of it can go along. Each read and input needs separate approval."

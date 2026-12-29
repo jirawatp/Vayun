@@ -140,7 +140,7 @@ impl<F: Fn(String)> Engine<F> {
             && !self.fake
             && !self.private
             && !self.background_read
-            && !self.background_planner()
+            && !self.background_worker()
             && !self.preview_only()
             && data["kind"] == READ
             && data["app"]
@@ -235,6 +235,9 @@ impl<F: Fn(String)> Engine<F> {
         }
         if !free(kind) {
             return None;
+        }
+        if self.takeover_title(&op.data).is_some() {
+            return Some(self.step_forward(task, &op.data, cancelled));
         }
         if self.background_read || self.background_planner() {
             return Some(self.refuse(task, id, BACKGROUND));
@@ -455,9 +458,10 @@ impl<F: Fn(String)> Engine<F> {
         Some(self.not_sent(task, op.id.as_deref(), reason, cancelled))
     }
 
-    /// An input that can leave its window has no fixed next read. In Private mode it still has: the one app.
+    /// An input that can leave its window has no fixed next read. In Private mode it still has: the one app. So
+    /// has the window of a Background task.
     pub(super) fn left_window(&self, data: &Value) -> bool {
-        !self.keeps_to_one_app() && !self.private_bar() && keys::leaves(data)
+        !self.keeps_to_one_app() && !self.private_bar() && !self.background_worker() && keys::leaves(data)
     }
 
     pub(super) fn unsupported(data: &Value) -> &'static str {

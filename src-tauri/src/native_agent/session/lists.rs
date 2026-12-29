@@ -74,7 +74,7 @@ impl<F: Fn(String)> Engine<F> {
                  sending input."
             );
         }
-        let covered = if self.background_planner() { COVERED } else { "" };
+        let covered = if self.background_worker() { COVERED } else { "" };
         format!(
             "Requests can include recent actions, typed text, {names} and the text of the latest approved window: \
              {text}. No pictures. Each read and input needs separate approval.{covered}"
@@ -90,7 +90,7 @@ impl<F: Fn(String)> Engine<F> {
         let what = if from_client { "the MCP task" } else { "this task" };
         let app = match &self.one_app {
             // A background task gets this from its caller.
-            Some(app) if !self.background_planner() => {
+            Some(app) if !self.background_worker() => {
                 format!(" Only the selected Private app “{app}” is used, and its name goes along.")
             }
             _ => String::new(),
@@ -99,7 +99,7 @@ impl<F: Fn(String)> Engine<F> {
             true => " The requesting MCP client receives step titles and the answer or summary.",
             false => "",
         };
-        let ask = if self.background_planner() {
+        let ask = if self.background_worker() {
             if !self.background_origin() {
                 return None;
             }
@@ -144,7 +144,7 @@ impl<F: Fn(String)> Engine<F> {
         let to = self.recipient()?;
         let (name, link, paid) = (&to.name, to.link(), if to.metered { "paid " } else { "" });
         let (Words { names, kept, .. }, latest) = (self.words(), self.latest());
-        Some(if self.background_planner() {
+        Some(if self.background_worker() {
             if !self.background_origin() {
                 return None;
             }
@@ -188,7 +188,7 @@ impl<F: Fn(String)> Engine<F> {
             true => format!("the background window of {target}, even if covered,"),
             false => format!("the foreground window of {target}"),
         };
-        let editor = match background_drive::planner_editor(&self.invocation) {
+        let editor = match self.background_planner() && background_drive::planner_editor(&self.invocation) {
             true => EDITOR,
             false => "",
         };
@@ -233,6 +233,9 @@ impl<F: Fn(String)> Engine<F> {
             }
             Err(reason) => return self.lost_read(task, id, reason, cancelled),
         };
+        if !self.read_in_front() {
+            return self.not_sent(task, id, takeover::LEFT, cancelled);
+        }
         let Route::Model(planner) = &mut task.route else {
             return self.refuse(task, id, RESTRICTED);
         };

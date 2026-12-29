@@ -232,6 +232,11 @@ impl<F: Fn(String)> Engine<F> {
             self.clear(task, "not_run", INTERRUPTED);
             task.deferred = question.map(|prompt| Box::new(Deferred::Ask(prompt)));
         }
+        // Hands that pause are in the window they want. A pause that is over
+        // already needs no other window either.
+        if matches!(by, Holder::Button | Holder::Voice) && self.controls.standing(&task.id).holder.is_some() {
+            self.return_at_pause(task);
+        }
         task.paused = true;
         task.hold();
         task.held = Some(by);
@@ -473,6 +478,9 @@ impl<F: Fn(String)> Engine<F> {
             if self.settled(&mut task, adrift, cancelled) {
                 self.task = Some(task);
             }
+        }
+        if self.task.is_none() {
+            self.return_at_end();
         }
         self.publish();
     }

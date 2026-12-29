@@ -179,6 +179,7 @@ impl Planner {
         if c.private_app.is_some() {
             rules.push_str(PRIVATE);
         }
+        rules.push_str(self.takeover.rules());
         let recap = c.previous.is_some();
         Ok(instructions(&rules, recap, c.notes.is_some(), c.answer_in()))
     }

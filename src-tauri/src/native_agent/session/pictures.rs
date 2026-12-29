@@ -47,7 +47,7 @@ impl<F: Fn(String)> Engine<F> {
             format!("foreground window of {target}")
         };
         // An editor's model gets no title. Its picture is the only evidence it has.
-        let (title, extra) = if background_drive::planner_editor(&self.invocation) {
+        let (title, extra) = if self.background_planner() && background_drive::planner_editor(&self.invocation) {
             ("", EDITOR_READ)
         } else {
             (" and its title", "")
@@ -61,4 +61,4 @@ impl<F: Fn(String)> Engine<F> {
 }
 
 #[cfg(all(test, windows, feature = "native-runtime"))]
-mod tests;
+pub(super) mod tests;
