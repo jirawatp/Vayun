@@ -3,6 +3,7 @@
 //! the complete API before constructing a handle, and keep its DLL loaded
 //! until the last native object has been destroyed.
 use super::loader::Library;
+use super::onnx;
 use std::ffi::{c_char, CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -305,6 +306,8 @@ impl Models {
 struct Paths {
     transducer: [CString; 3],
     tokens: CString,
+    /// What the encoder says that it is. Without it Sherpa loads the encoder twice.
+    model_type: Option<&'static CStr>,
 }
 
 impl Paths {
@@ -315,13 +318,15 @@ impl Paths {
             models.consider(entry.ok()?.path());
         }
         let [encoder, decoder, joiner] = models.0;
+        let encoder = encoder?.2;
         Some(Self {
             transducer: [
-                model_file(&encoder?.2)?,
+                model_file(&encoder)?,
                 model_file(&decoder?.2)?,
                 model_file(&joiner?.2)?,
             ],
             tokens,
+            model_type: onnx::model_type(&encoder),
         })
     }
 
@@ -335,6 +340,7 @@ impl Paths {
         config.model.tokens = self.tokens.as_ptr();
         config.model.provider = c"cpu".as_ptr();
         config.model.num_threads = 2;
+        config.model.model_type = self.model_type.map_or(ptr::null(), CStr::as_ptr);
         config.model.modeling_unit = c"cjkchar".as_ptr();
         config.decoding_method = c"greedy_search".as_ptr();
         config.max_active_paths = 4;
@@ -591,6 +597,12 @@ mod tests {
         let files = Paths {
             transducer: [c"encoder", c"decoder", c"joiner"].map(CStr::to_owned),
             tokens: c"tokens.txt".to_owned(),
+            model_type: None,
+        };
+        assert!(files.config().model.model_type.is_null());
+        let files = Paths {
+            model_type: Some(c"zipformer2"),
+            ..files
         };
         let cfg = files.config();
         assert_eq!(cfg.model.tokens, files.tokens.as_ptr());
@@ -609,6 +621,7 @@ mod tests {
             assert_eq!(CStr::from_ptr(cfg.decoding_method), c"greedy_search");
             assert_eq!(CStr::from_ptr(cfg.model.provider), c"cpu");
             assert_eq!(CStr::from_ptr(cfg.model.modeling_unit), c"cjkchar");
+            assert_eq!(CStr::from_ptr(cfg.model.model_type), c"zipformer2");
         }
         assert_eq!((LEAD, TAIL), (8_000, 7_680));
     }

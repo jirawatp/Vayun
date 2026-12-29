@@ -84,6 +84,7 @@ fn synthetic_stream_owns_and_releases_each_result_and_session() {
         _paths: Paths {
             transducer: [c"encoder", c"decoder", c"joiner"].map(CStr::to_owned),
             tokens: c"tokens".to_owned(),
+            model_type: None,
         },
         _runtime: runtime,
     };
