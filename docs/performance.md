@@ -316,12 +316,14 @@ These sizes come from cross builds for `x86_64-pc-windows-gnu` in a Linux contai
 official options and the pages in the program, stripped of symbols. They compare the sources with each other.
 They are not the sizes of the Windows release, which another linker makes.
 
-| Bytes | 70aabdfa | 1914c1e5 | 609ebea | 609ebea with the steps below |
+| Bytes | 70aabdfa | 1914c1e5 | 609ebea | With the steps below |
 | --- | ---: | ---: | ---: | ---: |
-| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,280,960 |
-| `vayun-mcp.exe` | none | 18,328,064 | 21,370,880 | 2,275,328 |
-| Largest compiler process, MiB | 2,622 | 2,712 | 3,124 | 3,014 |
+| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,280,448 |
+| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,276,352 |
+| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,024 |
 
+The last column also has the other changes listed in [optimize-23.md](../qa/windows-runtime/optimize-23.md). Together they
+change the size by less than 2 KB.
 70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
 The linker for Windows drops unused functions by itself, so the difference is smaller there. A build that
 imitates this with another linker (one section per function, unused and equal ones dropped) gave 11,573,248,
@@ -336,7 +338,7 @@ imitates this with another linker (one section per function, unused and equal on
 | Compile the libraries in one unit each | 10,280,960 |
 
 Tried and left out: `lto = "thin"` (15,073,280 bytes after the first step, and more processor time), one unit for the
-app as well (10,117,632, but slower JSON), level 2 for the app (about 2.7 MB more) and level `s` for every
+app as well (10,117,632, but slower JSON), level 2 or 3 for the app (2.5 and 2.8 MB more) and level `s` for every
 library without a hot loop (0.1 MB less).
 
 The last step runs at the level of the app, which is compiled for size, also for crates with a higher level. Loops that
@@ -356,7 +358,7 @@ the compiler turns into vector instructions by itself lose some or all of that t
 
 The first three name their vector instructions now ([`lanes.rs`](../native/vision/src/lanes.rs)), and the fourth is
 never inlined into code of the app. The others would need the last step at level 3. That level belongs to the package
-of the app, so it would make the app about 2.7 MB larger. Measure a hot loop in a build with `native-release.toml`.
+of the app, so it would make the app about 2.8 MB larger. Measure a hot loop in a build with `native-release.toml`.
 
 ### Windows x64 results on 25 December 2026
 

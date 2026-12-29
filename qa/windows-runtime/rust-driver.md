@@ -22,7 +22,7 @@ with [Vayun's patch 0002](../../scripts/computer-use-patches/). It is
 Apache-2.0. Every ported file says so at the top and is listed in
 [`adapted-code.json`](../../scripts/adapted-code.json). The region stream
 is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
-has about 14,000 lines without its tests. The C# folder has 41,335.
+has about 17,600 lines without its tests. The C# folder has 41,335.
 
 There is one Windows app, and it holds no code for the C# driver.
 
@@ -38,6 +38,22 @@ There is one Windows app, and it holds no code for the C# driver.
   nothing but the blue cover during a drag in a covered window.
 - It ends when its pipe closes, when the app ends, or when the app ends
   it. The app does that 900 ms after a cancel at the latest.
+- One driver serves one task. It starts when the app asks its first question,
+  and until the answer it is only asked what it can do. It then lists the names,
+  takes the pictures and does the inputs, and ends with the task, on a No, on a
+  Stop, and after a minute without a command. The local search and a run of
+  clicks have one of their own.
+- When it starts, it asks the shell for the name of a program that does not
+  exist, so that the shell is ready for the real names. The list before a task
+  waits 180 ms for such names, the one of the picker in Settings 2.5 seconds.
+- Between two pictures it keeps the graphics device and the memory for the
+  pixels. After 10 seconds without a picture it gives both back. A failure that
+  can be the device's own ends them at once.
+- After an input, a picture waits half a second as before. If the input was only
+  a message to one window and the driver has a picture from before it, a second
+  capture watches the window meanwhile. The wait ends when the window looks
+  different and drew nothing new for 80 ms. The picture itself always comes from
+  a capture that starts after the wait and after every check.
 - It stays a separate process on purpose. A call into another program or
   a graphics driver can hang, and only the end of a process ends that call.
 
@@ -261,7 +277,9 @@ the app compares the pixels around the point with those of a new picture. See
 ## What needs real Windows
 
 No speed, memory or size was measured on Windows, and nothing was compared
-with the C# driver side by side. The Phase 2 gate stays open.
+with the C# driver side by side. The Phase 2 gate stays open. What was made
+faster, and how each part can be seen on Windows, is in
+[optimize-23.md](optimize-23.md).
 
 1. **Pictures.** First the [hosted check](#the-hosted-check). It covers one
    plain window at 100%, and whether Windows says anything about an ordinary
