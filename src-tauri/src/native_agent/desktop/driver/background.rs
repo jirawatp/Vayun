@@ -3,7 +3,8 @@
 use super::super::protocol::{complete, private_directory};
 use super::super::win32::BackgroundWindow;
 use super::{
-    check_cancel, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Result, Value, MAX_DIMENSION,
+    check_cancel, digest, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Image, Result, Value,
+    MAX_DIMENSION,
 };
 
 const UNVERIFIED: &str = "The approved app and window could not be verified. No image was returned.";
@@ -60,7 +61,9 @@ pub(super) fn permits(method: &str, params: &Value) -> bool {
                 }
         }
         "capture" => {
-            exact(params, 4)
+            let way = params.get("digest");
+            exact(params, 4 + usize::from(way.is_some()))
+                && way.is_none_or(|way| way == digest::BESIDE || way == digest::ONLY)
                 && bound()
                 && token(&params["operation"]).is_ok()
                 && params["kind"] == "window"
@@ -207,6 +210,30 @@ impl Driver {
         prior: Option<(&Target, &BackgroundWindow)>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Frame, BackgroundWindow, Target)> {
+        self.take_exact(app_name, prior, cancel, |driver, target| {
+            driver.capture_bound(target, cancel)
+        })
+    }
+
+    /// The same window again, only to compare it with this picture.
+    pub(super) fn exact_again(
+        &mut self,
+        app_name: &str,
+        prior: (&Target, &BackgroundWindow),
+        seen: &Image,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Image> {
+        let take = |driver: &mut Self, target: &Value| driver.compare_bound(target, seen, cancel);
+        Ok(self.take_exact(app_name, Some(prior), cancel, take)?.0)
+    }
+
+    fn take_exact<T: AsRef<Image>>(
+        &mut self,
+        app_name: &str,
+        prior: Option<(&Target, &BackgroundWindow)>,
+        cancel: &Arc<AtomicBool>,
+        take: impl FnOnce(&mut Self, &Value) -> Result<T>,
+    ) -> Result<(T, BackgroundWindow, Target)> {
         if !self.access.window_only() || self.scope.is_some() || !usable(app_name, 256) {
             return Err(UNVERIFIED);
         }
@@ -220,19 +247,19 @@ impl Driver {
         {
             return Err(UNVERIFIED);
         }
-        let frame = self.capture_bound(&target.binding, cancel)?;
+        let taken = take(self, &target.binding)?;
         if self.resolve_background(app_name, cancel)? != before {
             return Err(UNVERIFIED);
         }
         if self.access == Access::Directed && crate::native_agent::input_monitor::lenient() {
-            window.check_beside(&frame.image)?;
+            window.check_beside(taken.as_ref())?;
         } else if self.access == Access::Directed {
-            window.check_directed(&frame.image)?;
+            window.check_directed(taken.as_ref())?;
         } else {
-            window.check(&frame.image)?;
+            window.check(taken.as_ref())?;
         }
         check_cancel(cancel)?;
-        Ok((frame, window, before.0))
+        Ok((taken, window, before.0))
     }
 }
 
@@ -304,6 +331,19 @@ mod tests {
         assert!(!permits("hello", &json!({"globalInputAllowed":true})));
         let mut capture = json!({"operation":"op","target":target,"kind":"window","maxDimension":MAX_DIMENSION});
         assert!(permits("capture", &capture));
+        for (digest, allowed) in [
+            (json!("beside"), true),
+            (json!("only"), true),
+            (json!("Only"), false),
+            (json!(true), false),
+            (Value::Null, false),
+        ] {
+            let mut capture = capture.clone();
+            capture["digest"] = digest;
+            assert_eq!(permits("capture", &capture), allowed);
+            capture["display"] = json!("one");
+            assert!(!permits("capture", &capture));
+        }
         capture["kind"] = json!("desktop");
         assert!(!permits("capture", &capture));
         capture["kind"] = json!("window");

@@ -1,6 +1,7 @@
 //! Pure validation for the MCP subset and Windows driver protocol 6.
 //! Captions, driver error strings and image data never enter error messages.
 use super::Result;
+use crate::desktop_driver::digest::Digest;
 use crate::mcp_native::action::{seconds, typed};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::digest::{digest, SHA256};
@@ -15,6 +16,7 @@ pub(super) use super::NOT_FRONT;
 const TWINS: &str = "Two windows share this title and cannot be told apart. Give one a different title or close it, then read again. No input was sent.";
 const COORDINATES: &str = "The window image has an invalid physical coordinate mapping.";
 const PNG: &str = "The window capture did not return a valid, bounded PNG.";
+const NO_DIGEST: &str = "The driver could not compare the window with the approved picture. Read it again.";
 pub(super) const UNSUPPORTED: &str =
     "Unsupported native action. Use a window image, a pointer move, a click, scroll, drag, a key or text.";
 #[cfg(windows)]
@@ -456,13 +458,28 @@ pub(super) struct Image {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) rect: [i32; 4],
-    hash: [u8; 32],
+    /// Of the PNG. `None` for a picture that was only compared.
+    hash: Option<[u8; 32]>,
+    /// Of the pixels. `None` from a driver that does not offer it.
+    pixels: Option<Digest>,
 }
 
 pub(super) struct Frame {
     pub(super) image: Image,
     pub(super) png: String,
     pub(super) bytes: Vec<u8>,
+}
+
+impl AsRef<Image> for Frame {
+    fn as_ref(&self) -> &Image {
+        &self.image
+    }
+}
+
+impl AsRef<Image> for Image {
+    fn as_ref(&self) -> &Image {
+        self
+    }
 }
 
 /// What this client makes of a capture reply, for the tests of the driver: the
@@ -472,6 +489,18 @@ pub(crate) fn read_capture(reply: Value, target: &Value) -> Result<([u32; 2], [i
     let Frame { image, bytes, .. } = Image::unpack(reply, target)?;
     assert!(crate::decision::valid_png(&bytes));
     Ok(([image.width, image.height], image.rect))
+}
+
+/// Whether the window still shows what was approved, for the tests of the driver. The later reply is a picture or only
+/// a digest.
+#[cfg(test)]
+pub(crate) fn still_shows(seen: Value, now: Value, target: &Value) -> Result<bool> {
+    let seen = Image::unpack(seen, target)?.image;
+    let now = match now["image"].get("png") {
+        Some(_) => Image::unpack(now, target)?.image,
+        None => Image::compared(&now, target)?,
+    };
+    Ok(now.successor_of(&seen) && now.matches(&seen))
 }
 
 impl Image {
@@ -488,7 +517,8 @@ impl Image {
             width,
             height,
             rect,
-            hash: [7; 32],
+            hash: Some([7; 32]),
+            pixels: None,
         }
     }
 
@@ -506,6 +536,25 @@ impl Image {
     }
 
     pub(super) fn unpack(response: Value, target: &Value) -> Result<Frame> {
+        Self::of_window(&response, target)?;
+        Self::parts(response)
+    }
+
+    /// A picture that only the driver has, to compare it with an approved one.
+    pub(super) fn compared(response: &Value, target: &Value) -> Result<Self> {
+        Self::of_window(response, target)?;
+        let image = &response["image"];
+        let digest = image["digest"].as_str().and_then(Digest::read);
+        if digest.is_none() || image.get("png").is_some() {
+            return Err(NO_DIGEST);
+        }
+        Ok(Self {
+            pixels: digest,
+            ..Self::placed(response)?
+        })
+    }
+
+    fn of_window(response: &Value, target: &Value) -> Result<()> {
         let image = &response["image"];
         if response["kind"] != "capture"
             || response["binding"] != *target
@@ -517,7 +566,7 @@ impl Image {
         if image.get("stopReasons").is_some() {
             return Err("The driver could not confirm a complete compositor window capture.");
         }
-        Self::parts(response)
+        Ok(())
     }
 
     /// The same for a picture of the display with this name.
@@ -533,7 +582,8 @@ impl Image {
         Self::parts(response)
     }
 
-    fn parts(mut response: Value) -> Result<Frame> {
+    /// Its size and its place, without anything about its pixels.
+    fn placed(response: &Value) -> Result<Self> {
         let image = &response["image"];
         let coords = &response["coordinates"];
         if coords["space"] != "window-pixels"
@@ -569,6 +619,18 @@ impl Image {
             scalar(sx * f64::from(width))?,
             scalar(sy * f64::from(height))?,
         ];
+        Ok(Self {
+            capture,
+            width,
+            height,
+            rect,
+            hash: None,
+            pixels: None,
+        })
+    }
+
+    fn parts(mut response: Value) -> Result<Frame> {
+        let place = Self::placed(&response)?;
         let Value::String(png) = response["image"]["png"].take() else {
             return Err(PNG);
         };
@@ -578,8 +640,8 @@ impl Image {
         let decoded = STANDARD.decode(png.as_bytes()).map_err(|_| PNG)?;
         if decoded.len() < 45
             || !decoded.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
-            || decoded[16..20] != width.to_be_bytes()
-            || decoded[20..24] != height.to_be_bytes()
+            || decoded[16..20] != place.width.to_be_bytes()
+            || decoded[20..24] != place.height.to_be_bytes()
             || !decoded.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82")
         {
             return Err(PNG);
@@ -588,11 +650,10 @@ impl Image {
         hash.copy_from_slice(digest(&SHA256, &decoded).as_ref());
         Ok(Frame {
             image: Self {
-                capture,
-                width,
-                height,
-                rect,
-                hash,
+                hash: Some(hash),
+                // Without a good one the next check compares the PNG.
+                pixels: response["image"]["digest"].as_str().and_then(Digest::read),
+                ..place
             },
             png,
             bytes: decoded,
@@ -607,15 +668,28 @@ impl Image {
         }
     }
 
+    /// The same pixels at the same place. Whatever both know of the pixels has
+    /// to agree, and it has to be something.
     pub(super) fn matches(&self, previous: &Self) -> bool {
-        self.hash == previous.hash
+        let files = self.hash.zip(previous.hash).map(|(now, then)| now == then);
+        let pixels = self.pixels.zip(previous.pixels).map(|(now, then)| now == then);
+        let known = [files, pixels];
+        known.contains(&Some(true))
+            && !known.contains(&Some(false))
             && self.width == previous.width
             && self.height == previous.height
             && self.rect == previous.rect
     }
 
-    pub(super) fn fingerprint(&self) -> &[u8; 32] {
-        &self.hash
+    /// Of the PNG that the model or the client got.
+    pub(super) fn fingerprint(&self) -> Result<&[u8; 32]> {
+        self.hash.as_ref().ok_or(STALE)
+    }
+
+    /// Whether a later picture can be compared with it without its PNG.
+    #[cfg(windows)]
+    pub(super) fn has_digest(&self) -> bool {
+        self.pixels.is_some()
     }
 
     /// Return both the image pixel and its projection onto the physical desktop.
@@ -1010,7 +1084,7 @@ mod tests {
         replacement.capture = "image-2".into();
         assert!(image.matches(&replacement));
         assert_eq!(image.fingerprint(), replacement.fingerprint());
-        replacement.hash[0] ^= 1;
+        replacement.hash.as_mut().unwrap()[0] ^= 1;
         assert!(!image.matches(&replacement));
         assert_ne!(image.fingerprint(), replacement.fingerprint());
         assert!(Image::fresh(Instant::now() - Duration::from_secs(16)).is_err());

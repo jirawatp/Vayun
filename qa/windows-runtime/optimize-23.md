@@ -155,7 +155,8 @@ stop or Private mode comes, the bar's stopped clock and an open question.
 - **Driver:** taking the check and the picture right before an input away, longer turns while waiting for a reply, fewer looks
   at the mailbox. These are safety checks, or the only way to see a Stop or the person's touch. One message for `begin`
   and `finish` would save 1 to 3 ms a pair and touches the rules of an operation.
-- **Pictures:** a digest in place of a picture (a frame from before an input must never be used), skipping areas that did not
+- **Pictures:** a digest in place of a picture (left for later, now in
+  [the driver](rust-driver.md#a-look-right-before-an-input)), skipping areas that did not
   change and fewer checks of the window in area mode, Huffman tables of our own for JPEG (window pictures 0.8 to 6.3%
   smaller).
 - **Controls:** one question for all children of a control. A table of 10,000 rows would be fetched for a list that ends at

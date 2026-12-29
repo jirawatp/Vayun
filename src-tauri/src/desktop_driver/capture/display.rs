@@ -9,7 +9,7 @@
 //!
 //! The rules are those of a picture of one window: complete or none, and
 //! nothing is raised, painted or clicked for it.
-use super::{registry::Geometry, usable, Context, Job, Subject};
+use super::{registry::Geometry, usable, Context, Job, Subject, Want};
 use crate::desktop_driver::{
     request::Request,
     screen::{require_interactive, Layout, Rect},
@@ -80,8 +80,13 @@ fn picture(cx: &mut Context, name: &str, max: u32, request: &Request) -> Result<
     let area = shown
         .map(|(_, area)| *area)
         .ok_or(super::unavailable("There is no such screen."))?;
-    let of = Subject::Display(area);
-    let taken = cx.capture.eyes()?.worker.take(Job { of, settle, max }, request)?;
+    let job = Job {
+        of: Subject::Display(area),
+        settle,
+        max,
+        want: Want::Picture,
+    };
+    let taken = cx.capture.eyes()?.worker.take(job, request)?;
     require_interactive(&*desktop, request)?;
     if desktop.layout()? != layout {
         return Err(Failure::stale("the displays changed during the capture"));
@@ -95,6 +100,6 @@ fn picture(cx: &mut Context, name: &str, max: u32, request: &Request) -> Result<
     let mut reply = json!({"kind": "displayCapture",
         "image": {"id": id, "kind": "display", "scope": name, "width": width, "height": height},
         "coordinates": taken.geometry.coordinates()});
-    reply["image"]["png"] = Value::String(taken.png);
+    reply["image"]["png"] = taken.made.png.into();
     Ok(reply)
 }

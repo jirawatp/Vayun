@@ -15,12 +15,12 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
-#[cfg(test)]
-pub(crate) use desktop::read_capture;
 #[cfg(any(test, windows))]
 pub(crate) use desktop::region;
 #[cfg(windows)]
 pub(crate) use desktop::{check_integrity, process_name};
+#[cfg(test)]
+pub(crate) use desktop::{read_capture, still_shows};
 #[cfg(all(test, windows))]
 pub(crate) mod fake_model;
 pub(crate) mod hosted;

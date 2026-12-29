@@ -6,7 +6,7 @@ use super::{
     win32::{Foreground, Guard, Press, Windows},
     Result,
 };
-use crate::accessibility::Door;
+use crate::{accessibility::Door, desktop_driver::digest};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -183,6 +183,11 @@ impl Access {
         self == Self::Foreground || self.locator()
     }
 
+    /// It may send input, and before that it takes the picture again. The others only look.
+    fn compares(self) -> bool {
+        self.allows_input() || self == Self::Directed
+    }
+
     // The others only take pictures or the names of apps.
     fn may_list(self) -> bool {
         matches!(self, Self::Foreground | Self::Directed | Self::Background)
@@ -220,6 +225,12 @@ impl Access {
                     "nativeGlobalInput:key",
                 ]))
     }
+}
+
+fn digest_offered(hello: &Value) -> bool {
+    hello["capabilities"]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|name| name == digest::CAPABILITY))
 }
 
 /// What the driver is asked for at the start.
@@ -383,6 +394,8 @@ pub(super) struct Driver {
     click_contract: Option<&'static str>,
     /// It can list the controls of a window.
     elements: bool,
+    /// It can compare a window by a digest of its pixels, and somebody here may ask for that.
+    digests: bool,
     /// Why it refused a request about a control. It goes on after that.
     declined: Option<&'static str>,
     until: Option<Instant>,
@@ -579,6 +592,11 @@ impl Driver {
         Self::connect_until(exe, cancelled, Access::Watch, None)
     }
 
+    /// Nothing will be compared with its pictures any more.
+    pub(super) fn only_looks(&mut self) {
+        self.digests = false;
+    }
+
     pub(super) fn locator_sample(
         &mut self,
         window: &Foreground,
@@ -587,6 +605,34 @@ impl Driver {
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<(Value, Frame)> {
+        self.locator_take(window, app, previous, cancel, deadline, |driver, binding| {
+            driver.capture_bound(binding, cancel)
+        })
+    }
+
+    /// The same window again, only to compare it with this picture.
+    pub(super) fn locator_again(
+        &mut self,
+        window: &Foreground,
+        app: &str,
+        (binding, seen): (&Value, &Image),
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<Image> {
+        let take = |driver: &mut Self, binding: &Value| driver.compare_bound(binding, seen, cancel);
+        let (_, image) = self.locator_take(window, app, Some(binding), cancel, deadline, take)?;
+        Ok(image)
+    }
+
+    fn locator_take<T: AsRef<Image>>(
+        &mut self,
+        window: &Foreground,
+        app: &str,
+        previous: Option<&Value>,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+        take: impl FnOnce(&mut Self, &Value) -> Result<T>,
+    ) -> Result<(Value, T)> {
         if !self.access.locator() || self.scope.is_some() || self.until.is_some() {
             return Err(INVALID);
         }
@@ -599,10 +645,10 @@ impl Driver {
                 return Err(BLOCKED);
             }
             scope.verify()?;
-            let frame = driver.capture_bound(&binding, cancel)?;
+            let taken = take(driver, &binding)?;
             scope.verify()?;
-            window.check_geometry(&frame.image)?;
-            Ok((binding, frame))
+            window.check_geometry(taken.as_ref())?;
+            Ok((binding, taken))
         })
     }
 
@@ -682,7 +728,7 @@ impl Driver {
         let input = child.stdin.take().ok_or(UNAVAILABLE)?;
         let output = child.stdout.take().ok_or(UNAVAILABLE)?;
         #[cfg(test)]
-        let output = tally::Counted::new(output);
+        let output = joined::forged::Forged::new(tally::Counted::new(output));
         let (requests, queue) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::sync_channel(1);
         let failures = tx.clone();
@@ -702,6 +748,7 @@ impl Driver {
             access,
             click_contract: None,
             elements: false,
+            digests: false,
             declined: None,
             until,
             scope: None,
@@ -725,6 +772,7 @@ impl Driver {
             return Err("The Windows driver did not negotiate the required protocol 6 capabilities.");
         }
         driver.elements = elements::offered(&hello);
+        driver.digests = access.compares() && digest_offered(&hello);
         if access == Access::Directed {
             driver.click_contract = directed::contract(&hello);
         }
@@ -915,7 +963,7 @@ impl Driver {
         // Never ask a driver that did not offer it.
         let controls = elements::watched(method, &params);
         let beside = matches!(&guard, Some(WriteGuard::Directed(sent)) if sent.beside());
-        if controls && !self.elements {
+        if (controls && !self.elements) || (params.get("digest").is_some() && !self.digests) {
             return Err(INVALID);
         }
         let timeout = match method {
@@ -1207,15 +1255,37 @@ impl Driver {
         self.capture_bound(target, cancel)
     }
 
+    /// The same window again right before an input, only to compare it with the picture that was approved.
+    pub(super) fn capture_again(&mut self, target: &Value, seen: &Image, cancel: &Arc<AtomicBool>) -> Result<Image> {
+        if self.access != Access::Foreground {
+            return Err(INVALID);
+        }
+        self.compare_bound(target, seen, cancel)
+    }
+
+    /// A picture to look at, with a digest of its pixels for the next comparison if the driver has one.
     fn capture_bound(&mut self, target: &Value, cancel: &Arc<AtomicBool>) -> Result<Frame> {
+        let digest = self.digests.then_some(digest::BESIDE);
+        Image::unpack(self.pixels(target, digest, cancel)?, target)
+    }
+
+    /// A new picture that nobody looks at. It is taken like any other, and compared by the digest of the same pixels.
+    /// Without a digest of the approved one there is nothing to compare that with, so then the PNG comes again.
+    fn compare_bound(&mut self, target: &Value, seen: &Image, cancel: &Arc<AtomicBool>) -> Result<Image> {
+        if !self.digests || !seen.has_digest() {
+            return Ok(self.capture_bound(target, cancel)?.image);
+        }
+        Image::compared(&self.pixels(target, Some(digest::ONLY), cancel)?, target)
+    }
+
+    fn pixels(&mut self, target: &Value, digest: Option<&str>, cancel: &Arc<AtomicBool>) -> Result<Value> {
         let operation = self.begin(target, None, cancel)?;
-        let pixels = self.call(
-            "capture",
-            json!({"operation":operation, "target":target,
-            "kind":"window", "maxDimension":MAX_DIMENSION}),
-            None,
-            cancel,
-        )?;
+        let mut params = json!({"operation":operation, "target":target,
+            "kind":"window", "maxDimension":MAX_DIMENSION});
+        if let Some(digest) = digest {
+            params["digest"] = digest.into();
+        }
+        let pixels = self.call("capture", params, None, cancel)?;
         self.finish(&operation, cancel)?;
         if self.access.pinned_capture()
             && (!super::protocol::complete(&pixels)
@@ -1223,7 +1293,7 @@ impl Driver {
         {
             return Err(INVALID);
         }
-        Image::unpack(pixels, target)
+        Ok(pixels)
     }
 
     pub(super) fn click_once(
@@ -1709,6 +1779,7 @@ mod tests {
             access,
             click_contract: None,
             elements: true,
+            digests: false,
             declined: None,
             until: None,
             scope: None,
@@ -1766,5 +1837,199 @@ mod tests {
         // No answer, not even to the cancellation.
         let (mut driver, _queue, _sender, _input) = scripted(Access::Metadata);
         assert!(finish(&mut driver).is_err() && driver.unanswered);
+    }
+
+    const TARGET: &str = r#"{"session":"s","instance":"i","rootWindow":"w","surface":"p","node":null,"capture":null}"#;
+
+    /// Takes a picture of a window, or compares it with one. `reply` is what the driver answers to the capture. Gives
+    /// what it was asked for, and the picture.
+    fn answered(driver: Access, digests: bool, seen: Option<&Image>, reply: Value) -> (Value, Result<Image>) {
+        let (mut driver, queue, sender, _input) = scripted(driver);
+        driver.digests = digests;
+        crate::native_agent::input_monitor::arm_for_test();
+        let target: Value = serde_json::from_str(TARGET).unwrap();
+        let answers = [
+            json!({"operation":"op","target":target}),
+            reply,
+            json!({"cleanup":"complete"}),
+        ];
+        thread::scope(|threads| {
+            let asked = threads.spawn(move || {
+                let mut asked = Value::Null;
+                for (at, result) in answers.into_iter().enumerate() {
+                    // A refused reply can end it early.
+                    let Ok(packet) = queue.recv() else { break };
+                    let line: Value = serde_json::from_slice(&packet.line).unwrap();
+                    if line["method"] == "capture" {
+                        asked = line["params"].clone();
+                    }
+                    let reply = json!({"version":6,"id":at + 1,"session":"s","result":result});
+                    sender.send(Ok(Incoming::Frame(reply))).unwrap();
+                }
+                asked
+            });
+            let cancel = Arc::default();
+            let image = match seen {
+                None => driver.capture_bound(&target, &cancel).map(|frame| frame.image),
+                Some(seen) => driver.compare_bound(&target, seen, &cancel),
+            };
+            drop(driver);
+            (asked.join().unwrap(), image)
+        })
+    }
+
+    const SHOWN: [char; 2] = ['a', 'b'];
+
+    /// A reply with a picture whose digest says one of `SHOWN`, or that has only one of the two.
+    fn shows(id: &str, digest: Option<char>, png: bool) -> Value {
+        // Same 4x3 PNG as protocol/fixtures.jsonl.
+        const PNG: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAE0lEQVR4nGPUz/7PAANMcBY6BwA66QGfSfzMgAAAAABJRU5ErkJggg==";
+        let mut reply = json!({"kind":"capture","binding":serde_json::from_str::<Value>(TARGET).unwrap(),
+            "image":{"id":id,"kind":"window","scope":"p","width":4,"height":3},
+            "coordinates":{"space":"window-pixels","nativeSpace":"screen-pixels","origin":"top-left",
+                "toNative":[1,0,0,1,0,0]}});
+        if let Some(digest) = digest {
+            reply["image"]["digest"] = format!("vayun-pixels-1:{}", String::from(digest).repeat(64)).into();
+        }
+        if png {
+            reply["image"]["png"] = PNG.into();
+        }
+        reply
+    }
+
+    const ACTING: [Access; 4] = [
+        Access::Foreground,
+        Access::Directed,
+        Access::LocatorClick,
+        Access::Watch,
+    ];
+
+    #[test]
+    fn a_comparison_asks_only_for_the_digest_and_counts_only_the_same_one() {
+        let [a, b] = SHOWN;
+        let (asked, seen) = answered(Access::Foreground, true, None, shows("one", Some(a), true));
+        assert_eq!(asked["digest"], "beside");
+        let seen = seen.unwrap();
+        for (now, same) in [(a, true), (b, false)] {
+            let (asked, image) = answered(Access::Foreground, true, Some(&seen), shows("two", Some(now), false));
+            assert_eq!(asked["digest"], "only");
+            let image = image.unwrap();
+            assert!(image.successor_of(&seen));
+            assert_eq!(image.matches(&seen), same);
+            // It never had the file, so it has no hash of it to show.
+            assert!(image.fingerprint().is_err());
+        }
+        // An old answer again is no new look.
+        let (_, image) = answered(Access::Foreground, true, Some(&seen), shows("one", Some(a), false));
+        assert!(!image.unwrap().successor_of(&seen));
+    }
+
+    #[test]
+    fn an_unclear_digest_is_refused_and_never_a_match() {
+        const REFUSED: &str = "The driver could not compare the window with the approved picture. Read it again.";
+        const PLACE: &str = "The window image has an invalid physical coordinate mapping.";
+        let [a, _] = SHOWN;
+        let seen = answered(Access::Foreground, true, None, shows("one", Some(a), true))
+            .1
+            .unwrap();
+        let good = shows("two", Some(a), false);
+        let text = good["image"]["digest"].as_str().unwrap();
+        for (path, value, reason) in [
+            ("/image/digest", Value::Null, REFUSED),
+            ("/image/digest", json!(""), REFUSED),
+            ("/image/digest", json!(text.to_uppercase()), REFUSED),
+            ("/image/digest", json!(text[..text.len() - 1]), REFUSED),
+            ("/image/digest", json!(text.replace("pixels-1", "pixels-2")), REFUSED),
+            ("/image/digest", json!([text]), REFUSED),
+            ("/image", shows("two", None, false)["image"].clone(), REFUSED),
+            // Not what it was asked for.
+            ("/image", shows("two", Some(a), true)["image"].clone(), REFUSED),
+            ("/image", shows("two", None, true)["image"].clone(), REFUSED),
+            ("/coordinates/toNative", json!([0, 0, 0, 1, 0, 0]), PLACE),
+            ("/coordinates", Value::Null, PLACE),
+            (
+                "/binding/surface",
+                json!("other"),
+                "Window capture returned a different binding or surface.",
+            ),
+        ] {
+            let mut reply = good.clone();
+            *reply.pointer_mut(path).unwrap() = value;
+            let (_, image) = answered(Access::Foreground, true, Some(&seen), reply);
+            assert_eq!(image.err(), Some(reason), "{path}");
+        }
+        let mut stopped = good.clone();
+        stopped["image"]["stopReasons"] = json!([]);
+        assert!(answered(Access::Foreground, true, Some(&seen), stopped).1.is_err());
+        for (path, value) in [("/image/width", json!(5)), ("/coordinates/toNative/4", json!(1))] {
+            let mut moved = good.clone();
+            *moved.pointer_mut(path).unwrap() = value;
+            let image = answered(Access::Foreground, true, Some(&seen), moved).1.unwrap();
+            assert!(!image.matches(&seen) && !image.successor_of(&seen), "{path}");
+        }
+        // Without a size it is no picture at all.
+        let mut flat = good;
+        flat["image"]["width"] = json!(0);
+        assert!(answered(Access::Foreground, true, Some(&seen), flat).1.is_err());
+    }
+
+    #[test]
+    fn without_a_good_digest_the_pictures_are_compared() {
+        let [a, b] = SHOWN;
+        // A driver that does not offer it is not asked for one, and what it says about one does not count.
+        let (asked, seen) = answered(Access::Foreground, false, None, shows("one", None, true));
+        assert!(asked.get("digest").is_none() && asked.as_object().unwrap().len() == 4);
+        let (asked, image) = answered(
+            Access::Foreground,
+            false,
+            Some(&seen.unwrap()),
+            shows("two", None, true),
+        );
+        assert!(asked.get("digest").is_none() && image.is_ok());
+        // The approved picture came with none, or with one that is no digest.
+        let mut broken = shows("one", Some(a), true);
+        broken["image"]["digest"] = json!("vayun-pixels-1:");
+        for first in [shows("one", None, true), broken] {
+            let seen = answered(Access::Foreground, true, None, first).1.unwrap();
+            assert!(!seen.has_digest());
+            let (asked, image) = answered(Access::Foreground, true, Some(&seen), shows("two", Some(b), true));
+            assert_eq!(asked["digest"], "beside", "the PNG comes again");
+            assert!(image.unwrap().matches(&seen));
+            // A digest alone says nothing about a picture without one.
+            let alone = Image::compared(&shows("two", Some(a), false), &serde_json::from_str(TARGET).unwrap());
+            assert!(!alone.unwrap().matches(&seen));
+        }
+        // The same file with two digests, or two files with the same digest: one of them is wrong.
+        let seen = answered(Access::Foreground, true, None, shows("one", Some(a), true))
+            .1
+            .unwrap();
+        let image = answered(Access::Foreground, true, None, shows("two", Some(b), true))
+            .1
+            .unwrap();
+        assert!(!image.matches(&seen));
+    }
+
+    #[test]
+    fn only_a_connection_that_acts_asks_for_digests() {
+        let hello = json!({"capabilities":["nativeCapture","nativeCaptureDigestV1"]});
+        assert!(digest_offered(&hello));
+        for other in [
+            json!({"capabilities":["nativeCapture"]}),
+            json!({"capabilities":["nativeCaptureDigestV2"]}),
+            json!({"capabilities":"nativeCaptureDigestV1"}),
+            json!({}),
+        ] {
+            assert!(!digest_offered(&other));
+        }
+        for access in [Access::Metadata, Access::Background, Access::ForegroundRead] {
+            assert!(!access.compares());
+        }
+        assert!(ACTING.iter().all(|access| access.compares()));
+        // Nothing goes to a driver that did not offer it.
+        let (mut driver, queue, _sender, _input) = scripted(Access::Foreground);
+        let asked = json!({"operation":"op","target":{"session":"s"},"kind":"window","digest":"only"});
+        assert!(driver.call("capture", asked, None, &Arc::default()).is_err());
+        assert!(queue.try_recv().is_err());
     }
 }

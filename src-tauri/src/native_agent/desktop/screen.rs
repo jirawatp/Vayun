@@ -258,7 +258,8 @@ impl Desktop {
         let guard = OverGuard::arm(aim.over, seen.captured, cancel)?;
         let driver = self.driver.as_mut().ok_or(STALE)?;
         let now = driver.capture_display(&seen.display.name, cancel)?;
-        if now.image.rect != seen.image.rect {
+        // Not the picture of the question once more: that one would be equal and prove nothing.
+        if !now.image.successor_of(&seen.image) {
             return Err(MOVED);
         }
         if !crate::picture::same_around(&seen.bytes, &now.bytes, aim.pixel, REACH) {

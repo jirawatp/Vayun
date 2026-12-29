@@ -1,5 +1,5 @@
 //! From raw pixels to the picture the client accepts.
-use super::unavailable;
+use super::{digest::Digest, unavailable};
 use crate::{
     desktop_driver::{
         request::Request,
@@ -18,12 +18,12 @@ const MEMORY: Failure = unavailable("There is not enough memory for a picture of
 /// The client refuses a longer one.
 const LONGEST: usize = 10 * 1024 * 1024;
 /// Rows between two looks at a stop.
-const BLOCK: usize = 64;
+pub(super) const BLOCK: usize = 64;
 
 /// Bytes of the packed picture in one part of the file.
 const PART: usize = 64 * 1024;
 
-const PARTIAL: Failure = unavailable("The picture is not complete.");
+pub(super) const PARTIAL: Failure = unavailable("The picture is not complete.");
 const UNPACKED: Failure = unavailable("The picture could not be packed.");
 
 fn scaler(native: [u32; 2], size: [u32; 2], order: Order) -> Result<Scaler> {
@@ -51,10 +51,26 @@ pub(super) fn shrink<'a>(
     scaler.finish().ok_or(PARTIAL)
 }
 
+/// What the client wants to have of the pixels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Want {
+    Picture,
+    /// The picture, and a digest that a later one is compared with.
+    Both,
+    /// Nobody looks at this picture. It is only compared.
+    Digest,
+}
+
+pub(super) struct Made {
+    /// Base64.
+    pub(super) png: Option<String>,
+    pub(super) digest: Option<Digest>,
+}
+
 /// `rgb` has the `size` of the picture already, or is `native`, which is never
 /// smaller. Equal pixels always give equal text: before a click the client
-/// compares pictures by their hash.
-pub(super) fn encode(rgb: Vec<Pixel>, native: [u32; 2], size: [u32; 2], request: &Request) -> Result<String> {
+/// compares pictures by their hash, or by a digest of the very same pixels.
+pub(super) fn make(rgb: Vec<Pixel>, native: [u32; 2], size: [u32; 2], want: Want, request: &Request) -> Result<Made> {
     let count = |[width, height]: [u32; 2]| width as usize * height as usize;
     if rgb.is_empty() || ![count(native), count(size)].contains(&rgb.len()) {
         return Err(PARTIAL);
@@ -67,7 +83,16 @@ pub(super) fn encode(rgb: Vec<Pixel>, native: [u32; 2], size: [u32; 2], request:
             .for_each(|row| scaler.push(row.as_flattened()));
         scaler.finish().ok_or(PARTIAL)?
     };
-    let bytes = pack(&small, size, request)?;
+    let digest = (want != Want::Picture).then(|| Digest::of(&small, size, request));
+    let png = (want != Want::Digest).then(|| text(&small, size, request));
+    Ok(Made {
+        png: png.transpose()?,
+        digest: digest.transpose()?,
+    })
+}
+
+fn text(rgb: &[Pixel], size: [u32; 2], request: &Request) -> Result<String> {
+    let bytes = pack(rgb, size, request)?;
     if base64::encoded_len(bytes.len(), true).is_none_or(|length| length > LONGEST) {
         return Err(UNPACKED);
     }
@@ -131,6 +156,12 @@ mod tests {
 
     fn request() -> Request {
         Manual::new().request(Duration::from_secs(1)).0
+    }
+
+    fn encode(rgb: Vec<Pixel>, native: [u32; 2], size: [u32; 2], request: &Request) -> Result<String> {
+        let made = make(rgb, native, size, Want::Picture, request)?;
+        assert_eq!(made.digest, None);
+        Ok(made.png.unwrap())
     }
 
     #[test]
@@ -268,6 +299,50 @@ mod tests {
                 "{size:?} {small:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_digest_is_of_the_very_pixels_in_the_picture() {
+        for (native, size) in [([90, 40], [90, 40]), ([90, 40], [30, 13]), ([33, 150], [32, 40])] {
+            let made = |want| make(pattern(native), native, size, want, &request()).unwrap();
+            let both = made(Want::Both);
+            let (pixels, _) = decode(both.png.as_ref().unwrap());
+            let shown = Digest::of(pixels.as_chunks().0, size, &request()).unwrap();
+            assert_eq!(both.digest, Some(shown));
+            assert_eq!(both.png, made(Want::Picture).png);
+            let alone = made(Want::Digest);
+            assert!(alone.digest == Some(shown) && alone.png.is_none());
+        }
+    }
+
+    /// What a window hides behind a transparent pixel is in no picture. So it
+    /// is no change.
+    #[test]
+    fn a_digest_tells_no_more_than_the_picture_does() {
+        let made = |bytes: &[u8], size| {
+            let native = [bytes.len() as u32 / 4, 1];
+            let rgb = shrink([bytes].into_iter(), native, size, &request()).unwrap();
+            let made = make(rgb, native, size, Want::Both, &request()).unwrap();
+            (made.png, made.digest)
+        };
+        let shown = made(&[1, 2, 3, 255, 0, 0, 0, 255], [2, 1]);
+        assert_eq!(shown, made(&[1, 2, 3, 128, 0, 0, 0, 0], [2, 1]));
+        let other = made(&[1, 2, 3, 255, 0, 0, 1, 0], [2, 1]);
+        assert!(shown.0 != other.0 && shown.1 != other.1);
+        // Two native pictures with the same small one.
+        let small = [[10, 10, 10, 0, 30, 30, 30, 0], [30, 30, 30, 0, 10, 10, 10, 0]].map(|row| made(&row, [1, 1]));
+        assert_eq!(small[0], small[1]);
+    }
+
+    #[test]
+    fn a_stop_also_ends_the_digest_between_two_blocks_of_rows() {
+        let cancel = Cancel::default();
+        let clock = Arc::new(Third(AtomicUsize::new(0), cancel.clone()));
+        let request = Request::new(clock.clone(), cancel, Duration::from_secs(60));
+        let size = [8, 100 * BLOCK as u32];
+        let failure = make(pattern(size), size, size, Want::Digest, &request).err().unwrap();
+        assert_eq!(failure.code, Code::Cancelled);
+        assert_eq!(clock.0.load(Ordering::Relaxed), 4, "it did not go on");
     }
 
     /// A plain area, a page of text, a window with both and a gradient, and a
