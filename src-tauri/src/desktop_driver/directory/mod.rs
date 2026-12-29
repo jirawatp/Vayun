@@ -423,9 +423,10 @@ impl Windows {
         self.programs(PICKER, request)
     }
 
-    /// The same for a task that is about to start, which cannot wait long. A
-    /// name that is missing is an application id, which is no name anybody
-    /// says, so the task asks as if the program did not run.
+    /// The same for a task that is about to start, which cannot wait long. In
+    /// place of a name that is missing it has the application id. That can
+    /// hide the program which is meant, so nobody may choose one from this
+    /// list alone.
     pub(crate) fn running_at_start(&mut self, request: &Request) -> Result<Value> {
         self.programs(START, request)
     }

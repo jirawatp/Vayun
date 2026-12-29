@@ -549,6 +549,11 @@ impl Driver {
         !self.retired
     }
 
+    /// It works and its process is there. One that crashed while nobody asked it for anything has told nobody.
+    pub(super) fn lives(&mut self) -> bool {
+        self.works() && matches!(self.process.try_wait(), Ok(None))
+    }
+
     /// Its last request got an answer, if only to its cancellation.
     pub(super) fn answers(&self) -> bool {
         !self.unanswered

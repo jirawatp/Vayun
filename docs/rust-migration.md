@@ -755,7 +755,9 @@ the additional prompts and the limits of these measurements.
 
 The task planners of the Windows app port `first_look.py` and part of `restart.py`.
 A [matcher](../src-tauri/src/native_agent/planner/first_look.rs) compares the request with the display
-names of running apps, from a short-lived driver session without input that has 5 seconds.
+names of running apps, from the driver of the task, which has 5 seconds for a list. The first list can lack a name
+that Windows gives slowly. So when the request matches an app in it, the match has to be the same in a second list,
+which waits up to 2.5 seconds for such names.
 One named app gives a proposed read before the first model request, through the ordinary approval. It counts
 as one of the task's 40 turns, and in a Guide as the first of the looks its question names. The driver reports other names of an app and its number
 of windows too, but this list has display names only. So a second name of an app is not matched, and an app
