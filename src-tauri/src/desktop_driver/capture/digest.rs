@@ -112,7 +112,7 @@ mod tests {
         Digest::of(rgb, size, &request()).unwrap()
     }
 
-    /// The picture as the client got it before there was a digest.
+    /// The picture as a client gets it.
     fn png(rgb: &[Pixel], size: [u32; 2]) -> String {
         let made = image::make(rgb.to_vec(), size, size, image::Want::Picture, &request());
         made.unwrap().png.unwrap()

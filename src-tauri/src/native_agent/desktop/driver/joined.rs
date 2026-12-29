@@ -32,6 +32,7 @@ use windows_sys::Win32::{
 
 mod beside;
 mod controls;
+pub(super) mod forged;
 mod lists;
 mod screen;
 mod takeover;
@@ -439,8 +440,8 @@ fn a_changed_window_gets_nothing() {
     }
 }
 
-/// Only a picture that somebody looks at is packed. The window is taken as often as before, and the same is sent and
-/// refused as with a driver that has no digests.
+/// Only a picture that somebody looks at is packed. The window is taken just as often, and the same is sent and refused
+/// as with a driver that has no digests.
 #[test]
 fn a_window_is_compared_without_its_picture_and_no_less_strictly() {
     const PIXELS: &str = "Window pixels or geometry changed since the approved read. Read it again.";

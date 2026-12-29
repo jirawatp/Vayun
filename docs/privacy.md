@@ -833,10 +833,12 @@ after such a minute, the task gets a new one while you read the question about i
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
 digests and target metadata for revalidation in memory. Before and after an input the driver takes a new picture only to
-compare it. The app then gets a SHA-256 digest of its pixels and not the picture. The digest does not show the window, but
-whoever guesses what was in it could check the guess. It stays in the memory of the two processes and in the pipe between
-them. It is in no log, event, error, result or request to a model. The last picture of a window can stay in the memory of the
-graphics card and the driver for up to 10 seconds after it was taken. It is not written to disk. If
+compare it. For a window the app then gets a SHA-256 digest of its pixels and not the picture. It gets the picture itself
+before a click on a whole screen, in area mode, and if the approved picture came without a digest. The digest does not
+show the window, but whoever guesses what was in it could check the guess. It stays in the memory of the two processes
+and in the pipe between them. It is in no log, event, error, result or request to a model. The last picture of a window
+can stay in the memory of the graphics card and the driver for up to 10 seconds after it was taken. It is not written to
+disk. If
 `VAYUN_NATIVE_AGENT` is set, all tasks are off.
 
 The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)

@@ -269,7 +269,7 @@ mod tests {
     }
 
     /// What a window hides behind a transparent pixel is in no picture. So it
-    /// is no change, as before.
+    /// is no change.
     #[test]
     fn a_digest_tells_no_more_than_the_picture_does() {
         let made = |bytes: &[u8], size| {

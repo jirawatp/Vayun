@@ -718,7 +718,7 @@ impl Driver {
         let input = child.stdin.take().ok_or(UNAVAILABLE)?;
         let output = child.stdout.take().ok_or(UNAVAILABLE)?;
         #[cfg(test)]
-        let output = tally::Counted::new(output);
+        let output = joined::forged::Forged::new(tally::Counted::new(output));
         let (requests, queue) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::sync_channel(1);
         let failures = tx.clone();
@@ -1965,9 +1965,9 @@ mod tests {
     }
 
     #[test]
-    fn without_a_good_digest_the_pictures_are_compared_as_before() {
+    fn without_a_good_digest_the_pictures_are_compared() {
         let [a, b] = SHOWN;
-        // A driver that does not offer it is asked as before, and what it says about one does not count.
+        // A driver that does not offer it is not asked for one, and what it says about one does not count.
         let (asked, seen) = answered(Access::Foreground, false, None, shows("one", None, true));
         assert!(asked.get("digest").is_none() && asked.as_object().unwrap().len() == 4);
         let (asked, image) = answered(

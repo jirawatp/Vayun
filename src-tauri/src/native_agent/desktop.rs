@@ -1315,7 +1315,8 @@ impl Desktop {
             seen.image
         } else {
             let image = driver.capture_again(&target, &seen.image, cancel)?;
-            if !image.matches(&seen.image) {
+            // The approved picture itself, given once more, would match and prove nothing.
+            if !image.successor_of(&seen.image) || !image.matches(&seen.image) {
                 return Err("Window pixels or geometry changed since the approved read. Read it again.");
             }
             image

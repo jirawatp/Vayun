@@ -18,7 +18,7 @@ fn decoded(image: WindowImage) -> [u32; 2] {
 }
 
 /// A click at this place of the window, in pixels of the picture.
-fn click(scene: &mut Scene, at: [i32; 2]) -> Result<Value> {
+pub(super) fn click(scene: &mut Scene, at: [i32; 2]) -> Result<Value> {
     let about = scene.desktop.ask_screen()?;
     assert!(about.starts_with("the whole ") && about.contains(" pixels)"), "{about}");
     let (caption, image) = scene.desktop.local_image(&read(), &scene.cancel)?;
