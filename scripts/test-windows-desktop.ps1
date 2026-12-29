@@ -22,13 +22,14 @@ $Modules = @(
     'desktop_driver::elements::uia::tests::'
     'desktop_driver::process::tests::'
     'native_agent::desktop::driver::background::tests::'
+    'native_agent::desktop::driver::background::with_a_driver_process::'
     'native_agent::desktop::driver::joined::'
     'native_agent::desktop::locator::area::tests::'
 )
 # Ignored everywhere else, because they need a real compositor. Other ignored tests need more than this and stay out.
 $Pictures = @(
     'desktop_driver::stream::win32::tests::the_real_display_gives_pictures_of_the_right_size'
-    'native_agent::desktop::driver::background::tests::a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected'
+    'native_agent::desktop::driver::background::with_a_driver_process::a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected'
 )
 # These depend on the programs that the runner's Windows has. Any other test that skips itself here is a failure.
 $MaySkip = @(
