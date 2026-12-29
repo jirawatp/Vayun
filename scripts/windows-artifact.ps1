@@ -40,7 +40,7 @@ $VayunRetiredReferences = @(
 # feature that turns it into the demo, a profiler or a partial test build.
 function Test-VayunDesktopArtifact($Artifact, [string]$Desktop) {
     return $Artifact.executable -eq $Desktop -and $Artifact.profile.test -eq $false -and
-        $Artifact.features -is [array] -and !@($Artifact.features | Where-Object { $_ -cne 'default' }).Count
+        !@($Artifact.features | Where-Object { $_ -cne 'default' }).Count
 }
 
 # -Desktop marks vayun.exe. It has to hold its own driver, so an app built for
