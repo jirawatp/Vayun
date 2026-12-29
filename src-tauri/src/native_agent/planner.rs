@@ -887,6 +887,7 @@ impl Planner {
             body
         };
         self.held.sent = true;
+        let sent = Instant::now();
         let turn = match &self.destination {
             #[cfg(all(test, windows, feature = "native-runtime"))]
             to @ Destination::Realtime(_) if self.scripted => {
@@ -901,6 +902,7 @@ impl Planner {
                     .map_err(|_| late)?
             }),
         };
+        self.held.call = Some((sent, sent.elapsed()));
         // A second request for the same turn counts too, whatever came of it.
         #[cfg(all(windows, feature = "native-runtime"))]
         let remaining = self.settle(remaining);

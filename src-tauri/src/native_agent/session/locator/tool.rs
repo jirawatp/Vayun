@@ -286,11 +286,13 @@ impl<F: Fn(String)> Engine<F> {
         }
         task.steps += 1;
         self.event(task, "step", json!({"title":title,"n":task.steps,"dry":false}));
+        task.log.step("locate", None, false);
         self.did(task, title, app);
         input_monitor::begin_step();
     }
 
     fn tool_may_click(&self, task: &mut Task) {
+        task.log.step_is("watch_and_click");
         if let Route::Model(planner) = &mut task.route {
             planner.tool_begins();
         }

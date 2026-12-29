@@ -268,6 +268,9 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         self.simple(&task, "thinking");
+        if !matches!(stage, Stage::Process(_)) {
+            task.log.step("locate", None, false);
+        }
         match stage {
             Stage::Continue(step) => self.continue_search(task, *step, issued, deadline, cancelled),
             Stage::Watch(step) => self.watch_command(task, *step, issued, deadline, cancelled),

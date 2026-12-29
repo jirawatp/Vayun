@@ -36,6 +36,7 @@ mod review;
 mod scrubbed;
 mod steering;
 mod text_handoff;
+mod timings;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
 mod walk;
@@ -209,6 +210,7 @@ struct Task {
     refusals: u8,
     waiting: Option<Prompt>,
     observation: Option<(String, Instant)>,
+    log: super::run_log::RunLog,
 }
 
 impl Task {
@@ -238,6 +240,7 @@ impl Task {
             refusals: 0,
             waiting: None,
             observation: None,
+            log: Default::default(),
         }
     }
 
@@ -337,6 +340,8 @@ pub(super) struct Engine<F> {
     pub(super) lists: bool,
     /// Closed with **Visible pixels only**, for as long as this worker lives.
     pub(super) door: Door,
+    /// Where the timing log of each task goes, if the person named a folder.
+    run_logs: Option<std::path::PathBuf>,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -426,6 +431,8 @@ impl<F: Fn(String)> Engine<F> {
             #[cfg(all(windows, feature = "native-runtime"))]
             running_apps: super::desktop::apps_at_start,
             demo_policy: demo_drive::Policy::new(&invocation),
+            // No test writes to the folder of whoever runs it.
+            run_logs: super::run_log::folder(|name| std::env::var_os(name)).filter(|_| !cfg!(test)),
             invocation,
             fake,
             ui_demo_confirm_all,
@@ -893,6 +900,7 @@ impl<F: Fn(String)> Engine<F> {
         if let ("step", Some(title)) = (kind, fields["title"].as_str()) {
             self.follow_step(task, title);
         }
+        task.log_event(kind);
         (self.emit)(scrub::line(fields));
     }
 
@@ -1555,6 +1563,7 @@ impl<F: Fn(String)> Engine<F> {
                     .filter(|earlier| continuing && earlier.clean(|text| self.scrubber.text(text) == text))
                     .map(Box::new);
                 self.hold_place(&task);
+                self.log_task(&mut task, goal);
             }
             if clean != goal {
                 self.end(&mut task, "Remove sensitive data from the task before planning.");
@@ -1805,6 +1814,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn planned(&mut self, task: &mut Task, next: Result<Turn, &'static str>, cancelled: &Arc<AtomicBool>) -> bool {
+        task.log_model_call();
         if interrupted(cancelled) {
             return self.cut_off(task);
         }
@@ -2427,6 +2437,7 @@ impl<F: Fn(String)> Engine<F> {
             "step",
             json!({"title":op.title,"n":task.steps,"dry":!read && task.mode!="act"}),
         );
+        task.log_step(&op.data);
         if matches!(task.route, Route::DemoDrive(_)) {
             return self.simulate(task, op, cancelled);
         }

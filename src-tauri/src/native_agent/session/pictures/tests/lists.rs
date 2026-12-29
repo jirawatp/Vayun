@@ -9,6 +9,8 @@ use crate::native_agent::{
     Backend, KEEP_ON, LISTS, TEXT_HANDOFF,
 };
 
+mod timings;
+
 const LOCAL: &str = "ollama/llama3.2";
 const CHAT: &str = "openai/offline-check";
 const FORM: &str = "Controls\n1 button \"Save\" [20,20,80,30]\n2 text field \"Title\" [20,60,150,24], focused\n3 button \"Delete all\" [20,90,80,30]";

@@ -99,11 +99,12 @@ What it sends to the model provider: your task, and the screenshots and accessib
 text after the plan and, when a check fails, up to three short lines of what the app shows instead, with
 keys held in the bridge's environment replaced.
 
-It keeps a run log on this computer, one JSONL file per run, kept 7 days (at most 2000), in `runs` beside the file the app
-writes for the bridge (or in the folder `VAYUN_RUN_LOGS` names; `off` turns it off). It holds timings,
+It can keep a run log on this computer, one JSONL file per run, kept 7 days (at most 2000). That is off unless
+`VAYUN_RUN_LOGS` names a folder for it when Vayun starts. The log holds timings,
 step kinds, the model's id, token counts and generation ids, not your task, window titles, trees or code; typed text only by its length. From a
 checkout, `uv run scripts/run-times.py` prints where the latest runs spent their time (preparing, the
-model, the driver and each plan step), per run and as medians.
+model, the driver and each plan step), per run and as medians. The native Windows build writes the same kind of
+file; [what differs](rust-migration.md#timing-logs-on-windows).
 
 The agent lists the running apps once before a task's first step, and again when an app quit or restarted
 since it was last read, so a read finds the app's new process. The list is not sent to the model.

@@ -1094,6 +1094,38 @@ covers synthetic text, independent of real capture and model latency.
 The interpreter's remaining input, scope and selective approval paths
 still need separate coverage.
 
+### Timing logs on Windows
+
+`VAYUN_RUN_LOGS` works in the native build as in the Python bridge. Set it to a folder before
+Vayun starts, for example a user variable `VAYUN_RUN_LOGS` with the value `D:\vayun-runs`.
+Each task of the bar, of Private mode, of a background window and each MCP `run_task` then
+leaves one file there, named by its local start time. Without the variable, or with `off`, `0`,
+`false` or `no`, nothing is written. With `VAYUN_TASK_POLICY` nothing is written either.
+
+`uv run scripts/run-times.py FOLDER` prints a table of the latest tasks, for example:
+
+```text
+run                          result    preparing  model  driver  steps  total  model calls  plan steps
+20261229-090000-4711-000003  answered       1.50   2.00    0.90   0.60   9.00            1           1
+```
+
+The [writer](../src-tauri/src/native_agent/run_log.rs) takes no text, only lengths and kinds:
+
+| Line | What it holds |
+|---|---|
+| `task_received` | Length of the request, the model's name |
+| `model_call_started`, `model_call_ended` | Number of the call, its time. Written when the call is over |
+| `tool_call` | Kind of the step (`read`, `click`, `type`, `locate`, …), its time in the driver |
+| `plan` | For each step of a checked plan: kind, time of the step, time of its check, length of typed text |
+| `steered` | Length of a change that was taken |
+| `paused`, `resumed` | Who did it: `pause_button`, `user_input`, `voice`, `voice_soft` or `resume_button` |
+| `run_ended` | `answered`, `stopped` or `failed` |
+
+Every step asks here, so the time that a question waits for you is in `preparing` and `total`.
+Compare the columns `model` and `driver` with other runs. Token counts, generation IDs and the
+events of cloud voice, which the bridge logs, are not in these files. Classic, `/locate`, Drive
+and the Demo have no log. A log that cannot be written is given up, and the task goes on.
+
 ### Windows background reads
 
 The desktop environment switch `VAYUN_NATIVE_BACKGROUND_READ=1`

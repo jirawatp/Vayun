@@ -15,6 +15,8 @@ pub(super) struct Held {
     pub(super) sent: bool,
     // A request was cut since the person last agreed to one.
     cut: bool,
+    /// When the last request left and how long it took, until the session has written it down.
+    pub(super) call: Option<(Instant, Duration)>,
     // The approved step that began, so it never passes for a proposal.
     pub(super) begun: Option<Value>,
 }
@@ -35,6 +37,10 @@ impl Planner {
             self.remaining = before.saturating_sub(usize::from(sent));
         }
         self.held.cut |= sent;
+    }
+
+    pub(in crate::native_agent) fn take_call(&mut self) -> Option<(Instant, Duration)> {
+        self.held.call.take()
     }
 
     /// Said before the question that lets the model be asked again.

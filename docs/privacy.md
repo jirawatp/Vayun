@@ -1455,6 +1455,9 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 - **Timing logs** are off unless `VAYUN_RUN_LOGS` explicitly names a folder. They can include the model ID,
   timings, token counts, generation IDs, action kinds and text lengths. Old files are pruned on a new run
   after seven days or at 2,000 files. Restrict access to the folder. The task policy disables these logs.
+  On Windows without Python they hold the same kinds of things, except token counts and generation IDs: the
+  model's name, times, kinds of steps, who paused or resumed the task and the length of a request, a change or typed
+  text. They hold no request, typed text, app or window name, picture or error text. Nothing is sent anywhere.
 - **Driver journal** recording on macOS and Linux is disabled by patch 0009 even if a directory is supplied. The bridge checks the
   worker cleanup and journal revision markers before connecting. These checks do not authenticate the whole
   driver. Existing logs from other versions remain untouched. Temporary files can still contain observed text.

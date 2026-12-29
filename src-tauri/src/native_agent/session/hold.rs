@@ -147,6 +147,9 @@ impl<F: Fn(String)> Engine<F> {
     /// Say what became of a change, to the overlay and to voice.
     pub(super) fn steered(&self, task: &Task, words: &Value, taken: bool) {
         self.controls.steered(words.as_str().unwrap_or_default(), taken);
+        if taken {
+            task.log.steered(words.as_str().unwrap_or_default());
+        }
         let state = if taken { "taken" } else { "not_taken" };
         self.event(task, "steer", json!({ "state": state }));
     }
@@ -255,6 +258,7 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         let epoch = self.controls.resume();
+        task.log.pressed_resume();
         self.go_on(task, epoch, cancelled)
     }
 
