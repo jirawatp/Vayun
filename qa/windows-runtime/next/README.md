@@ -8,6 +8,7 @@ Working notes, not a description of the app. Each file says what is decided. Che
    Done, see [the record](../migration-22.md).
 3. [optimize.md](optimize.md): make every metric better than in the original build of its phase.
    The code is in and reviewed, see [the record](../optimize-23.md). The numbers from a real PC are still to come.
-4. [windows-checks.md](windows-checks.md): what a person has to check on a real Windows PC, in Thai, with the 15 steps to do first.
+4. [windows-checks.md](windows-checks.md): what a person has to check on a real Windows PC, in Thai: 130 steps, with the 15 to do first.
+   None has been done yet. This and the numbers are what is left of phase 2.
 
 [driver-decisions.md](driver-decisions.md) has the decisions P1 to P20 that the comments and reports about the Rust driver name.

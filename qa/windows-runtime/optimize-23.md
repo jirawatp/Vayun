@@ -16,12 +16,12 @@ has its numbers and how they were taken in its message (`git log 609ebea..`).
 
 | Metric | Phase | Before | After | How measured | Still to confirm on Windows |
 | --- | --- | ---: | ---: | --- | --- |
-| `vayun.exe`, bytes | 1 | `70aabdfa`: 19,021,824 | 10,321,408 | Cross build of each source with its own official options and pages, stripped | Size of `src-tauri\target\release\vayun.exe` after `scripts\build-exe.ps1` |
-| `vayun.exe`, bytes | 2 | `1914c1e5`: 19,731,456 | 10,321,408 | The same | The same |
-| `vayun-mcp.exe`, bytes | 2 | `1914c1e5`: 18,328,576 | 2,281,472 | The same | Size of `vayun-mcp.exe` from the same build |
+| `vayun.exe`, bytes | 1 | `70aabdfa`: 19,021,824 | 10,334,208 | Cross build of each source with its own official options and pages, stripped | Size of `src-tauri\target\release\vayun.exe` after `scripts\build-exe.ps1` |
+| `vayun.exe`, bytes | 2 | `1914c1e5`: 19,731,456 | 10,334,208 | The same | The same |
+| `vayun-mcp.exe`, bytes | 2 | `1914c1e5`: 18,328,576 | 2,278,912 | The same | Size of `vayun-mcp.exe` from the same build |
 | Pages built into the program, bytes | 1, 2 | 399,364 | 323,656 | `du -sb dist` | None, the files are the same |
-| Whole installation, bytes | 1 | 513,444,569 | about 39,162,000 | [Record](agent-deps-size.json) of an installed app two days newer than `70aabdfa`, with the same recipe for its Python; sum of the files of today, with the programs of the cross build | `disk_bytes` of the kit |
-| Whole installation, bytes | 2 | 46,203,848 | about 39,162,000 | Record of the last Windows package before `1914c1e5`; the same sum | The same |
+| Whole installation, bytes | 1 | 513,444,569 | about 39,172,000 | [Record](agent-deps-size.json) of an installed app two days newer than `70aabdfa`, with the same recipe for its Python; sum of the files of today, with the programs of the cross build | `disk_bytes` of the kit |
+| Whole installation, bytes | 2 | 46,203,848 | about 39,172,000 | Record of the last Windows package before `1914c1e5`; the same sum | The same |
 | Files of the installation | 1, 2 | 33,405 and 17 | 8 | The same records | The same |
 
 **On a PC the two programs got less smaller than the first three rows say.** The linker for Windows leaves out unused
@@ -203,7 +203,7 @@ read once more by another reader as well.
   not 1,000 (median of 9 on Linux).
 - **The kit** starts both builds once before the first block of a workload and does not use those times, so the first block
   follows the same runs as every other. Reports have a new format, so both builds need a report of this kit.
-- **The Demo** leaves out the commands of Tauri that no page uses: 8,598,528 bytes and not 10,105,344 in a cross build.
+- **The Demo** leaves out the commands of Tauri that no page uses: 8,603,648 bytes and not 10,105,344 in a cross build.
   `vayun-mcp.exe` has no pages, and the setting changes nothing there.
 - **GitHub** has a job that runs the library's tests on a Mac. A manual run of `tests.yml` also runs the check of the driver on
   a real Windows desktop, so a branch needs no pull request for it.
@@ -242,9 +242,9 @@ None of these lets an input out that was not approved.
 
 ## What got larger or slower
 
-- The review added 45,568 bytes to `vayun.exe` and 1,024 to `vayun-mcp.exe`. The last steps added 4,096 to
-  `vayun-mcp.exe` and took 4,608 off `vayun.exe`.
-- The largest compiler process of the build needs 3,019 MiB. It was 2,623 MiB for `70aabdfa` and 2,711 MiB for `1914c1e5`.
+- The review added 45,568 bytes to `vayun.exe` and 1,024 to `vayun-mcp.exe`. The last steps added 8,192 to
+  `vayun.exe` and 1,536 to `vayun-mcp.exe`.
+- The largest compiler process of the build needs 3,021 MiB. It was 2,623 MiB for `70aabdfa` and 2,711 MiB for `1914c1e5`.
 - Photographs as PNG are up to 5.6% larger, and one made-up scene 6.6%. All 16 test pictures together are 0.1% larger.
 - A message to a covered window opens one more capture, for two frames and one copy.
 - A driver that is connected holds 56 KB more for its answers.
