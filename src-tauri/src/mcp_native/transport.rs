@@ -191,8 +191,9 @@ impl<W: Write> Read for Reader<'_, W> {
             }),
             Limit::Owner(owner) => {
                 let size = self.line.read(bytes, || owner.due().map_err(over))?;
-                // A long answer that keeps coming must not hold up a limit. A whole one is looked at first.
-                if !bytes[..size].contains(&b'\n') {
+                // A long answer that keeps coming must not hold up a limit. A whole one is looked at first, and so is
+                // the end of the connection.
+                if size != 0 && !bytes[..size].contains(&b'\n') {
                     owner.due().map_err(over)?;
                 }
                 Ok(size)
@@ -255,12 +256,22 @@ fn connections<W: Write>(owner: &Dispatcher<W>, drive: bool, requests: &Receiver
 fn connected<'a, W: Write>(
     owner: &'a Dispatcher<W>,
     link: Link,
-    mut reader: BufReader<Reader<'a, W>>,
+    reader: BufReader<Reader<'a, W>>,
     max: u64,
 ) -> Result<(), End> {
     let generation = link.generation;
-    reader.get_mut().limit = Limit::Owner(owner);
     owner.app(Input::Opened(Ok(link)))?;
+    listen(owner, generation, reader, max)
+}
+
+/// Reads the app until the connection ends.
+fn listen<'a, W: Write>(
+    owner: &'a Dispatcher<W>,
+    generation: u64,
+    mut reader: BufReader<Reader<'a, W>>,
+    max: u64,
+) -> Result<(), End> {
+    reader.get_mut().limit = Limit::Owner(owner);
     frames(&mut reader, max, |bytes| owner.app(Input::App(generation, bytes)))?;
     owner.app(Input::Closed(generation))
 }
@@ -405,11 +416,15 @@ mod tests {
         let link = Link::over(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
         let (peer, _) = listener.accept().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let reader = BufReader::new(Reader {
+        let reader = reader(&link);
+        (link, reader, peer)
+    }
+
+    fn reader<'a, W: Write>(link: &Link) -> BufReader<Reader<'a, W>> {
+        BufReader::new(Reader {
             line: link.line.clone(),
             limit: Limit::Login(Instant::now()),
-        });
-        (link, reader, peer)
+        })
     }
 
     fn owner() -> Dispatcher<Vec<u8>> {
@@ -495,6 +510,47 @@ mod tests {
             });
         });
         assert_eq!(end, Ok(()));
+    }
+
+    #[test]
+    fn a_client_that_reads_no_more_is_a_failure_and_not_the_end_of_its_input() {
+        struct Gone;
+        impl Write for Gone {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (link, _, _peer) = pair();
+        let reader = reader(&link);
+        let (open, _requests) = std::sync::mpsc::sync_channel(1);
+        let mut server = Server::new(open, Gone, Scrubber::fixture());
+        server.link = Some(link);
+        server.stop = Some((json!(1), Instant::now() + Duration::from_millis(20)));
+        let owner = Dispatcher::new(server);
+        // The answer at the limit has nobody to go to. Only a failure ends the process.
+        assert_eq!(listen(&owner, 1, reader, LIMIT), Err(End::Failed));
+        assert_eq!(owner.client(b"{}\n"), Err(End::Failed));
+    }
+
+    #[test]
+    fn the_end_of_the_connection_comes_before_a_limit_that_has_passed() {
+        let (link, _, peer) = pair();
+        let reader = reader(&link);
+        drop(peer);
+        assert_eq!(link.line.stream.peek(&mut [0; 1]).unwrap(), 0);
+        let owner = owner();
+        {
+            let mut state = owner.lock().unwrap();
+            state.server.state.accepted("a");
+            state.server.link = Some(link);
+            state.server.stop = Some((json!(1), Instant::now()));
+        }
+        assert_eq!(listen(&owner, 1, reader, LIMIT), Ok(()));
+        let told = String::from_utf8_lossy(&owner.lock().unwrap().server.writer).into_owned();
+        assert!(told.contains(r#""phase":"lost""#), "{told}");
     }
 
     #[test]

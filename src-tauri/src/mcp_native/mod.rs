@@ -115,7 +115,7 @@ fn run(scope: Scope) -> io::Result<()> {
 }
 
 /// Why a side stops.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum End {
     /// The other side has ended the work.
     Closed,
@@ -130,7 +130,8 @@ struct Dispatcher<W>(Mutex<DispatchState<W>>);
 
 struct DispatchState<W> {
     server: Server<W>,
-    finished: bool,
+    /// Both sides hear the same reason, whoever comes first.
+    finished: Option<End>,
     /// When the app's side wakes by itself.
     alarm: Option<Instant>,
 }
@@ -138,13 +139,13 @@ struct DispatchState<W> {
 impl<W: Write> DispatchState<W> {
     fn run(&mut self, work: impl FnOnce(&mut Server<W>) -> io::Result<()>) -> Result<(), End> {
         work(&mut self.server).map_err(|_| {
-            self.close();
+            self.close(End::Failed);
             End::Failed
         })
     }
 
-    fn close(&mut self) {
-        self.finished = true;
+    fn close(&mut self, end: End) {
+        self.finished = Some(end);
         self.server.link = None;
     }
 }
@@ -153,22 +154,19 @@ impl<W: Write> Dispatcher<W> {
     fn new(server: Server<W>) -> Self {
         Self(Mutex::new(DispatchState {
             server,
-            finished: false,
+            finished: None,
             alarm: None,
         }))
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, DispatchState<W>>, End> {
         let state = self.0.lock().map_err(|_| End::Failed)?;
-        if state.finished {
-            return Err(End::Closed);
-        }
-        Ok(state)
+        state.finished.map_or(Ok(state), Err)
     }
 
     /// The end of the client's input. It also ends the connection to the app.
     fn close(&self) -> Result<(), End> {
-        self.lock()?.close();
+        self.lock()?.close(End::Closed);
         Ok(())
     }
 

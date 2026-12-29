@@ -209,6 +209,25 @@ mod system {
         mut wait: impl FnMut() -> io::Result<Option<Duration>>,
     ) -> io::Result<usize> {
         loop {
+            // What has come already goes before a look at the clock, as on Windows.
+            // SAFETY: the buffer lives through the call, which writes no more than its length.
+            let count = unsafe {
+                libc::recv(
+                    stream.as_raw_fd(),
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if let Ok(count) = usize::try_from(count) {
+                return Ok(count);
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => {}
+                _ => return Err(error),
+            }
             let limit = wait()?.map_or(-1, |wait| milliseconds(wait) as i32);
             let ask = |fd| libc::pollfd {
                 fd,
@@ -226,9 +245,6 @@ mod system {
             }
             if ready[1].revents != 0 {
                 let _ = (&bell.1).read(&mut [0; 64]);
-            }
-            if ready[0].revents != 0 {
-                return (&*stream).read(bytes);
             }
         }
     }
@@ -251,12 +267,15 @@ mod tests {
     #[test]
     fn bytes_that_are_there_come_before_a_look_at_the_clock() {
         let (line, mut peer) = pair();
-        peer.write_all(b"one").unwrap();
         let mut bytes = [0; 8];
-        assert_eq!(line.read(&mut bytes, || Ok(Some(Instant::now() + LONG))).unwrap(), 3);
+        let late = || Err(io::ErrorKind::TimedOut.into());
+        peer.write_all(b"one").unwrap();
+        assert_eq!(line.stream.peek(&mut bytes).unwrap(), 3);
+        assert_eq!(line.read(&mut bytes, late).unwrap(), 3);
         assert_eq!(&bytes[..3], b"one");
         drop(peer);
-        assert_eq!(line.read(&mut bytes, || Ok(None)).unwrap(), 0);
+        assert_eq!(line.stream.peek(&mut bytes).unwrap(), 0);
+        assert_eq!(line.read(&mut bytes, late).unwrap(), 0);
     }
 
     #[test]
