@@ -73,26 +73,53 @@ worktree: an older `target` folder can still hold files of another version.
 ### The end build of Phase 1
 
 The [native package](../../docs/rust-migration.md#isolated-native-windows-development-package) is a folder already.
-Build it at the commit that ends the phase, with an unused number, through the [job runner](../../native/guard/README.md)
-that you built before. `build\native-deps-01` holds the two pinned speech libraries. If it is missing,
-[`scripts\provision-windows-native-deps.ps1`](../../scripts/provision-windows-native-deps.ps1) `-Name native-deps-01`
-makes it.
+Build it at the commit that ends the phase, with an unused number. It compiles offline, so the first two lines fetch
+what it needs. A checkout that was used before can still have a `build\native-deps-01` with a `windows-driver` folder.
+That is the set of the [original build of Phase 2](#phase-2), and this build refuses it: keep it, and give the new set
+another number.
 
 ```powershell
-$PowerShellPath = (Get-Command pwsh.exe).Source
-& build\rust-guard\debug\vayun-guard.exe --idle --suite native-stage -- $PowerShellPath -NoProfile -NonInteractive `
-  -File scripts\build-windows-app.ps1 -NativeRuntime -Name native-runtime-21 -DepsName native-deps-01 -BuildInputs
-$End = "$Kit\build\native-runtime-21"
+npm ci
+cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+scripts\provision-windows-native-deps.ps1 -Name native-deps-01    # Not when build\native-deps-01 holds this set already
+scripts\build-windows-app.ps1 -NativeRuntime -Name native-runtime-22 -DepsName native-deps-01 -BuildInputs
+$End = "$Kit\build\native-runtime-22"
 $Reference = "$Work\reference"
 ```
+
+Run it in your own window. The compiler alone takes more memory than the [job runner](../../native/guard/README.md)
+allows.
 
 ### Phase 2
 
 Both sides are native packages. The original is the commit immediately before the first C# removal, and it stays the
-same through every fix: `1914c1e5168b2acd054f0b2a4dd48a9870348100`. It has every Phase 1 route in Rust, no Python in its native
-package, and the C# driver. Build it in its own worktree with the command above (run `npm ci` and stage
-`native-deps-01` there first), and copy its `build\native-runtime-N` to `$Work\reference`. The end build comes from the commit that ends
-the phase. The standard installer holds the same files, but take the folder and not the setup file.
+same through every fix: `1914c1e5168b2acd054f0b2a4dd48a9870348100`. It has every Phase 1 route in Rust, no Python in its
+native package, and the C# driver.
+
+Its `native-deps-01` has eight pinned files: six of the C# driver and the two speech libraries. The set for the end build
+has only the libraries and is not enough, and a driver that is built again has other digests and is refused. So copy the
+folder from the checkout that built the earlier packages. If it is gone, copy an earlier package that has those files,
+such as `build\native-runtime-07`, to `$Source\build`, and take the set out of it in `$Source` with
+`scripts\stage-windows-native-deps.ps1 -SourceName native-runtime-07 -Name native-deps-01`.
+
+```powershell
+$OldDeps = "C:\path\to\the\earlier\checkout\build\native-deps-01"
+$Source = "$Kit\..\vayun-1914c1e5"
+git fetch origin 1914c1e5168b2acd054f0b2a4dd48a9870348100
+git worktree add --detach $Source 1914c1e5168b2acd054f0b2a4dd48a9870348100
+New-Item -ItemType Directory "$Source\build" | Out-Null
+Copy-Item -Recurse $OldDeps "$Source\build\native-deps-01"
+Push-Location $Source
+npm ci
+"src-tauri", "native/speech" | ForEach-Object { cargo fetch --locked --manifest-path "$_/Cargo.toml" }
+scripts\stage-windows-native-deps.ps1 -Name native-deps-01 -AuditOnly
+scripts\build-windows-app.ps1 -NativeRuntime -Name native-runtime-20 -DepsName native-deps-01 -BuildInputs
+Pop-Location
+Copy-Item -Recurse "$Source\build\native-runtime-20" "$Work\reference"
+```
+
+The end build comes from the commit that ends the phase, with the commands above. The standard installer holds the same
+files, but take the folder and not the setup file.
 
 ## 3. Try one block
 
@@ -159,7 +186,7 @@ commits of both builds.
 ## 6. Clean up
 
 ```powershell
-git worktree remove --force "$Kit\..\vayun-70aabdfa"
+git worktree remove --force "$Kit\..\vayun-70aabdfa"   # Phase 2: vayun-1914c1e5
 Remove-Item -Recurse "$Work\trial"
 Remove-Item -Recurse "$Kit\build\vayun-phase-*"   # Only there when Windows still had a file of a run in use.
 ```
