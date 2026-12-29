@@ -322,12 +322,12 @@ name is not known to accept images, any local model in Guide, or a hosted model 
 applies to the bar and to an approved MCP task, in front, in one background window and in Private mode.
 
 - **What goes.** The app's name, the size of the window, and for each control in view its kind, name, state, place and
-  the text in fields and lists. That can be a document, a message or a file name. If the app reports no controls, the
-  text that Windows recognizes in the window goes instead, and the list says so. At most 12,000 characters go with
+  the text in fields and lists. That can be a document, a message or a file name. If the app reports no controls, or none
+  of its page yet, the text that Windows recognizes in the window goes instead, and the list says so. At most 12,000 characters go with
   one request. No picture goes along.
 - **What does not.** The value of a password field and its length are never read. Your saved keys and known key formats
-  are taken out first. Nothing is read from Vayun's own windows or from a window you did not approve. A menu that opens as
-  a window of its own is not included.
+  are taken out first. Nothing is read from Vayun's own windows or from a window you did not approve. A dialog or menu
+  that the app opened from the approved window can be a part of what it reports.
 - **Where it goes.** To the model that the question names: Ollama or LM Studio on this PC, which can keep or forward
   it, or the provider of a hosted model, which can keep it. The MCP client that started a task gets step titles and the answer,
   not the list.
@@ -489,9 +489,11 @@ hashes and check statuses. The normal installer and active profile are unchanged
 
 Foreground MCP Drive uses Rust by default on Windows builds with the
 `native-drive` feature. The desktop process can opt out with
-`VAYUN_NATIVE_DRIVE=0`. Windows one-app Drive has additional restrictions
-[in Private mode](#private-drive-on-windows). Background input and voice
-keep their existing routes. The Drive worker receives no model key. A separate
+`VAYUN_NATIVE_DRIVE=0`. In the build without Python this turns Drive off, because
+there is no other worker. Windows one-app Drive has additional restrictions
+[in Private mode](#private-drive-on-windows). The Drive worker receives no model key.
+What Drive does in a background window there is [described above](#hosted-task-models-in-the-native-windows-build).
+In the compatibility build background input and voice keep their existing routes, and a separate
 [experimental option](rust-migration.md#windows-background-reads) allows
 a single window read while another app may cover it. Each prompt names
 the app and the image, controls or locally recognized text to be shared with the MCP
@@ -554,11 +556,12 @@ build without Python the text is a list of the controls that the app reports to 
   app does not say whether a field hides its text, only its name is listed. Known key formats are taken out of names
   and values before the client gets them.
 - **Where it goes.** To the MCP client that asked, after your approval of that read. Not into a log, an event or a
-  file. It is read once for each approved read and only from that window, never from Vayun's own windows. In
+  file. It is read once for each approved read and only from that window, with dialogs and menus that the app reports as
+  a part of it, never from Vayun's own windows. In
   Private mode only the picked app is read.
 - **Decision model.** From a window in front the existing rules below apply. Of a covered window it gets nothing.
 
-An app that reports no controls is read with the installed Windows OCR engine, and the answer says so. The compatibility
+An app that reports no controls, or none of its page yet, is read with the installed Windows OCR engine, and the answer says so. The compatibility
 build always reads this way. A plan's full text read then
 returns the lines and a digest to the requesting MCP process. An image read
 for Vision returns only the caption and PNG. OCR does not
@@ -609,11 +612,11 @@ It connects to a local MCP process only. Closing the test deletes the
 temporary profile on a normal exit. A crash can leave the directory behind.
 
 The Windows MCP Demo Handoff runs scripted tasks in memory without a
-model, real capture or input. The optional desktop flag
+model, real capture or input. In the compatibility build the desktop flag
 `VAYUN_NATIVE_HANDOFF=1` also allows the local planner described below for
-eligible Act tasks. Model sharing, reads and inputs each require consent.
-The flag introduces no additional network destination or stored preference.
-Cloud tasks use the existing worker by default.
+eligible Act tasks, and cloud tasks use the existing worker by default. The build
+without Python needs no flag for either. Model sharing, reads and inputs each require consent.
+This introduces no additional network destination or stored preference.
 
 On Windows, an eligible [MCP Dry Handoff](rust-migration.md#windows-mcp-handoff)
 asks before sending the client's goal to Ollama or LM Studio on this PC.
@@ -621,7 +624,8 @@ The service may retain or forward it. MCP listeners can see fixed preview
 titles. The requester receives the answer or summary. No screen capture,
 audio, saved app notes, foreground hint or recap goes to this worker.
 It cannot send input. It uses existing loopback endpoints with no extra
-credential or file. Use `VAYUN_NATIVE_HANDOFF=0` to keep the prior route.
+credential or file. `VAYUN_NATIVE_HANDOFF=0` keeps the prior route in the compatibility
+build and turns off tasks from other agents in the build without Python.
 
 Eligible Windows [typed Act and Guide](rust-migration.md#local-text-on-windows)
 and MCP Handoff tasks can use the same local endpoints. The worker asks
@@ -736,8 +740,10 @@ foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
 a digest and target metadata for revalidation in memory. The worker releases
 the driver after a minute without commands. The general-purpose native
-Agent remains a development option. The default route for direct tasks,
-voice, Private mode and background work still uses the Python bridge.
+Agent remains a development option. In the compatibility build direct tasks,
+voice, Private mode and background work use the Python bridge by default. The
+build without Python has no bridge: it uses the workers above for all of them,
+and this switch turns its tasks off.
 
 The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)
 uses the existing Windows driver to sample an approved foreground window
@@ -798,7 +804,7 @@ After a local approval the calling MCP client can receive the selected
 window's image, its [controls](#optional-rust-agent-on-windows) or text from Windows OCR, or image and text. Check that the intended
 document is in front. The caller can pass its result to its own model.
 Each input requires a new approval and must match the previous read.
-With **Background input** on, the build without Python reads and controls a background window of that app
+With **Send input directly to controls (Windows)** on, the build without Python reads and controls a background window of that app
 instead, with the questions and limits of
 [directed background input](rust-migration.md#directed-background-input-on-windows). The client can then get
 what other windows cover.
@@ -1308,6 +1314,8 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   names and its number of open windows, not their window titles), and, when the request names one app, that app's
   accessibility text, read before the model asks for it. On macOS, with Cloud voice, a closed app a spoken request
   names may be opened for that read (`VAYUN_OPEN_FIRST=0` turns this off).
+  The Windows build without Python sends the names of running apps, or text of an app, only after a question for just that.
+  [Its own section](#hosted-task-models-in-the-native-windows-build) says what goes there.
   Only the provider you select gets these requests, at the address below, with the key from the variable named beside it:
 
   | Provider | Address | Key |
@@ -1526,12 +1534,12 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   started yourself, an agent learns only that the task is working, waiting for you, paused or over. No agent gets
   the picture or window text shown with a question, where a guide mark sits on your screen, what voice heard, or
   the keys you use.
-  The bridge keeps conversation IDs for the 20 most recent Drive tasks in memory. If you continue one
+  The bridge, which the Windows build without Python does not have, keeps conversation IDs for the 20 most recent Drive tasks in memory. If you continue one
   in Vayun, it becomes a local conversation. When an older ID has expired, a follow-up can include the
   previous request and summary supplied by the overlay, just as it can after a bridge restart.
   Closing a client releases its socket even when the app has no new events to send.
-  The MCP server runs in the Rust executable and starts no Python proxy. The desktop
-  app retains its separate Python agent and driver. Other clients and the desktop app run separately.
+  The MCP server runs in the Rust executable and starts no Python proxy. On macOS, Linux and in the
+  compatibility build the desktop app has a separate Python agent and driver. Other clients and the desktop app run separately.
   **Settings → MCP connections → Ask in my MCP client first** is off by default. When you enable it, the client handling
   the request can present a plain-text permission question and return your decision for
   that step. Trust that client to ask you. Its response cannot establish that a person
