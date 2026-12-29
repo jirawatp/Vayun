@@ -1,6 +1,6 @@
 # One Windows build: remove what still starts Python or C#
 
-Start this after round 21 is joined, because it touches almost every file.
+Done in round 22, see [the record](../migration-22.md). This is the plan as it was before.
 
 Goal: on Windows there is one build. `cargo build` without features on Windows is the app that ships. No code on Windows can start a Python or .NET process, look for bridge/, runtime/, windows-driver/ or a venv.
 
