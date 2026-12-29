@@ -73,5 +73,6 @@ The checker verifies the desktop and notice receipts, generated notices,
 pinned speech libraries, other staged resources and link counts. It also
 refuses a managed (.NET) image and the names of the retired C# driver. A
 package from before the native notice change has no notice receipt, and one
-from before the Rust driver has 16 resources instead of 9. Keep those as
-archives and use the audit procedure of the commit that built them.
+with another number of resources than the seven of today comes from an older
+commit. Keep those as archives and use the audit procedure of the commit that
+built them.

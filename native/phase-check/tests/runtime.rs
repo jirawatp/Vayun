@@ -111,14 +111,8 @@ fn open(relative: &str, limit: u64) -> impl Read {
     let meta = file.metadata().unwrap();
     plain(&meta);
     assert!(meta.is_file() && (1..=limit).contains(&meta.len()));
-    // Only the original Cargo outputs can share a link with release/deps.
-    // Every copied DLL, executable, receipt and notice must be standalone.
-    if !matches!(
-        relative,
-        "build/speech/release/vayun_speech.dll" | "build/vision/release/vayun_vision.dll"
-    ) {
-        single_link(&file);
-    }
+    // Every DLL, executable, receipt and notice must be standalone.
+    single_link(&file);
     file.take(limit + 1)
 }
 
@@ -217,7 +211,8 @@ fn overlay_clears_both_tauri_lists_before_the_build() {
 
 fn resource_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    // The last names are the retired C# driver and its helpers.
+    // The last names are the retired C# driver, its helpers and the two
+    // libraries of the retired Python worker.
     safe_path(path)
         && ![
             "python",
@@ -225,6 +220,8 @@ fn resource_path(path: &str) -> bool {
             "computer-use-",
             "nativeuia",
             "screen-stream",
+            "vayun_speech.dll",
+            "vayun_vision.dll",
         ]
         .iter()
         .any(|name| lower.contains(name))
@@ -257,13 +254,7 @@ fn native_image(bytes: &[u8]) -> bool {
 fn resources() -> Resources {
     let provider = "bridge/openskydive_bridge/providers.json";
     let mut expected = Resources::from([(provider.into(), provider.into())]);
-    for group in [
-        ".licenses",
-        ".mcp-win",
-        ".speech-libs-win",
-        ".speech-win",
-        ".vision-win",
-    ] {
+    for group in [".licenses", ".mcp-win", ".speech-libs-win"] {
         for (source, dest) in config(group)["bundle"]["resources"].as_object().unwrap() {
             let source = source.strip_prefix("../").unwrap();
             let dest = dest.as_str().unwrap();
@@ -271,7 +262,7 @@ fn resources() -> Resources {
             assert!(expected.insert(dest.into(), source.into()).is_none());
         }
     }
-    assert_eq!(expected.len(), 9);
+    assert_eq!(expected.len(), 7);
     expected
 }
 
@@ -326,10 +317,10 @@ fn native_entry_points_stop_before_the_standard_build() {
         &[
             "# Standard build.",
             "Move-VayunRetiredResources $Root",
-            "--features native-runtime @CargoOptions",
-            "'native-runtime' -cnotin $Artifact.features",
+            "build --no-bundle @Options @CargoOptions",
+            "Test-VayunDesktopArtifact $Artifact $Desktop",
             "Assert-VayunNativeImage",
-            "Assert-VayunExecutable $Desktop",
+            "Assert-VayunExecutable $Desktop -Desktop",
         ],
     );
     ordered(
@@ -352,7 +343,6 @@ fn native_entry_points_stop_before_the_standard_build() {
             "node $Checker --noEmit",
             "node $Bundler build",
             "build-windows-mcp.ps1\" -Stage -Isolated",
-            "cargo build --offline --locked --release --jobs 1",
         ],
     );
 }
@@ -361,12 +351,11 @@ fn native_entry_points_stop_before_the_standard_build() {
 fn native_build_restores_the_release_and_publishes_both_receipts() {
     let script = text(PACKAGER, 1024 * 1024);
     for marker in [
-        "'native-runtime,tauri/custom-protocol'",
+        "'--features', 'tauri/custom-protocol'",
         "cargo build --offline --locked --release --jobs 1",
         "--bin vayun",
-        "'native-runtime' -cnotin $Artifact.features",
-        "'native-drive' -cnotin $Artifact.features",
-        "$Artifact.executable -ne $Desktop",
+        "Test-VayunDesktopArtifact $Artifact $Desktop",
+        "'vayun.exe') -Desktop",
         "$Saved['vayun.exe'] -eq $Digest",
         "ReparsePoint",
         "$Item.LinkType",
@@ -406,11 +395,11 @@ fn native_build_restores_the_release_and_publishes_both_receipts() {
         &notices,
         &[
             "metadata --format-version 1 --locked --offline",
-            "--features native-runtime,tauri/custom-protocol,mcp-launcher",
+            "--features tauri/custom-protocol,mcp-launcher",
             "function Write-VayunNativeNotices",
             "Get-VayunRustNoticePackages",
             "Get-VayunNodeNoticePackages",
-            "Get-VayunNativeLibraryNotices $Root $RuntimeAssets $Crates $Adapted",
+            "Get-VayunNativeLibraryNotices $Root $RuntimeAssets $Adapted",
             "New-VayunNativeNoticeText $Root $Crates $Npm $Adapted $LibraryText",
             "[IO.FileMode]::CreateNew",
         ],
@@ -568,6 +557,8 @@ fn candidate_paths_are_bounded() {
         "x/computer-use-driver.exe",
         "x/Interop.NativeUIA.dll",
         "x/vayun-screen-stream.exe",
+        "x/vayun_speech.dll",
+        "x/vayun_vision.dll",
         "x/App.cs",
         "vayun.exe.config",
     ] {
