@@ -83,6 +83,7 @@ struct Stage {
     looked: Vec<u64>,
     copied: Vec<u8>,
     copy_takes: u64,
+    waits: usize,
     /// Bytes a copy leaves out.
     missing: usize,
     told: Vec<(u64, Got)>,
@@ -121,6 +122,7 @@ impl Stage {
             looked: Vec::new(),
             copied: Vec::new(),
             copy_takes: MS / 10,
+            waits: 0,
             missing: 0,
             told: Vec::new(),
         }
@@ -150,6 +152,7 @@ impl World for Stage {
     }
 
     fn wait(&mut self, ns: u64) -> Result<()> {
+        self.waits += 1;
         let picture = self.coming.front().map_or(u64::MAX, |shot| shot.arrives);
         self.now = (self.now + ns).min(picture.max(self.now));
         if self.now >= self.end {
@@ -232,6 +235,60 @@ fn there_are_never_more_pictures_than_asked_for_and_always_the_newest() {
         assert_eq!(got.map(u64::from), Ok(at));
     }
     assert_eq!(stage.copied.len(), 5, "the others are never read");
+}
+
+/// Ten seconds of a screen that changes with each of its pictures, one every
+/// `period` nanoseconds. They arrive up to a millisecond late. For each picture
+/// that goes out: when it does, and how old it is.
+fn ten_seconds(period: u64, fps: u32) -> (Stage, Vec<[u64; 2]>) {
+    let mut stage = Stage::new([], 10_000);
+    let shots = (0..10_000 * MS / period).map(|n| {
+        let made = START + n * period;
+        Shot {
+            arrives: made + MS + [0, 900_000, 100_000, 500_000, 300_000][n as usize % 5],
+            made,
+            colour: n as u8,
+        }
+    });
+    stage.coming = shots.collect();
+    let made: Vec<u64> = stage.coming.iter().map(|shot| shot.made).collect();
+    stage.copy_takes = 2 * MS;
+    assert_eq!(stage.run(fps), DONE);
+    let out = stage.told.iter().map(|(at, got)| {
+        // The number of the last picture with this colour.
+        let last = made.partition_point(|made| made < at) - 1;
+        let back = (last as u8).wrapping_sub(got.as_ref().unwrap().2);
+        [*at, at - made[last - usize::from(back)]]
+    });
+    let out = out.collect();
+    (stage, out)
+}
+
+#[test]
+fn a_screen_with_the_rate_of_the_stream_is_never_held_back() {
+    // 59.94 and 60 pictures a second.
+    for period in [16_683_350, 16_666_667] {
+        let (stage, out) = ten_seconds(period, 60);
+        assert_eq!(out.len() as u64, 10_000 * MS / period);
+        assert!(out.iter().all(|[_, age]| *age <= 4 * MS));
+        // It wakes for a picture and seldom for a turn.
+        assert!(stage.waits <= out.len() * 3 / 2);
+    }
+}
+
+#[test]
+fn a_faster_screen_does_not_raise_the_rate_of_the_stream() {
+    for (period, fps) in [(6_944_444, 60), (13_333_333, 60), (16_600_000, 60), (MS, 50)] {
+        let (_, out) = ten_seconds(period, fps);
+        let count = out.len() as u64;
+        // Whatever part of the time one looks at.
+        let turn = 1_000_000_000 / u64::from(fps);
+        for from in 0..out.len() {
+            let time = out[out.len() - 1][0] - out[from][0];
+            assert!((out.len() - from - 1) as u64 * turn <= time + turn / 2);
+        }
+        assert!(count + 2 >= 10 * u64::from(fps), "{count} of {fps}");
+    }
 }
 
 #[test]
