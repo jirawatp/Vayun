@@ -123,7 +123,7 @@ mod tests {
         let token = Arc::new(AtomicBool::new(false));
         engine.begin(json!({"type":"drive","task":"d","mode":"act"}), &token);
         engine.accept(
-            json!({"type":"step","task":"d","id":"r","code":"computer.read()"}),
+            json!({"type":"step","task":"d","id":"r","code":"computer.app(\"Notes\").read()"}),
             &token,
         );
         let ask = events.take().pop().unwrap();

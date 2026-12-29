@@ -206,10 +206,10 @@ pub(super) fn prepare(
     extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     #[cfg(all(windows, feature = "native-runtime"))]
-    let rules = format!("{RULES}{}", super::screen::rule());
+    let rules: &str = &format!("{RULES}{}", super::screen::rule());
     #[cfg(not(all(windows, feature = "native-runtime")))]
     let rules = RULES;
-    body["messages"][0]["content"] = super::instructions(&rules, recap, notes, reply);
+    body["messages"][0]["content"] = super::instructions(rules, recap, notes, reply);
     #[cfg(all(windows, feature = "native-runtime"))]
     let extra = match previous.and_then(|step| step["app"].as_str()) {
         Some(app) if super::screen::alone(app) => Extra::default(),

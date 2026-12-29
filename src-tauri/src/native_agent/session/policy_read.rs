@@ -97,10 +97,6 @@ impl Reads {
 }
 
 impl<F: Fn(String)> Engine<F> {
-    pub(super) fn by_policy(&self) -> bool {
-        self.invocation.args.iter().any(|flag| flag == policy_worker::FLAG)
-    }
-
     pub(super) fn policy_start(
         &mut self,
         task: &mut Task,

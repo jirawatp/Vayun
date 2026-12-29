@@ -270,3 +270,13 @@ fn a_plan_is_offered_for_the_window_of_an_app_and_never_for_the_whole_screen() {
         assert_eq!(sent[1].wire.contains("run_plan"), plans, "{app}");
     }
 }
+
+#[test]
+fn a_question_about_the_screen_that_waited_too_long_shares_nothing() {
+    let mut case = drive("act", vec![], vec![]);
+    let (ask, _) = asked(&step(&mut case, "computer.read()"), "native-visual-");
+    case.engine.expire_approval(Instant::now() + Duration::from_secs(3600));
+    assert_eq!(case.events.take().last().unwrap()["outcome"], "not_run");
+    assert!(case.yes(&ask).is_empty());
+    assert_eq!(case.calls(), ["screen"]);
+}

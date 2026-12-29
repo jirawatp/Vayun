@@ -83,7 +83,7 @@ pub(super) struct Observed {
 
 impl Observed {
     /// The controls that go with the picture of this window.
-    #[cfg(any(test, feature = "native-runtime"))]
+    #[cfg(feature = "native-runtime")]
     pub(super) fn beside(&self) -> Option<super::WindowList> {
         match &self.text {
             Some(Numbers::Controls(list)) if self.image_shared => Some(list.beside(&self.app, &self.image)),

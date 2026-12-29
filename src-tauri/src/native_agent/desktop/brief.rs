@@ -18,7 +18,7 @@ pub(in crate::native_agent) const UNREADABLE: &str = "This background window rep
 #[cfg(any(windows, test))]
 const TEXT: usize = 12_000;
 /// The same beside the picture of the window, which takes room too.
-#[cfg(any(windows, test))]
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
 const BESIDE: usize = 6_000;
 #[cfg(any(windows, test))]
 const HEAD: usize = 1_000;
@@ -34,7 +34,8 @@ pub(in crate::native_agent) struct WindowList {
     app: String,
     text: String,
     rows: Vec<(u64, String)>,
-    /// Pixels of the picture that the places count in.
+    /// Pixels of the picture that the places count in. Only the build without Python sends both.
+    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
     size: [u32; 2],
 }
 
@@ -125,7 +126,7 @@ impl WindowList {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows, feature = "native-runtime"))]
     pub(in crate::native_agent) fn sized(mut self, size: [u32; 2]) -> Self {
         self.size = size;
         self

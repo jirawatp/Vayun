@@ -32,6 +32,7 @@ pub(in crate::native_agent) struct Script {
     /// Whose window the last picture was.
     pub(in crate::native_agent) pictured: String,
     /// Whose window is under each point of the whole screen that is asked about.
+    #[cfg(all(windows, feature = "native-runtime"))]
     pub(in crate::native_agent) under: std::collections::VecDeque<Result<&'static str>>,
 }
 
@@ -91,6 +92,7 @@ impl Script {
         Ok((name, side("x").zip(side("y")).map(|(x, y)| [x, y])))
     }
 
+    #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn beside(&self) -> Option<super::WindowList> {
         let list = super::WindowList::fixture(&self.pictured, self.listed);
         (self.numbered && !list.empty()).then_some(list)

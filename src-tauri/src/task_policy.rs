@@ -29,7 +29,7 @@ impl TryFrom<String> for ReadView {
     }
 }
 
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(all(windows, feature = "native-runtime"))]
 impl ReadView {
     pub(crate) fn name(self) -> &'static str {
         match self {

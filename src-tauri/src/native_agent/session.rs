@@ -535,9 +535,8 @@ impl<F: Fn(String)> Engine<F> {
             && super::planner::overlay_model(&self.invocation, "--local-preview").is_some()
     }
 
-    #[cfg(not(all(windows, feature = "native-runtime")))]
     fn by_policy(&self) -> bool {
-        false
+        self.invocation.args.iter().any(|flag| flag == "--task-policy")
     }
 
     fn text_act(&self) -> bool {
