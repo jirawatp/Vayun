@@ -202,6 +202,7 @@ mod tests {
         answers: true,
         task: true,
         idle: true,
+        early: false,
     };
 
     fn next(inbox: &Inbox) -> Input {

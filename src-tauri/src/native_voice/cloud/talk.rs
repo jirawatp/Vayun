@@ -183,6 +183,7 @@ impl<'a, S: Studio> Talk<'a, S> {
         let profile = Profile::of(studio.provider().into());
         let limits = Limits {
             cap_usd_per_hour: CAP_USD,
+            early_start: asked.shares.early,
             ..Limits::default()
         };
         let now = studio.now();

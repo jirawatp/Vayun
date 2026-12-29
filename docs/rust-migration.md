@@ -351,7 +351,7 @@ earlier package records the removal of the Milvus client, pandas and grpcio.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry, Act and Guide tasks. Visual and background planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. The `native-runtime` build runs all of them in Rust, also in Private mode, with realtime task models and in a background window. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Typed Act and Guide](#local-text-on-windows) use captions by default. [Visual Act](#local-visual-act-on-windows) has a separate opt-in. Other general agent sessions still use Python. |
-| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). In the Windows native build Gemini, OpenAI, OpenRouter and Qwen also [control tasks](live-voice.md) without Python. Early start is not there yet. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). In the Windows native build Gemini, OpenAI, OpenRouter and Qwen also [control tasks](live-voice.md) without Python, and a task can [get ready](live-voice.md) before the sentence ends. |
 | [Installer and distribution](#phase-1--remove-all-python) | The standard installer has no interpreter, extension or fallback, and an update removes the earlier ones ([details](privacy.md#windows-upgrades)). A clean Windows run is still required. |
 
 ### What still requires Python on Windows
@@ -492,7 +492,8 @@ Each worker checks cancellation again before using a result.
   sentence goes to a second fixed endpoint for transcription. The
   relay and transcription both select only OpenAI. Pictures and spoken
   approvals each need their own choice on the page and in the saved settings. The task planner is
-  outside this worker, and early start is not built. All of this ran against scripted services only.
+  outside this worker. With early start on, a task [waits ready](../src-tauri/src/native_agent/session/sentence.rs) for the
+  end of its sentence, and its model gets nothing before. All of this ran against scripted services only.
   See [privacy](privacy.md#native-windows-development-package)
   for consent, data transmission and costs.
 

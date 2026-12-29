@@ -9,6 +9,7 @@ const ALL: Shares = Shares {
     answers: true,
     task: true,
     idle: true,
+    early: false,
 };
 
 struct Work {

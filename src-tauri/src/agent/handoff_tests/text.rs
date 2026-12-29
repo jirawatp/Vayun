@@ -176,7 +176,6 @@ fn a_text_turn_refuses_other_modes_senders_models_tasks_and_malformed_lines() {
             ("task", json!("other")),
             ("text", json!("model")),
             ("text", json!("unsupported")),
-            ("early", json!(true)),
             ("background", json!(true)),
         ] {
             let mut changed = recap("current");
@@ -184,6 +183,18 @@ fn a_text_turn_refuses_other_modes_senders_models_tasks_and_malformed_lines() {
             agent.send(&valid);
             agent.send(&changed.to_string());
             refused(&agent, &events, changed["task"].as_str().unwrap());
+        }
+        // Nobody is there who could say the rest of this sentence.
+        let mut half = recap("current");
+        half["early"] = json!(true);
+        agent.send(&valid);
+        agent.send(&half.to_string());
+        if cfg!(all(windows, feature = "native-runtime")) {
+            let event = events.try_recv().unwrap();
+            assert_eq!((&event["type"], &event["withdrawn"]), (&json!("stopped"), &json!(true)));
+            assert!(events.try_recv().is_err() && !agent.is_busy());
+        } else {
+            refused(&agent, &events, "current");
         }
         agent.send(&valid);
         agent.send(&follow.replacen('{', r#"{"task":"old","#, 1));

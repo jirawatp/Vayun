@@ -132,6 +132,16 @@ impl Slot {
         self.seat.lock().unwrap().controls_tasks
     }
 
+    /// Whether a conversation sits here that says how a sentence ends. Pause
+    /// words hear none, and one that is ending may not live to its end.
+    pub(super) fn hears_sentences(&self) -> bool {
+        if self.is_local() {
+            return false;
+        }
+        let seat = self.seat.lock().unwrap();
+        seat.controls_tasks && !seat.parting && seat.hears_requests()
+    }
+
     /// Whether pause words listen, or are about to.
     fn is_local(&self) -> bool {
         self.running
@@ -287,6 +297,10 @@ impl Farewell {
 /// The voice slot, taken for a conversation that is about to start.
 pub(super) struct VoiceSlot<'a>(MutexGuard<'a, Option<Conversation>>);
 
+/// Every voice here controls tasks once it is there. So what is in the way of
+/// another program's task is only the switch itself.
+const SWITCHING: &str = "Cloud voice is being switched on or off. Ask again in a few seconds.";
+
 /// What a conversation means for a task that is about to start.
 pub(super) enum Floor {
     /// Nobody talks, or the conversation stays on during the task.
@@ -326,7 +340,7 @@ impl Agent {
             // A pending switch counts too.
             // A task ends it, also one of an MCP client. Only a Handoff to a
             // local model waits for the person instead.
-            super::silent_handoff(worker).map_or(Floor::End, Floor::Refuse)
+            super::silent_handoff(worker).map_or(Floor::End, |_| Floor::Refuse(SWITCHING))
         } else {
             Floor::Free
         }

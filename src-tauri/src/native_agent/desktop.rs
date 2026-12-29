@@ -336,6 +336,24 @@ impl Desktop {
         }
     }
 
+    /// The driver of an ordinary task, started before its first step. It is
+    /// asked for nothing but what it can do. None: that step starts one.
+    pub(super) fn warm(bridge: &Path, door: Door, cancelled: &Arc<AtomicBool>) -> Option<Self> {
+        if cfg!(test) {
+            return None; // a test has no driver beside it
+        }
+        #[cfg(windows)]
+        {
+            let mut desktop = Self::with_door(bridge, door);
+            desktop.connect(cancelled).is_ok().then_some(desktop)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bridge, door, cancelled);
+            None
+        }
+    }
+
     /// Only for tests: the setting is off.
     #[cfg(test)]
     pub(super) fn new(bridge: &Path) -> Self {

@@ -33,6 +33,7 @@ mod recall;
 mod review;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod scrubbed;
+mod sentence;
 mod steering;
 mod text_handoff;
 mod unanswered;
@@ -352,7 +353,10 @@ pub(super) struct Engine<F> {
     background_read: bool,
     private: bool,
     task: Option<Task>,
+    /// Only while a request begins with a sentence that is over.
+    heard: Option<sentence::Heard>,
     desktop: Option<Desktop>,
+    pub(super) warm: fn(&std::path::Path, Door, &Arc<AtomicBool>) -> Option<Desktop>,
     pub(super) controls: Arc<Controls>,
     pub(super) seat: super::conversation::Seat,
     scrubber: std::sync::LazyLock<Scrubber>,
@@ -432,7 +436,9 @@ impl<F: Fn(String)> Engine<F> {
             scoped_drive,
             background_read,
             private,
+            heard: None,
             desktop: None,
+            warm: Desktop::warm,
             controls: Default::default(),
             seat: Default::default(),
             task: None,
@@ -1114,6 +1120,8 @@ impl<F: Fn(String)> Engine<F> {
                 // Sent while the task ended. It changes nothing and starts nothing.
                 let task = field(&msg, "task", 256).unwrap_or_default();
                 (self.emit)(json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string());
+            } else if self.is_early(&msg) {
+                self.begin_early(msg, cancelled);
             } else if matches!(kind, "start" | "drive" | "follow_up") {
                 self.begin(msg, cancelled);
             } else if kind == "step" {
@@ -1155,6 +1163,12 @@ impl<F: Fn(String)> Engine<F> {
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.policy_image() {
             let keep = self.policy_command(&mut task, &msg, cancelled);
+            if keep {
+                self.task = Some(task);
+            }
+            return;
+        }
+        if let Some(keep) = self.while_said(&mut task, &msg) {
             if keep {
                 self.task = Some(task);
             }
@@ -1532,8 +1546,7 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         self.mode = task.mode.clone();
-        self.simple(&task, "thinking");
-        self.tell_voice(&task, &msg["text"]);
+        self.announce(&mut task, &msg["text"]);
         let keep = if drive {
             true
         } else if self.fake {
@@ -1579,7 +1592,7 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 task.earlier = earlier.filter(|_| recap.is_some()).map(Box::new);
                 task.route = Route::PlannerConsent(clean, recap);
-                self.consent(&mut task)
+                self.first_question(&mut task)
             }
         } else {
             self.end(&mut task, "Invalid task.");

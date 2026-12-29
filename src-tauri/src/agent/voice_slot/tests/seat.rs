@@ -274,14 +274,10 @@ fn a_request_counts_as_spoken_only_while_a_conversation_could_have_said_it() {
 #[test]
 fn a_handoff_runs_beside_a_voice_that_can_stop_it_and_waits_for_one_that_cannot() {
     use crate::native_agent::{HANDOFF_PLAN, TEXT_HANDOFF};
-    for (args, mode, reason) in [
-        (&["--native-agent", TEXT_HANDOFF][..], "act", "text handoff"),
-        (
-            &["--native-agent", "--local-visual", HANDOFF_PLAN],
-            "act",
-            "visual handoff",
-        ),
-        (&["--native-agent", "--local-dry"], "dry", "dry run"),
+    for (args, mode) in [
+        (&["--native-agent", TEXT_HANDOFF][..], "act"),
+        (&["--native-agent", "--local-visual", HANDOFF_PLAN], "act"),
+        (&["--native-agent", "--local-dry"], "dry"),
     ] {
         for controls in [true, false] {
             let mut bench = bench(controls);
@@ -297,7 +293,7 @@ fn a_handoff_runs_beside_a_voice_that_can_stop_it_and_waits_for_one_that_cannot(
             bench.agent.send_remote(&request.to_string());
             if !controls {
                 let refused = bench.says("failed");
-                assert!(refused["reason"].as_str().unwrap().contains(reason), "{refused}");
+                assert_eq!(refused["reason"], SWITCHING);
                 assert!(bench.agent.voice.is_up() && !bench.agent.is_busy());
                 bench.silent();
                 continue;

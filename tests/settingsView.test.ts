@@ -1279,7 +1279,7 @@ describe("privacy and safety", () => {
     await open("privacy");
     const early = byLabel<HTMLInputElement>("Start while I am still speaking (experimental)");
     expect(early.checked).toBe(false);
-    expect(early.closest("label")?.textContent).toContain("half-heard");
+    expect(early.closest("label")?.textContent).toContain("can act on half-heard words");
     expect(early.closest("label")?.textContent).toContain("If cloud voice was on, turn it on again");
     change(early, true);
     await flush();
@@ -1327,7 +1327,9 @@ describe("privacy and safety", () => {
       api.reach = async () => FULL_REACH;
       await open("privacy");
       expect(shown()).toEqual([APPROVE, EARLY]);
-      expect(row(EARLY).textContent).toContain("half-heard");
+      expect(row(EARLY).textContent).toContain("ready from half-heard words");
+      expect(row(EARLY).textContent).toContain("Your task model gets nothing before you finish the sentence");
+      expect(row(EARLY).textContent).toContain("If cloud voice was on, turn it on again");
     });
 
     it("keeps the warning of early starting where it is on and the app has not said that it does nothing", async () => {

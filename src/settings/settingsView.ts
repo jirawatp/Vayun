@@ -476,8 +476,11 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           t("Say “yes” or “确认” to approve, “no” or “不要” to decline. “Okay” and “好的” leave the question open. Voice can mishear you and cannot identify speakers. A question with a picture or a longer text must be read in the panel first. Restart cloud voice to apply.",
             "พูด “yes” หรือ “确认” เพื่ออนุญาต และ “no” หรือ “不要” เพื่อปฏิเสธ “Okay” และ “好的” ไม่มีผล ระบบอาจฟังผิดและแยกผู้พูดไม่ได้ คำถามที่มีภาพหรือข้อความยาวต้องอ่านในแผงก่อน มีผลเมื่อเปิดเสียงบนคลาวด์ครั้งต่อไป"), into),
         early: toggle(t("Start while I am still speaking (experimental)", "เริ่มทำก่อนฉันพูดจบ (ทดลอง)"), "earlyStart",
-          t("Vayun can act on half-heard words and send nearby speech to your provider. Applies to the next task. If cloud voice was on, turn it on again.",
-            "อาจคลิกหรือพิมพ์จากคำสั่งที่ได้ยินไม่ครบ และส่งเสียงคนรอบข้างให้ผู้ให้บริการ เริ่มใช้งานถัดไป ถ้าเปิดเสียงบนคลาวด์อยู่ ให้ปิดแล้วเปิดใหม่"), into),
+          api.platform() === "windows"
+            ? t("Vayun gets the task ready from half-heard words. Your task model gets nothing before you finish the sentence. If cloud voice was on, turn it on again.",
+              "Vayun เตรียมงานจากคำที่ได้ยินก่อนคุณพูดจบ โมเดลที่ทำงานจะยังไม่ได้รับอะไรจนกว่าคุณจะพูดจบประโยค ถ้าเปิดเสียงบนคลาวด์อยู่ ให้ปิดแล้วเปิดใหม่")
+            : t("Vayun can act on half-heard words and send nearby speech to your provider. Applies to the next task. If cloud voice was on, turn it on again.",
+              "อาจคลิกหรือพิมพ์จากคำสั่งที่ได้ยินไม่ครบ และส่งเสียงคนรอบข้างให้ผู้ให้บริการ เริ่มใช้งานถัดไป ถ้าเปิดเสียงบนคลาวด์อยู่ ให้ปิดแล้วเปิดใหม่"), into),
       };
       // The core refuses it in a build that cannot keep the promise.
       const pixels = api.platform() !== "windows" ? [] : [

@@ -1368,6 +1368,9 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   sentence is over while the model still answers, it is asked again at once with the whole sentence. After a click that
   changed nothing, a "done" is asked about once more. With OpenRouter, an answer that takes over three seconds is asked for
   a second time. These requests go to the same provider and are paid for like any other.
+  **In the Windows build without Python your task model gets nothing before the sentence ends.** Half a sentence reads
+  no window, takes no picture and opens no question. If it was no request, your task model never hears of it. The voice
+  service gets the same as without early start.
 - **A custom server** receives the same model requests, and `VAYUN_API_KEY` if it is set, at the address you enter.
   The address is kept in `settings.json` on your computer.
 - **The Qwen brain** is off by default. Only **Settings → Models → How tasks run → Another realtime model → Qwen Omni (realtime)** turns
@@ -1401,7 +1404,8 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   picture switches of Cloud voice do not limit these screenshots. A typed task opens the session too, without microphone
   audio. Only your own speech can start, change, stop or approve a task: the bridge refuses these calls when they come
   from a turn about the screen. The actions stop at `VAYUN_BRAIN_CAP_USD`, and the voice has the hourly limit
-  described below. With early start on, Google gets the names of the running apps with your
+  described below. With early start on (not in the Windows build without Python, where the actions wait for the end of
+  the sentence), Google gets the names of the running apps with your
   first words, and the text and picture of the window in front only after the sentence proved to be a request. Up to 35
   seconds of the sentence you are saying are then kept in memory.
   When a sentence that started a task early ends, Google gets the text that your computer's recognizer heard. The audio is sent a second time only when

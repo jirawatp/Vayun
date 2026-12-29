@@ -147,6 +147,8 @@ fn key_status_uses_the_existing_openai_slot_and_never_selects_voice() {
     let stored = key(source, &selected(source), &|_| None, &saved).unwrap();
     assert_eq!(stored.state, KeyState::Ready);
     assert!(!serde_json::to_string(&stored).unwrap().contains(&"v".repeat(8)));
+    // Settings offers the early start of a task by this name.
+    assert_eq!(serde_json::to_value(&stored).unwrap()["earlyStart"], true);
     assert_eq!(
         check_open(|| selected(source), &|_| None, &saved, ready),
         Ok(Some(source))

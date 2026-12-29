@@ -467,7 +467,11 @@ fn request(provider: Provider, granted: Shares, msg: &Value) -> Result<Asked, &'
     let fields = msg.as_object().ok_or(UNSUPPORTED)?;
     let mut asked = Asked {
         sound: true,
-        shares: Shares::default(),
+        // The saved setting alone decides this one. No line asks for it.
+        shares: Shares {
+            early: granted.early,
+            ..Shares::default()
+        },
         language: None,
     };
     let agreed = |value: &Value, granted: bool| match value.as_bool() {

@@ -95,9 +95,10 @@ export type AgentEvent =
   /**
    * What became of a new instruction sent while the task runs (`follow_up`): `taken` by the agent, which reads it
    * before its next step, and any question then open was withdrawn, answered no; `read` once the agent has it;
-   * `not_taken` when this agent cannot change course mid-task, and the task goes on as it was.
+   * `not_taken` when this agent cannot change course mid-task, and the task goes on as it was. `whole`: the task had
+   * begun on a sentence's first words, and these are the whole of it, so they are its request and no change of it.
    */
-  | { type: "steer"; task: string; state: SteerState }
+  | { type: "steer"; task: string; state: SteerState; whole?: true }
   /**
    * The model this run of the task asks: `brain` when it is the Qwen Omni realtime brain the person chose in Settings,
    * otherwise the configured provider/model. Sent once as each run begins; the panel shows it as a small label.
@@ -295,7 +296,7 @@ export function isTarget(value: unknown): value is string {
 }
 
 /** The one event type each optional mark belongs to; anything but `true` is left out. */
-const MARKS = { early: "voice_request", withdrawn: "stopped", acted: "guide" } as const;
+const MARKS = { early: "voice_request", withdrawn: "stopped", acted: "guide", whole: "steer" } as const;
 
 function keepMarks(event: Record<string, unknown>, json: Record<string, unknown>): void {
   for (const [mark, type] of Object.entries(MARKS)) if (event["type"] === type && json[mark] === true) event[mark] = true;
