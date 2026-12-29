@@ -1639,9 +1639,10 @@ input was used. See [what is sent](privacy.md#window-pictures-for-hosted-models)
 ### Windows foreground Agent preview
 
 `VAYUN_NATIVE_AGENT` chose this preview while the app still had a Python worker. Now every task runs in Rust, and the
-variable turns tasks off when it is set. The [measurements](../qa/native-agent/README.md) of the preview cover protocol
-and resource costs only. Validate focus restoration after local consent, overlay
-occlusion, blinking cursors, high DPI, physical intervention and cancellation
+variable turns tasks off when it is set. On macOS and Linux `1` still selects this worker in place of the Python
+bridge. It refuses every read and input there, because its driver needs Windows. The
+[measurements](../qa/native-agent/README.md) of the preview cover protocol and resource costs only. Validate focus
+restoration after local consent, overlay occlusion, blinking cursors, high DPI, physical intervention and cancellation
 during global input on a controlled desktop. The last Win32 check and the driver's actual delivery are separate
 operations.
 
