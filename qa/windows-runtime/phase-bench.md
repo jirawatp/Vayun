@@ -296,6 +296,7 @@ commits of both builds.
 git worktree remove --force "$Kit\..\vayun-70aabdfa"   # Phase 2: vayun-1914c1e5
 Remove-Item -Recurse "$Work\trial"
 Remove-Item -Recurse "$Work\voice"               # Settings of the two builds of step 5
+Remove-Item -Recurse "$Kit\build\bench-window"    # The test window. Step 1 says how to build it again.
 Remove-Item -Recurse "$Kit\build\vayun-phase-*"   # Only there when Windows still had a file of a run in use.
 ```
 
