@@ -1441,13 +1441,13 @@ describe("privacy and safety", () => {
 
   it("shows why a build cannot keep to visible pixels and puts the switch back", async () => {
     api.os = "windows";
-    api.rejectWith = "“Visible pixels only” needs the Windows app without Python.";
+    api.rejectWith = "“Visible pixels only” works in the Windows app only.";
     await open("privacy");
     const box = byLabel<HTMLInputElement>("Visible pixels only (Windows)");
     change(box, true);
     await flush();
     expect(box.checked).toBe(false);
-    expect(text()).toContain("needs the Windows app without Python");
+    expect(text()).toContain("works in the Windows app only");
   });
 
   it.each(["mac", "linux"] as const)("hides background input and visible pixels only on %s", async (platform) => {
