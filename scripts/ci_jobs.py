@@ -28,8 +28,8 @@ SCREEN_STREAM = (*BRIDGE, "scripts/build-screen-stream.sh", "scripts/build-linux
                  "scripts/check_runtime.py", "scripts/linux-packages.txt",
                  "src-tauri/tauri.screen-stream-linux.conf.json")
 APP = (*PAGE, "src-tauri/", *BRIDGE_CODE, "bridge/tests/mcp_reference/", "scripts/linux-packages.txt", "qa/live/")
-PACKAGE_WINDOWS = ("scripts/", "src-tauri/", "native/phase-check/", "package.json", "package-lock.json", "LICENSE", "NOTICE",
-                   "bridge/openskydive_bridge/providers.json")
+PACKAGE_WINDOWS = ("scripts/", "src-tauri/", "native/phase-check/", "qa/bench-window/", "package.json", "package-lock.json",
+                   "LICENSE", "NOTICE", "bridge/openskydive_bridge/providers.json")
 DRIVER = ("scripts/computer-use.ref", "scripts/computer-use-patches/", "scripts/computer_use_patches.py")
 
 READS = {
@@ -42,7 +42,7 @@ READS = {
              "bridge/pyproject.toml", "bridge/tests/__init__.py", "bridge/tests/mcp_reference/",
              "bridge/tests/test_driving.py", "bridge/tests/test_window_frames.py",
              "qa/phase_bench.py", "qa/phase_page.py", "qa/phase_rules.py", "qa/phase_windows.py", "qa/phase_workloads.py",
-             "qa/bench_window.py", "qa/bench-window/", "qa/bench_remote_demo.py",
+             "qa/bench_window.py", "qa/bench-window/", "qa/bench_remote_demo.py", "qa/windows-runtime/phase-bench.md",
              ".github/pull_request_template.md", ".github/workflows/build.yml"),
     "core-windows": CORE,
     "package-windows": PACKAGE_WINDOWS,
