@@ -144,7 +144,7 @@ jobs:
       # generate_context! fails to compile when tauri.conf.json's frontendDist is missing; the tests never load it.
       - run: mkdir -p dist
         shell: bash
-      - run: cargo test --lib --test mcp_mode --test update --test doctor --quiet
+      - run: cargo test --lib --test mcp_mode --test mcp_windows --test closed_diagnostics --test update --quiet
         working-directory: src-tauri
 
   # How the Windows package is built and checked, with small fixtures: the build scripts, the closed inventory, the
