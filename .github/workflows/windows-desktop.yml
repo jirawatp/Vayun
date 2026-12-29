@@ -10,6 +10,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/windows-desktop.yml
+      - native/vision/**
       - scripts/test-windows-desktop.ps1
       - src-tauri/Cargo.lock
       - src-tauri/Cargo.toml

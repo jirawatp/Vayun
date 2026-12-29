@@ -60,7 +60,7 @@ class WindowsBuildOptions(unittest.TestCase):
                 self.assertIsInstance(tauri, dict)
                 self.assertLessEqual(needed, set(tauri["features"]))
 
-    def test_windows_pages_get_the_commands_they_call_and_no_others(self) -> None:
+    def test_windows_pages_get_the_events_and_no_other_command_of_tauri(self) -> None:
         config, rules, others = data("tauri.windows.conf.json"), data("capabilities/windows.json"), data("capabilities/default.json")
         # Tauri then leaves out each command of its plugins that this file does not allow.
         self.assertIs(config["build"]["removeUnusedCommands"], True)
@@ -68,13 +68,7 @@ class WindowsBuildOptions(unittest.TestCase):
         self.assertEqual(rules["platforms"], ["windows"])
         self.assertEqual(rules["windows"], others["windows"])
         self.assertEqual(rules["permissions"], ["core:event:default"])
-        # A page that imports more of Tauri needs its permission in windows.json too.
-        used = set()
-        for path in (ROOT / "src").rglob("*.ts*"):
-            text = path.read_text(encoding="utf-8")
-            used |= set(re.findall(r"""@tauri-apps/([\w/-]+)""", text))
-            self.assertNotRegex(text, r"data-tauri-drag-region|plugin:\w", path.name)
-        self.assertEqual(used, {"api/core", "api/event"})
+        # tests/tauriCommands.test.ts looks at what the pages call.
         # Tauri's own tool passes the setting on. Plain Cargo needs the variable.
         native = (ROOT / "scripts/build-windows-native-runtime.ps1").read_text(encoding="utf-8")
         self.assertLess(native.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"), native.index("cargo build"))
@@ -90,6 +84,14 @@ class WindowsBuildOptions(unittest.TestCase):
                                   "bcrypt", "bcryptprimitives", "wtsapi32", "powrprof", "ws2_32", "comctl32", "webview2loader"})
         # delayimp.lib comes with the MSVC linker only.
         self.assertIn('if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {\n        delay("vayun", &LATER);', build)
+
+    def test_the_check_on_a_real_desktop_starts_for_every_crate_the_driver_uses(self) -> None:
+        paths = (ROOT / ".github/workflows/windows-desktop.yml").read_text(encoding="utf-8").split("workflow_dispatch", 1)[0]
+        used = {crate for path in (TAURI / "src/desktop_driver").rglob("*.rs")
+                for crate in re.findall(r"\bvayun_(\w+)::", path.read_text(encoding="utf-8"))}
+        self.assertIn("vision", used)
+        for crate in used:
+            self.assertIn(f"- native/{crate}/**\n", paths)
 
 
 if __name__ == "__main__":

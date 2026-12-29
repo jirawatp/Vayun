@@ -70,6 +70,7 @@ class CiJobsTest(unittest.TestCase):
             "README.md": {"core"},
             ".github/pull_request_template.md": {"core"},
             ".github/workflows/build.yml": {"actionlint", "core"},
+            ".github/workflows/windows-desktop.yml": {"actionlint", "core"},
             ".github/workflows/bridge-jiuwen.yml": {"actionlint", "bridge-jiuwen"},
             "src/ui/view.ts": OVERLAY | APP,
             "tests/view.test.ts": OVERLAY,
