@@ -2835,6 +2835,11 @@ pub fn run() {
         std::process::exit(code);
     }
     #[cfg(windows)]
+    if !crate::libraries::load() {
+        diagnostic!("Vayun: a library of Windows is missing");
+        std::process::exit(1);
+    }
+    #[cfg(windows)]
     start_async_threads();
     let context = tauri::generate_context!();
     check_setup_if_asked(&context);

@@ -21,7 +21,7 @@ const PROVIDER_VARIABLES: &[&str] = include!(concat!(env!("OUT_DIR"), "/mcp-vari
 // be supplied by the host and must not override the user's path redaction.
 // For a missing or unusual result, use the original known-folder resolver.
 #[cfg(windows)]
-fn profile_directory() -> Option<std::path::PathBuf> {
+pub(super) fn profile_directory() -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
@@ -52,13 +52,10 @@ fn profile_directory() -> Option<std::path::PathBuf> {
 }
 
 fn home_directory() -> Option<std::path::PathBuf> {
+    // Without the shell, which brings the libraries of the screen.
     #[cfg(windows)]
-    if super::transport::OVERRIDE.is_some() {
-        // A custom profile already supplies the endpoint location. On the
-        // default path, share the shell resolver needed by the endpoint.
-        if let Some(path) = profile_directory() {
-            return Some(path);
-        }
+    if let Some(path) = profile_directory() {
+        return Some(path);
     }
     dirs::home_dir()
 }

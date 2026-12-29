@@ -62,10 +62,19 @@ pub fn run() -> Option<i32> {
     let mut arguments = std::env::args_os().skip(1);
     let mode = arguments.next()?;
     let rest: Vec<OsString> = arguments.collect();
-    if mode == DRIVER {
-        return Some(if rest.is_empty() { drive() } else { REFUSED });
+    if mode != DRIVER && mode != stream::MODE {
+        return None;
     }
-    (mode == stream::MODE).then(|| stream::run(&rest))
+    if !crate::libraries::load() {
+        return Some(REFUSED);
+    }
+    Some(if mode == stream::MODE {
+        stream::run(&rest)
+    } else if rest.is_empty() {
+        drive()
+    } else {
+        REFUSED
+    })
 }
 
 fn drive() -> i32 {
