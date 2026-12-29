@@ -210,8 +210,8 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target with `native-runtime` | Passed |
 | Clippy, Windows GNU target without it, and Linux | Passed |
-| Application library under Wine | 2,504 passed, 26 ignored |
-| Application library on Linux | 1,528 passed, 7 ignored |
+| Application library under Wine | 2,526 passed, 26 ignored |
+| Application library on Linux | 1,530 passed, 7 ignored |
 | Script tests | 427 run, 7 skipped, none failed |
 
 The numbers are of the build that has the driver, the lists of controls, the
