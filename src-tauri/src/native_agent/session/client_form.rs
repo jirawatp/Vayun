@@ -36,7 +36,8 @@ impl<F: Fn(String)> Engine<F> {
                 Approval::Model => true,
                 // One yes to a guide covers many looks.
                 Approval::Operation(op) => wordless(&op.data) && !self.local_guide(task),
-                _ => false,
+                #[cfg(all(windows, feature = "native-runtime"))]
+                Approval::Locator(_) | Approval::Current(_) | Approval::Policy(_) => false,
             }
     }
 

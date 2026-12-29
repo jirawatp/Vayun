@@ -243,6 +243,29 @@ fn the_timing_log_counts_every_look_of_a_guide_and_nothing_of_the_steps() {
     assert_eq!((calls, &lines.last().unwrap()["result"]), (4, &json!("answered")));
 }
 
+/// Only what the person did counts, and only once.
+#[test]
+fn a_follow_up_of_a_guide_knows_the_steps_that_the_person_did() {
+    let events = Events::default();
+    let mut e = guide(&events, &[step("Click Export")], 2);
+    circled(&mut e, &events);
+    for n in ["guide-1", "guide-1"] {
+        say(&mut e, answer(&json!(n), true));
+    }
+    e.advance_walk(Instant::now() + QUIET);
+    assert_eq!(events.take().last().unwrap()["title"], "Click Export");
+    say(&mut e, json!({"type":"stop"}));
+    let next = json!({"dir":"command","type":"follow_up","task":"t","mode":"guide","text":"And now?",
+        "previous_request":"Export it","previous_summary":crate::native_agent::conversation::STOPPED});
+    let kept = e.seat.take(&e.invocation, &next).unwrap();
+    let done: Vec<_> = kept.turns[0]
+        .steps()
+        .iter()
+        .filter(|step| !step.contains("Looking at"))
+        .collect();
+    assert_eq!(done, ["Open the File menu · Notes"]);
+}
+
 #[test]
 fn a_no_and_an_old_question_end_the_guide_without_a_look() {
     for expired in [false, true] {

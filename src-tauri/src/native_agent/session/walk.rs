@@ -303,6 +303,11 @@ impl<F: Fn(String)> Engine<F> {
         step.spot = None;
         step.next = Next::Look(now + QUIET);
         step.until = now + WAITS;
+        let title = step.title.clone();
+        if let Some((app, _)) = task.observation.clone() {
+            // A request that goes on from this guide has what the person did, as it has the steps of an Act task.
+            self.did(task, &title, &app);
+        }
         self.mark(task, true);
     }
 
