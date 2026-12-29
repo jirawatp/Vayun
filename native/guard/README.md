@@ -24,9 +24,10 @@ $PowerShellPath = (Get-Command pwsh.exe).Source
 * The job has a 10% CPU cap, 1,920 MiB aggregate commit, below-normal
   priority, at most 32 processes and a maximum 900 second deadline.
   `--compile` raises only the memory to 6 GiB and the deadline to 3,600
-  seconds, because one `rustc` needs about 3 GiB for the app. It takes
-  `cargo.exe` or a script named `build-*.ps1` and refuses any other program.
-  Use it to compile. Run tests and measurements without it. The
+  seconds, because one `rustc` needs about 3.5 GiB for the app. It takes only
+  `cargo.exe` with `build`, `check`, `clippy`, `test --no-run` or
+  `bench --no-run`, or a script `scripts\build-*.ps1` without `-Install`.
+  Tests and measurements run without it. The
   supervisor and parent shell stay outside the child job. The child starts
   suspended inside the job. The supervisor verifies membership, limits
   and headroom before resuming the primary thread.

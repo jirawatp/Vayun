@@ -127,10 +127,10 @@ mod guard {
                 {
                     return None;
                 }
-                if compile && !builds(Path::new(script)) {
+                if compile && !builds(Path::new(script), &args[4..]) {
                     return None;
                 }
-            } else if compile && !name.eq_ignore_ascii_case("cargo.exe") {
+            } else if compile && !(name.eq_ignore_ascii_case("cargo.exe") && compiles(&args)) {
                 return None;
             }
             Some(Self {
@@ -144,12 +144,30 @@ mod guard {
         }
     }
 
-    /// The larger limits are for Cargo and the build scripts, never for a test or a measurement.
-    fn builds(script: &Path) -> bool {
-        script
+    /// The larger limits are for the compiler, never for a test or a measurement. Cargo starts what
+    /// it built in `run`, and in `test` and `bench` unless it is told not to.
+    fn compiles(args: &[OsString]) -> bool {
+        let mut own = args.iter().take_while(|arg| *arg != "--");
+        match own.next().and_then(|command| command.to_str()) {
+            Some("build" | "check" | "clippy") => true,
+            Some("test" | "bench") => own.any(|arg| arg == "--no-run"),
+            _ => false,
+        }
+    }
+
+    /// A build script of this checkout, and not the switch that starts the finished installer.
+    /// PowerShell takes the start of a switch for the whole, and four kinds of dash.
+    fn builds(script: &Path, args: &[OsString]) -> bool {
+        let named = script
             .file_name()
             .and_then(OsStr::to_str)
-            .is_some_and(|name| name.to_ascii_lowercase().starts_with("build-"))
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with("build-"));
+        let installs = args.iter().any(|arg| {
+            arg.to_string_lossy()
+                .strip_prefix(['-', '\u{2013}', '\u{2014}', '\u{2015}'])
+                .is_some_and(|switch| switch.starts_with(['i', 'I']))
+        });
+        named && script.parent() == Some(Path::new("scripts")) && !installs
     }
 
     fn checked(value: i32) -> io::Result<()> {
@@ -705,9 +723,34 @@ mod guard {
             let build = options(&["--compile", "--", cargo, "test", "--no-run"]).unwrap();
             assert_eq!(build.limits, COMPILE);
             assert_eq!(build.timeout, Duration::from_secs(3600));
-            assert!(options(&["--compile", "--timeout", "3600", "--", cargo]).is_some());
-            assert!(options(&["--compile", "--timeout", "3601", "--", cargo]).is_none());
-            assert!(options(&["--compile", "--compile", "--", cargo]).is_none());
+            let timed =
+                |seconds| options(&["--compile", "--timeout", seconds, "--", cargo, "build"]);
+            assert!(timed("3600").is_some());
+            assert!(timed("3601").is_none());
+            assert!(options(&["--compile", "--compile", "--", cargo, "build"]).is_none());
+            // Cargo also starts what it built. That is not a compiler run.
+            let run = |args: &[&str]| options(&[&["--compile", "--", cargo][..], args].concat());
+            for args in [
+                &["build", "--release"][..],
+                &["check"],
+                &["clippy", "--tests", "--", "-D", "warnings"],
+                &["test", "--lib", "--no-run"],
+                &["bench", "--no-run"],
+            ] {
+                assert_eq!(run(args).unwrap().limits, COMPILE, "{args:?}");
+            }
+            for args in [
+                &[][..],
+                &["test"],
+                &["test", "--lib", "--", "--no-run"],
+                &["bench"],
+                &["run"],
+                &["run", "--no-run"],
+                &["--locked", "test"],
+                &["install", "tool"],
+            ] {
+                assert!(run(args).is_none(), "{args:?}");
+            }
             // Cargo without the switch keeps the ordinary limits.
             assert_eq!(options(&["--", cargo, "test"]).unwrap().limits, CHECK);
             for program in [
@@ -727,8 +770,28 @@ mod guard {
                 r"scripts\tests\test_windows_artifact.ps1",
                 r"build-old\measure.ps1",
                 r"scripts\rebuild-exe.ps1",
+                r"scripts\old\build-exe.ps1",
+                r"C:\Temp\build-exe.ps1",
+                r"scripts\..\build-exe.ps1",
+                "build-exe.ps1",
             ] {
-                assert!(script(file).is_none());
+                assert!(script(file).is_none(), "{file}");
+            }
+            // It would start the finished installer. PowerShell takes a shorter name too.
+            let with = |switch: &str| {
+                let shell = [r"C:\pwsh.exe", "-NoProfile", "-NonInteractive", "-File"];
+                let build = [r"scripts\build-exe.ps1", "-Name", "one", switch];
+                options(&[&["--compile", "--"][..], &shell[..], &build[..]].concat())
+            };
+            assert!(with("-BuildInputs").is_some());
+            for switch in [
+                "-Install",
+                "-install",
+                "-I",
+                "-Install:$true",
+                "\u{2013}Install",
+            ] {
+                assert!(with(switch).is_none(), "{switch}");
             }
         }
 
