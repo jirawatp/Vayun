@@ -129,17 +129,15 @@ fn duplex_native_replay() {
         || {},
     )
     .unwrap();
-    let agent = Agent::new(
-        move || Invocation {
-            program: root.join("bridge/.venv/bin/python"),
-            cwd: root.into(),
-            args: vec!["-u".into(), "qa/replay/duplex_pipe.py".into()],
-            env: vec![],
-        },
-        Arc::new(move |line| {
-            let _ = tx.send((false, line));
-        }),
-    );
+    let agent = Agent::new(Arc::new(move |line| {
+        let _ = tx.send((false, line));
+    }))
+    .with_bridge(move || Invocation {
+        program: root.join("bridge/.venv/bin/python"),
+        cwd: root.into(),
+        args: vec!["-u".into(), "qa/replay/duplex_pipe.py".into()],
+        env: vec![],
+    });
     *agent.duplex.test_device.lock().unwrap() = Some(synthetic);
     let mut spoken = false;
     let mut submitted = false;
