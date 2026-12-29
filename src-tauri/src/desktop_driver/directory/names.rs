@@ -103,8 +103,9 @@ impl Labels {
         self.known.get(id)?.as_deref()
     }
 
-    /// Best effort. Only a stopped request is an error: a missing name leaves
-    /// the application id, which can only lead to a refusal.
+    /// Best effort. Only a stopped request is an error. A missing name leaves
+    /// the application id, which nobody can tell from a program that is not
+    /// there: see `running_at_start`.
     pub(super) fn resolve(&mut self, ids: &[String], budget: Budget, request: &Request) -> Result<()> {
         let begun = Instant::now();
         // An answer that came since the last query. Nobody waits for it here.

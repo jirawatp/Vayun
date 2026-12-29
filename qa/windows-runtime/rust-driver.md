@@ -41,8 +41,10 @@ There is one Windows app, and it holds no code for the C# driver.
 - One driver serves one task. It starts when the app asks its first question,
   and until the answer it is only asked what it can do. It then lists the names,
   takes the pictures and does the inputs, and ends with the task, on a No, on a
-  Stop, and after a minute without a command. The local search and a run of
-  clicks have one of their own.
+  Stop, and after a minute without a command. Only after a task of a connected
+  agent it stays up to 10 seconds for the next one, and forgets the windows it
+  was asked about. It does not stay after an error or in Private mode. The local
+  search and a run of clicks have a driver of their own.
 - When it starts, it asks the shell for the name of a program that does not
   exist, so that the shell is ready for the real names. The list before a task
   waits 180 ms for such names, the one of the picker in Settings 2.5 seconds.
