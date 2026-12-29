@@ -123,9 +123,9 @@ impl Planner {
     /// The model gets lists in place of captions or pictures. The session
     /// turns this on from the worker's own arguments, before the first request.
     pub(in crate::native_agent) fn enable_lists(&mut self) -> Result<(), &'static str> {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let pictures = self.sight.on();
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let pictures = false;
         if pictures || self.allow_batch || !self.conversation.history.is_empty() {
             return Err(LOCAL);
@@ -247,7 +247,7 @@ impl Planner {
 /// Whether Core may start this kind of worker with lists. The hosted ones have
 /// an argument of their own.
 pub(in crate::native_agent) fn works_with(kind: &Invocation) -> bool {
-    cfg!(all(windows, feature = "native-runtime"))
+    cfg!(windows)
         && (crate::native_agent::text_handoff_profile(kind)
             || overlay_model(kind, "--local-act").is_some()
             || overlay_model(kind, "--local-preview").is_some()
@@ -256,5 +256,5 @@ pub(in crate::native_agent) fn works_with(kind: &Invocation) -> bool {
             || (background_drive::planner(kind) && visual_model(kind).is_some()))
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests;

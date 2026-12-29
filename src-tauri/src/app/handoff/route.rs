@@ -1,4 +1,4 @@
-//! Chooses the worker for one request in the build without Python, or says why
+//! Chooses the worker for one request on Windows, or says why
 //! none takes it. The person's saved settings decide first. A launcher variable
 //! can only turn a route off or name another of its profiles. Nothing here
 //! starts a worker, contacts a model or looks up a key.
@@ -8,7 +8,7 @@ use super::{
     private_bar, realtime_bar, select, sight, text, timed_handoff, ui_demo, visual_handoff, visual_launch, with_cloud,
     with_preview, BarOptions, Path, Routing, Value,
 };
-use crate::agent::{DriveCall, Route};
+use crate::agent::Route;
 use crate::backend::Invocation;
 use crate::native_agent::{self, background_drive, classic::Choice, locator, policy_worker, private_drive};
 use crate::settings::{OverlayMode, Settings, TaskModel, VoiceSource};
@@ -800,8 +800,10 @@ fn shared(ask: &Ask<'_>) -> Result<(), &'static str> {
 }
 
 /// Single steps for another agent, which plans them itself. No model runs, so
-/// neither the saved model nor its voice has a say.
-pub(crate) fn drive(ask: &Ask<'_>, call: DriveCall) -> Route {
+/// neither the saved model nor its voice has a say. `plain` is an admitted
+/// request that asks for no early, background or steered run. Only the Agent
+/// knows that, and no field of the command sets it.
+pub(crate) fn drive(ask: &Ask<'_>, plain: bool) -> Route {
     shared(ask)?;
     let settings = quiet(ask.saved, OverlayMode::Act);
     if ask.demo() {
@@ -816,7 +818,7 @@ pub(crate) fn drive(ask: &Ask<'_>, call: DriveCall) -> Route {
         if launch.args.last().is_none_or(|name| name != app) {
             return Err(why::PRIVATE_APP);
         }
-        return ask.accept(call.plain.then_some(launch), why::REQUEST);
+        return ask.accept(plain.then_some(launch), why::REQUEST);
     }
     if ask.saved.background_input {
         covered(ask)?;
@@ -829,7 +831,7 @@ pub(crate) fn drive(ask: &Ask<'_>, call: DriveCall) -> Route {
             }
             None => background_drive::editor_launch(ask.dir),
         };
-        return confined(ask.accept(call.plain.then_some(launch), why::REQUEST)?, app);
+        return confined(ask.accept(plain.then_some(launch), why::REQUEST)?, app);
     }
     // This worker has no model service. It only needs the packaged driver.
     let mut launch = native_agent::invocation(ask.dir, &settings, false, false);

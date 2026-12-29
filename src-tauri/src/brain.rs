@@ -1,10 +1,11 @@
 //! The realtime models ("brains") a person can pick in Settings in place of their configured model
-//! (`Settings::task_model`): what the bridge is told, what each needs, and when it may be picked. Only `save_settings`,
+//! (`Settings::task_model`): what each needs, what the bridge is told, and when it may be picked. Only `save_settings`,
 //! from the Settings window, changes the choice: no voice intent, MCP client or remote action reaches it. Private mode
 //! keeps them off (`Settings::brain`).
 //!
 //! Their keys are read where the core reads a model's key: this process's environment, the login shell, then the
-//! keychain. They are handed to the bridge only while their brain is in effect, and this module writes them nowhere.
+//! keychain. The bridge gets them only while their brain is in effect. On Windows the worker that asks the model looks
+//! them up. This module writes them nowhere.
 
 use std::collections::BTreeMap;
 
@@ -13,8 +14,9 @@ use serde::Serialize;
 use crate::settings::Settings;
 
 /// The bridge's variable (`live_brain.BRAIN_VARIABLE`).
+#[cfg(not(windows))]
 pub const BRAIN_VARIABLE: &str = "VAYUN_BRAIN";
-/// What the brain may spend in one bridge's life, in dollars (`live_brain.CAP_VARIABLE`, `DEFAULT_CAP_USD`).
+/// What the brain may spend in one life of the bridge, or of the Windows app, in dollars (`live_brain.CAP_VARIABLE`, `DEFAULT_CAP_USD`).
 pub const CAP_VARIABLE: &str = "VAYUN_BRAIN_CAP_USD";
 pub const DEFAULT_CAP_USD: f64 = 3.0;
 /// What Qwen Omni needs to reach the person's Model Studio workspace.
@@ -64,12 +66,14 @@ impl Brain {
 
 /// The bridge's brain variable for these settings. Always set, empty unless a brain is in effect, so a value the app
 /// itself was started with never turns one on: the Settings window is the only way.
+#[cfg(not(windows))]
 pub fn choice_env(settings: &Settings) -> (String, String) {
     (BRAIN_VARIABLE.into(), settings.brain().map_or("", Brain::id).into())
 }
 
 /// The variables to hand the bridge for the brain in effect, with the spending cap the Settings window shows (so a cap
 /// set only in the login shell holds for the bridge too); none without a brain, or in Demo, which runs no model.
+#[cfg(not(windows))]
 pub fn credentials(settings: &Settings, lookup: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     let Some(brain) = settings.brain().filter(|_| !settings.model.is_demo()) else {
         return vec![];
@@ -165,10 +169,12 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     fn names(settings: &Settings) -> Vec<String> {
         credentials(settings, &all).into_iter().map(|(name, _)| name).collect()
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn streaming_reaches_the_bridge_with_the_gemini_key_and_the_cap_alone() {
         assert_eq!(choice_env(&streaming()), (BRAIN_VARIABLE.into(), "gemini-live".into()));
@@ -178,6 +184,7 @@ mod tests {
         assert!(names(&private).is_empty());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn demo_gets_no_key_whatever_is_picked() {
         let model = crate::model_ref::ModelRef::demo();
@@ -217,6 +224,7 @@ mod tests {
         assert!(!serde_json::to_string(&found).unwrap().contains("fake-key"));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn the_bridge_is_told_the_brain_only_while_it_is_in_effect() {
         assert_eq!(choice_env(&Settings::default()), (BRAIN_VARIABLE.into(), String::new()));
@@ -225,6 +233,7 @@ mod tests {
         assert_eq!(choice_env(&private), (BRAIN_VARIABLE.into(), String::new()));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn dashscope_variables_go_to_the_bridge_only_with_the_brain() {
         assert!(credentials(&Settings::default(), &all).is_empty());
@@ -236,6 +245,7 @@ mod tests {
         assert_eq!(credentials(&brain(), &none), [(CAP_VARIABLE.to_string(), "3".to_string())]);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn the_bridge_gets_the_cap_settings_shows_even_when_only_the_login_shell_sets_it() {
         let cap_of = |value: &'static str| {

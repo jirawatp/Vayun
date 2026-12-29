@@ -37,7 +37,7 @@ fn edits() -> [Value; 2] {
 #[test]
 fn only_the_exact_editor_profile_can_propose_a_focused_edit() {
     use crate::native_agent::{background_drive, follow_up_model};
-    let enabled = cfg!(all(windows, feature = "native-runtime"));
+    let enabled = cfg!(windows);
     let mut config = editor();
     assert_eq!(visual_model(&config).is_some(), enabled);
     assert!(follow_up_model(&config).is_none());
@@ -106,7 +106,7 @@ fn editing_requires_a_named_image_with_feedback_and_an_exact_driver_action() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn the_edit_receipt_is_private_and_its_budget_survives_history_eviction() {
     let token = AtomicBool::new(false);
@@ -182,7 +182,7 @@ fn the_edit_receipt_is_private_and_its_budget_survives_history_eviction() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn an_edit_cannot_be_replayed_after_pause_or_verified_with_another_window() {
     let [typed, key] = edits();
@@ -219,7 +219,7 @@ fn extra_inputs() -> [Value; 4] {
 #[test]
 fn the_extended_background_profile_is_exclusive_and_never_requests_a_foreground_model() {
     use crate::native_agent::{background_drive, follow_up_model};
-    let enabled = cfg!(all(windows, feature = "native-runtime"));
+    let enabled = cfg!(windows);
     let mut config = extended();
     assert!(background_drive::bar(&config));
     assert_eq!(visual_model(&config).is_some(), enabled);
@@ -307,7 +307,7 @@ fn extended_gestures_are_bound_to_one_fresh_image_and_both_drag_points() {
     assert!(!visual::background_gesture_turn(&Turn::Waiting, &history, size));
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn extended_background_wire_uses_the_png_and_requires_a_verification_read() {
     for action in extra_inputs() {
@@ -328,7 +328,7 @@ fn extended_background_wire_uses_the_png_and_requires_a_verification_read() {
 
 #[test]
 fn background_models_require_the_exact_in_process_windows_profile() {
-    let enabled = cfg!(all(windows, feature = "native-runtime"));
+    let enabled = cfg!(windows);
     for provider in ["ollama", "lmstudio"] {
         let mut launch = spec();
         launch.env[0].1 = provider.into();
@@ -369,7 +369,7 @@ fn earlier() -> Option<Box<Recap>> {
 #[test]
 fn only_the_bar_may_go_on_with_a_background_turn_and_it_goes_as_untrusted_text() {
     use crate::native_agent::{background_drive as profile, recap_model};
-    let enabled = cfg!(all(windows, feature = "native-runtime"));
+    let enabled = cfg!(windows);
     for flag in [
         profile::BAR,
         profile::GESTURE_BAR,
@@ -467,7 +467,7 @@ fn background_rejects_unbound_inputs_extra_fields_wrong_windows_gestures_and_ret
     assert!(!accepts(click(), &history, size));
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn background_uses_one_approved_image_then_requires_an_independent_verification_read() {
     let mut p = Planner::new(&spec(), GOAL).unwrap();
@@ -509,7 +509,7 @@ fn background_uses_one_approved_image_then_requires_an_independent_verification_
     assert!(!history.contains("data:image/") && !history.contains("iVBORw0KGgo"));
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn background_blocks_missing_mismatched_unrequested_and_cancelled_frames_before_transport() {
     for (pending, picture, cancelled) in [

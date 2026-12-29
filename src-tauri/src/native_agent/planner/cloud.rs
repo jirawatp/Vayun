@@ -3,7 +3,7 @@
 //! admitted separately. A task, command or model answer can neither pick the
 //! address nor supply a key: both come from the Core's own settings.
 use super::{failure, interrupted, parse_json, receive, said, Expect, Turn, INVALID, STOPPED, UNAVAILABLE};
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 use crate::brain::Brain;
 pub(super) use crate::decision::Reach;
 use crate::native_agent::hosted;
@@ -12,7 +12,7 @@ use reqwest::{header::HeaderValue, Client, Url};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod shown;
 
 const NO_KEY: &str = "The selected cloud model needs an API key.";
@@ -105,7 +105,7 @@ fn find(provider: &str) -> Option<String> {
 /// Whether a task can start. The person's own server may need no key. What else a realtime model needs is checked as
 /// it connects.
 pub(super) fn ready(provider: &str) -> bool {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if let Some(brain) = [Brain::QwenOmni, Brain::GeminiLive]
         .into_iter()
         .find(|brain| brain.id() == provider)
@@ -271,7 +271,7 @@ pub(super) fn protected_turn(content: &str, protected: Option<&str>, expect: &Ex
     }
     match expect.read(content).ok_or(INVALID)? {
         turn @ (Turn::Done(_) | Turn::Action(_) | Turn::Titled(..) | Turn::DryPlan(_) | Turn::GuideStep(_)) => Ok(turn),
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         turn @ Turn::Batch(_) if matches!(expect, Expect::Picture(seen) if seen.plans()) => Ok(turn),
         // A local search, a queue of inputs and a wait belong to the local planner.
         _ => Err(INVALID),
@@ -299,7 +299,7 @@ fn anthropic(bytes: &[u8]) -> Option<String> {
     block["text"].as_str().map(|text| super::bare(text).to_owned())
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 #[test]
 fn hosted_recap_stays_in_untrusted_user_data_with_no_actions_or_notes() {
     use super::{Destination, Planner, Recap, Request};

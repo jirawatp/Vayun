@@ -145,4 +145,18 @@ mod tests {
         assert_eq!(cloud_models(dir).unwrap().problem.as_deref(), Some(CLOUD_UNAVAILABLE));
         assert!(!layout.folder().exists());
     }
+
+    #[test]
+    fn without_a_usable_profile_no_model_folder_is_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let profile = |path: &Path| {
+            let path = path.to_owned();
+            Layout::new(dir, move |key| (key == "USERPROFILE").then(|| path.clone().into()))
+        };
+        assert!(Layout::new(dir, |_| None).is_none());
+        assert!(profile(Path::new("relative")).is_none());
+        assert!(profile(&dir.join("..")).is_none());
+        assert!(profile(dir).is_some());
+    }
 }

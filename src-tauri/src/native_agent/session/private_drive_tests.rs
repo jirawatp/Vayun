@@ -161,7 +161,7 @@ fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_
 fn editor_mode_requires_a_dedicated_directed_profile_and_a_plain_edit() {
     let dir = std::path::Path::new("absent");
     let enabled = background_drive::editor_launch(dir);
-    let supported = cfg!(all(windows, feature = "native-runtime"));
+    let supported = cfg!(windows);
     assert_eq!(background_drive::editor(&enabled), supported);
     assert!(background_drive::requested(&enabled));
     for (kind, text, accepted) in [
@@ -208,7 +208,7 @@ fn editor_mode_requires_a_dedicated_directed_profile_and_a_plain_edit() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn editor_settings_are_local_and_missing_evidence_cannot_authorize_typing() {
     let mut f = Fixture::new(background_drive::editor_launch(std::path::Path::new("absent")));
@@ -241,7 +241,7 @@ fn directed_profile_keeps_read_only_and_other_workers_separate() {
     let dir = std::path::Path::new("absent");
     let config = background_drive::directed_launch(dir);
     assert!(background_drive::requested(&config));
-    let supported = cfg!(all(windows, feature = "native-runtime"));
+    let supported = cfg!(windows);
     assert_eq!(background_drive::valid(&config), supported);
     for flag in [
         "--background-read",
@@ -279,7 +279,7 @@ fn directed_profile_keeps_read_only_and_other_workers_separate() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn directed_requires_a_fresh_approved_image_and_its_driver_proof() {
     let mut f = Fixture::new(background_drive::directed_launch(std::path::Path::new("absent")));
@@ -317,7 +317,7 @@ fn a_question_for_a_covered_control_names_the_effect_and_no_pointer() {
     ] {
         let covered = background_drive::directed(&launch);
         let mut f = Fixture::new(launch);
-        let mut desktop = Desktop::new(std::path::Path::new("absent"));
+        let mut desktop = Desktop::new();
         desktop.script = Some(Script {
             control,
             ..Script::default()
@@ -344,7 +344,7 @@ fn a_question_for_a_covered_control_names_the_effect_and_no_pointer() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn a_read_of_text_names_the_controls_that_can_be_in_it() {
     for (view, named) in [("tree", true), ("both", true), ("image", false)] {
@@ -372,7 +372,7 @@ fn a_read_of_text_names_the_controls_that_can_be_in_it() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn classic_bar_has_no_batch_authority_and_edits_discard_the_old_prompt() {
     for (flag, mode) in [
@@ -412,7 +412,7 @@ fn classic_bar_has_no_batch_authority_and_edits_discard_the_old_prompt() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
     let mut config = launch();
@@ -472,7 +472,7 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
     let mut config = launch();
@@ -522,7 +522,7 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
     assert!(f.send(deny(&event["id"])).is_empty());
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn handoff_requires_a_claimed_origin_and_never_consumes_bar_context_or_a_stream() {
     use crate::native_agent::Backend;
@@ -589,7 +589,7 @@ fn handoff_requires_a_claimed_origin_and_never_consumes_bar_context_or_a_stream(
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn extended_background_planning_still_requires_one_local_approval_per_action() {
     for (flag, extended, edits) in [
@@ -957,7 +957,7 @@ fn probe(id: &str, app: &str) -> Value {
 #[test]
 fn run_plan_confirms_only_the_approved_window_of_the_worker_and_asks_for_the_rest() {
     let dir = std::path::Path::new("absent");
-    let directed = cfg!(all(windows, feature = "native-runtime"));
+    let directed = cfg!(windows);
     for (config, label) in [
         (private_drive::launch(dir, "Notes"), "app=0 window=7 foreground"),
         (background_drive::directed_launch(dir), "app=0 window=7 background"),

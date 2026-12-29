@@ -71,7 +71,7 @@ impl House {
             let _ = tx.send(serde_json::from_str(&line).unwrap());
         };
         let (studio, count) = (stage.clone(), rooms.clone());
-        let agent = Agent::new(|| panic!("no process exists here"), Arc::new(sink))
+        let agent = Agent::new(Arc::new(sink))
             .with_overlay_route(move |command, _| {
                 Ok(if command["type"] == "set_live_voice" {
                     voice(shares)

@@ -17,10 +17,10 @@ const COORDINATES: &str = "The window image has an invalid physical coordinate m
 const PNG: &str = "The window capture did not return a valid, bounded PNG.";
 pub(super) const UNSUPPORTED: &str =
     "Unsupported native action. Use a window image, a pointer move, a click, scroll, drag, a key or text.";
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 const WHOLE_DESKTOP: &str =
     "Name an app to read its text. A read without an app returns only a picture of the whole screen.";
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 const WHOLE_DESKTOP: &str =
     "Name an app to read its text. A read without an app returns only the image of the window in front.";
 const NO_CONTROLS: &str = "Read the whole app window. One control cannot be read alone.";
@@ -255,7 +255,7 @@ pub(super) fn private_directory(directory: &Value, requested: Option<&str>) -> b
 // Only for a foreground process already pinned by Win32. NativeRead
 // supplies the process stem as its single alias when the Shell label
 // differs. Never accept a display label as a substitute for that stem.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn current_directory(directory: &Value, process: &str) -> bool {
     let app = &directory["applications"][0];
     let Some(display) = app["displayName"].as_str() else {
@@ -521,7 +521,7 @@ impl Image {
     }
 
     /// The same for a picture of the display with this name.
-    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    #[cfg(any(test, windows))]
     pub(super) fn unpack_display(response: Value, name: &str) -> Result<Frame> {
         let image = &response["image"];
         if response["kind"] != "displayCapture" || image["kind"] != "display" || image["scope"] != name {

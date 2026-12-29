@@ -45,8 +45,7 @@ fn clock(seconds: f64) -> Clock {
 fn memory_is_private_and_the_hour_includes_its_boundary() {
     let mut book = Ledger::new(None);
     book.add(clock(0.0), 0.125);
-    assert!(book.reserve(clock(1.0), 0.25, 0.375));
-    assert!(!book.reserve(clock(1.0), 0.125, 0.375));
+    book.add(clock(1.0), 0.25);
     assert_eq!(Ledger::new(None).snapshot(clock(1.0)), (0.0, 0.0));
     assert_eq!(book.snapshot(clock(3600.0)), (0.375, 0.25));
     assert_eq!(book.snapshot(clock(3601.0)), (0.25, 0.25));
@@ -94,7 +93,6 @@ fn unwritable_parent_keeps_unpersisted_charges_in_memory() {
     book.add(clock(0.0), 4.0);
     book.add(clock(1.0), 2.0);
     assert_eq!(book.snapshot(clock(1.0)), (6.0, 2.0));
-    assert!(!book.reserve(clock(1.0), 0.125, 10.0));
     assert_eq!(fs::read(&blocker.0).unwrap(), b"blocker");
 }
 
@@ -107,16 +105,6 @@ fn an_unwritten_charge_cannot_hide_a_larger_written_one() {
     fs::remove_dir(&file.0).unwrap();
     file.open().add(clock(1.0), 0.5);
     assert_eq!(book.snapshot(clock(2.0)), (0.625, 0.5));
-    assert!(!book.reserve(clock(2.0), 0.5, 1.0));
-}
-
-#[test]
-fn invalid_costs_or_caps_cannot_authorize_a_reservation() {
-    for bad in [-0.25, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let mut book = Ledger::new(None);
-        assert!(!book.reserve(clock(0.0), bad, 1.0));
-        assert!(!book.reserve(clock(0.0), 0.125, bad));
-    }
 }
 
 #[test]
@@ -125,11 +113,9 @@ fn invalid_charges_count_as_exhausted_budget() {
         let mut book = Ledger::new(None);
         book.add(clock(0.0), bad);
         assert!(book.snapshot(clock(0.0)).0 >= BROKEN_USD);
-        assert!(!book.reserve(clock(0.0), 0.125, 1.0));
         let file = Fixture::new();
         file.open().add(clock(0.0), bad);
         assert!(file.open().snapshot(clock(0.0)).0 >= BROKEN_USD);
-        assert!(!file.open().reserve(clock(0.0), 0.125, 1.0));
     }
 }
 
@@ -146,26 +132,8 @@ fn a_broken_record_never_grants_credit() {
         r#"{"at":100000,"mono":Infinity,"usd":0.125}"#,
     ] {
         fs::write(&file.0, format!("{row}\n")).unwrap();
-        assert!(!file.open().reserve(clock(0.0), 0.125, 1.0));
         assert!(file.open().snapshot(clock(0.0)).0 >= BROKEN_USD);
     }
-}
-
-#[test]
-fn independent_handles_cannot_both_reserve_the_remaining_budget() {
-    let file = Fixture::new();
-    let start = Barrier::new(2);
-    let reserve = || {
-        let mut book = file.open();
-        start.wait();
-        book.reserve(clock(0.0), 0.25, 0.25)
-    };
-    thread::scope(|scope| {
-        let other = scope.spawn(reserve);
-        let mine = reserve();
-        assert_ne!(mine, other.join().unwrap());
-    });
-    assert_eq!(file.open().snapshot(clock(0.0)), (0.25, 0.25));
 }
 
 #[test]

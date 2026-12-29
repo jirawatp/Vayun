@@ -225,7 +225,7 @@ fn cancel_during_a_cloud_request_discards_the_answer_and_seals_the_planner() {
 fn cloud_bar_cannot_override_the_endpoint_or_adopt_a_handoff_marker() {
     let mut worker = launch("openai");
     worker.args[1] = "--cloud-bar".into();
-    assert_eq!(route(&worker).is_some(), cfg!(all(windows, feature = "native-runtime")));
+    assert_eq!(route(&worker).is_some(), cfg!(windows));
     for extra in [
         "--cloud-handoff",
         "--reply-language=auto",
@@ -250,7 +250,7 @@ fn cloud_bar_cannot_override_the_endpoint_or_adopt_a_handoff_marker() {
     assert!(route(&remote).is_none());
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn cloud_bar_limits_requests_preserves_language_and_rejects_context_without_io() {
     use super::super::UNSAFE_TEXT;
@@ -766,7 +766,7 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
         seen
     };
     // Only the final Windows build has the bar's worker.
-    let bar = cfg!(all(windows, feature = "native-runtime"));
+    let bar = cfg!(windows);
     for flag in ["--cloud-handoff", "--cloud-bar"]
         .into_iter()
         .take(1 + usize::from(bar))
@@ -806,7 +806,7 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
     assert!(text.contains("final done message in Thai") && !text.contains("Chinese"));
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn a_named_running_app_is_proposed_for_a_read_before_anything_is_paid_for() {
     let stop = AtomicBool::new(false);

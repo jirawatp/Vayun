@@ -2,20 +2,26 @@
 //! The key variable is looked up in the login shell once, when it is not already set.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
-use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+#[cfg(not(windows))]
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
+#[cfg(unix)]
 pub const MARKER: &str = "__VAYUN_VALUE__";
 
 /// The value a shell printed after the marker, ignoring anything its profile printed before.
+#[cfg(unix)]
 pub fn value_after_marker(output: &str) -> Option<String> {
     let (_, value) = output.rsplit_once(MARKER)?;
     let value = value.trim_end_matches(['\r', '\n']);
     (!value.is_empty()).then(|| value.to_string())
 }
 
+#[cfg(unix)]
 pub fn is_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
@@ -23,6 +29,7 @@ pub fn is_variable_name(name: &str) -> bool {
 }
 
 /// How long a login shell may take to start before it is given up on.
+#[cfg(unix)]
 pub const SHELL_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// What the login shell said about each variable, asked at most once per run of the app.
@@ -86,14 +93,16 @@ pub fn lookup(name: &str) -> Option<String> {
 }
 
 /// Runs a program and returns what it printed, or `None` if it fails or outlives the timeout.
+#[cfg(not(windows))]
 pub fn run_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     let mut command = Command::new(program);
     command.args(args);
     output_within(command, timeout)
 }
 
-/// Everything `output` holds. Bytes that are not UTF-8 are replaced: on Windows a program may print window titles in the
-/// system's code page, and one such byte must not lose the lines around it.
+/// Everything `output` holds. Bytes that are not UTF-8 are replaced: a program may print window titles in another
+/// encoding, and one such byte must not lose the lines around it.
+#[cfg(not(windows))]
 fn text_of(mut output: impl Read) -> String {
     let mut bytes = Vec::new();
     let _ = output.read_to_end(&mut bytes);
@@ -101,6 +110,7 @@ fn text_of(mut output: impl Read) -> String {
 }
 
 /// Runs `command` and returns what it printed, or `None` if it fails or outlives the timeout.
+#[cfg(not(windows))]
 pub fn output_within(mut command: Command, timeout: Duration) -> Option<String> {
     let mut child = command
         .stdin(Stdio::null())
@@ -210,6 +220,7 @@ mod tests {
         assert_eq!(set_now("VAYUN_NO_SUCH_VARIABLE"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_the_value_after_the_marker() {
         assert_eq!(
@@ -218,16 +229,19 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn trims_a_trailing_line_break() {
         assert_eq!(value_after_marker("__VAYUN_VALUE__abc\n"), Some("abc".into()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_empty_value_is_none() {
         assert_eq!(value_after_marker("__VAYUN_VALUE__"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn output_without_the_marker_is_none() {
         assert_eq!(value_after_marker("zsh: command not found"), None);
@@ -275,6 +289,7 @@ mod tests {
         assert_eq!(output.as_deref(), Some("hi"));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn output_in_another_code_page_keeps_the_lines_that_can_be_read() {
         // A window title in Windows-1252 ("Résumé"), then the list the caller looks for.
@@ -283,6 +298,7 @@ mod tests {
         assert_eq!(text.lines().last(), Some("[\"Mail\", \"Notes\"]"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_variable_names_are_put_into_the_shell_command() {
         assert!(is_variable_name("OPENROUTER_API_KEY"));

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 
 type Events = RefCell<Vec<Value>>;
 
-const FINAL: bool = cfg!(all(windows, feature = "native-runtime"));
+const FINAL: bool = cfg!(windows);
 const GOAL: &str = "Draft A";
 const APP: &str = "Notes";
 
@@ -155,9 +155,9 @@ impl Profile {
     }
 
     fn engine<'a>(&self, events: &'a Events) -> Engine<impl Fn(String) + 'a> {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let omni = (crate::brain::Brain::QwenOmni.id(), crate::realtime::brain::QWEN_MODEL);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let omni = ("", "");
         let (provider, model) = self.model.split_once('/').unwrap_or(omni);
         let launch = Invocation {

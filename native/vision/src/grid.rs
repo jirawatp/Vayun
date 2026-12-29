@@ -82,16 +82,6 @@ fn comparable(a: &Grid, b: &Grid) -> bool {
         && a.means.len() == b.means.len()
 }
 
-pub fn differing(a: &Grid, b: &Grid) -> Option<usize> {
-    comparable(a, b).then(|| {
-        a.means
-            .iter()
-            .zip(&b.means)
-            .filter(|&(&x, &y)| x.abs_diff(y) > DIFFERS)
-            .count()
-    })
-}
-
 /// Half-open pixel bounds. Keep the signed margin arithmetic wide enough
 /// for any Rect, then use floor on the left and ceiling on the right.
 fn touched(lo: i32, hi: i32, margin: i64, count: usize) -> std::ops::Range<usize> {
@@ -242,13 +232,17 @@ mod tests {
     #[test]
     fn strict_difference_and_size_checks_apply_before_masking() {
         let empty = marked(2, 2, &[]);
+        // A block has changed only above the limit, whichever side is brighter.
+        let everything = [0, 0, 64, 64];
+        for (level, stop) in [(26, None), (27, Some(Stop::Cover(4, 4)))] {
+            let mut now = marked(2, 2, &[]);
+            now.means.fill(level);
+            assert_eq!(over(&empty, &now, everything), stop);
+            assert_eq!(over(&now, &empty, everything), stop);
+        }
         let mut now = marked(2, 2, &[1]);
-        now.means[0] = 26;
-        assert_eq!(differing(&empty, &now), Some(1));
-        assert_eq!(differing(&now, &empty), Some(1));
         now.means.pop();
         for invalid in [now, marked(1, 4, &[])] {
-            assert_eq!(differing(&empty, &invalid), None);
             assert_eq!(outside(&empty, &invalid, [0; 4]), Some(Stop::Size));
             assert_eq!(over(&empty, &invalid, [0; 4]), Some(Stop::Size));
         }

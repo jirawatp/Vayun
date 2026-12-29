@@ -20,7 +20,7 @@ pub(super) fn usable(app: &str) -> bool {
 }
 
 /// Keep a worker that Core picked to one app. None if it is of no kind that can be kept to it.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn confine(mut launch: Invocation, app: &str) -> Option<Invocation> {
     if !usable(app) {
         return None;
@@ -50,7 +50,7 @@ pub(super) fn picked(launch: &Invocation) -> Option<(Invocation, String)> {
     let [_, _, flag, app, ..] = launch.args.as_slice() else {
         return None;
     };
-    if !cfg!(all(windows, feature = "native-runtime")) || flag != APP || !usable(app) {
+    if !cfg!(windows) || flag != APP || !usable(app) {
         return None;
     }
     let mut plain = launch.clone();
@@ -77,7 +77,7 @@ pub(super) fn plain(launch: &Invocation) -> Option<(Invocation, String)> {
         return None;
     };
     let (flag, _) = PLAIN.iter().find(|(_, name)| confined == name)?;
-    if !cfg!(all(windows, feature = "native-runtime")) || !usable(app) {
+    if !cfg!(windows) || !usable(app) {
         return None;
     }
     let mut local = launch.clone();
@@ -94,7 +94,7 @@ pub(super) fn recap_model(launch: &Invocation) -> Option<(&str, &str)> {
     super::visual_model(launch)
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn launch(dir: &std::path::Path, settings: &crate::settings::Settings) -> Option<Invocation> {
     let app = settings.shared_app()?;
     if !private_drive::valid_name(app) {
@@ -121,7 +121,7 @@ pub(crate) fn scope(launch: &Invocation) -> Option<&str> {
     let [native, flag, app, tail @ ..] = launch.args.as_slice() else {
         return None;
     };
-    if !cfg!(all(windows, feature = "native-runtime"))
+    if !cfg!(windows)
         || native != "--native-agent"
         || flag != FLAG
         || !private_drive::valid_name(app)
@@ -171,10 +171,7 @@ mod tests {
     #[test]
     fn only_the_bar_with_a_single_valid_private_selection_is_admitted() {
         let mut config = profile();
-        assert_eq!(
-            admitted(&config, true, false, false),
-            cfg!(all(windows, feature = "native-runtime"))
-        );
+        assert_eq!(admitted(&config, true, false, false), cfg!(windows));
         assert!(!admitted(&config, false, false, false));
         assert!(!admitted(&config, true, true, false));
         assert!(!admitted(&config, true, false, true));
@@ -204,7 +201,7 @@ mod tests {
         assert!(scope(&config).is_none());
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn only_core_can_hold_a_worker_to_an_app_and_only_the_exact_name_in_its_place_counts() {
         use super::super::{hosted::PICTURES, kind_of, KEEP_ON, LISTS};
@@ -297,10 +294,7 @@ mod tests {
             json!({"version":1,"kind":"click","app":"Notes","x":1,"y":2}),
             json!({"version":1,"kind":"type","app":"Notes","text":"check"}),
         ] {
-            assert_eq!(
-                allowed(&config, &action, false),
-                cfg!(all(windows, feature = "native-runtime"))
-            );
+            assert_eq!(allowed(&config, &action, false), cfg!(windows));
             for other in ["Mail", "notes", "Notes.exe", ""] {
                 let mut changed = action.clone();
                 changed["app"] = json!(other);
@@ -318,7 +312,7 @@ mod tests {
             // A number means a control of the last picture, if that came with any.
             assert_eq!(
                 allowed(&config, &forbidden, true),
-                forbidden["element"] == 1 && cfg!(all(windows, feature = "native-runtime"))
+                forbidden["element"] == 1 && cfg!(windows)
             );
             assert!(!allowed(&config, &forbidden, false));
         }

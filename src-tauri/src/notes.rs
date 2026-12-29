@@ -81,6 +81,7 @@ impl AppNotes {
 
     /// Revalidate the exact subset approved earlier. Removing or editing a
     /// note may revoke the whole subset, but can never add a new note.
+    #[cfg(any(test, windows))]
     pub(crate) fn permits(&self, approved: &Value) -> bool {
         !self.never_send
             && approved.as_object().is_some_and(|selected| {
@@ -101,7 +102,7 @@ impl AppNotes {
             })
     }
 
-    /// The notes the bridge gets with each request: none while sending is off.
+    /// The notes the worker gets with each request: none while sending is off.
     fn sent(&self) -> BTreeMap<&str, &[String]> {
         if self.never_send {
             return BTreeMap::new();
@@ -110,7 +111,7 @@ impl AppNotes {
     }
 }
 
-/// A `start` or `follow_up` line with the notes and the app in front added for the bridge, which picks the
+/// A `start` or `follow_up` line with the notes and the app in front added for the worker, which picks the
 /// notes that go to the model; any other line, or a line while no note is sent, is unchanged.
 pub fn with_notes(line: &str, notes: &AppNotes, front_app: Option<&str>) -> String {
     let sent = notes.sent();
@@ -127,9 +128,9 @@ pub fn with_notes(line: &str, notes: &AppNotes, front_app: Option<&str>) -> Stri
     Value::Object(command).to_string()
 }
 
-/// A command line as the bridge should get it: a request with the stored notes added. Other lines are
+/// A command line as the worker should get it: a request with the stored notes added. Other lines are
 /// unchanged and read neither the file nor the app in front. With no note to send, nobody asks for that app.
-pub fn line_for_bridge(line: &str, file: &NotesFile, front_app: impl FnOnce() -> Option<String>) -> Result<String, String> {
+pub fn line_for_worker(line: &str, file: &NotesFile, front_app: impl FnOnce() -> Option<String>) -> Result<String, String> {
     if !is_request(line) {
         return Ok(line.into());
     }
@@ -428,10 +429,10 @@ mod tests {
     }
 
     #[test]
-    fn a_request_goes_to_the_bridge_with_the_stored_notes() {
+    fn a_request_goes_to_the_worker_with_the_stored_notes() {
         let (_dir, file) = file();
         file.save(&mail()).unwrap();
-        let line = line_for_bridge(START, &file, || Some("Mail".into())).unwrap();
+        let line = line_for_worker(START, &file, || Some("Mail".into())).unwrap();
         assert_eq!(parsed(&line)["front_app"], "Mail");
         assert_eq!(parsed(&line)["notes"]["Mail"][0], "Sign emails with 'Best, Sam'");
     }
@@ -460,7 +461,7 @@ mod tests {
         let (_dir, file) = file();
         file.save(&mail()).unwrap();
         fs::write(&file.path, "{ not json").unwrap();
-        assert!(line_for_bridge(START, &file, || None).is_err());
+        assert!(line_for_worker(START, &file, || None).is_err());
     }
 
     #[test]
@@ -469,7 +470,7 @@ mod tests {
         file.save(&mail()).unwrap();
         fs::write(&file.path, "{ not json").unwrap();
         let stop = r#"{"dir":"command","type":"stop","task":"t1"}"#;
-        assert_eq!(line_for_bridge(stop, &file, || panic!("asked for the app in front")).unwrap(), stop);
+        assert_eq!(line_for_worker(stop, &file, || panic!("asked for the app in front")).unwrap(), stop);
     }
 
     #[test]
@@ -478,7 +479,7 @@ mod tests {
         for never_send in [false, true] {
             let notes = AppNotes { never_send, ..if never_send { mail() } else { AppNotes::default() } };
             file.save(&notes).unwrap();
-            assert_eq!(line_for_bridge(START, &file, || panic!("asked for the app in front")).unwrap(), START);
+            assert_eq!(line_for_worker(START, &file, || panic!("asked for the app in front")).unwrap(), START);
         }
     }
 

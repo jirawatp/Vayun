@@ -103,7 +103,7 @@ fn a_realtime_preview_needs_the_speech_runtime_and_both_models() {
     );
     // Simulate a packaged adapter without creating or loading any DLL.
     let mut layout = Layout {
-        packages: None,
+        runtime: None,
         ..installed
     };
     let cache = layout.folder();

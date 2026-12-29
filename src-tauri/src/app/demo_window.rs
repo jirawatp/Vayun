@@ -146,12 +146,9 @@ fn open() -> tauri::Result<()> {
         .setup(|app| {
             let handle = app.handle().clone();
             let sink = handle.clone();
-            let agent = Arc::new(Agent::new(
-                portable::invocation,
-                Arc::new(move |line| {
-                    let _ = sink.emit_to(BAR, "agent-event", line);
-                }),
-            ));
+            let agent = Arc::new(portable::agent(Arc::new(move |line| {
+                let _ = sink.emit_to(BAR, "agent-event", line);
+            })));
             let (commands, queue) = mpsc::channel();
             let worker = agent.clone();
             std::thread::spawn(move || {

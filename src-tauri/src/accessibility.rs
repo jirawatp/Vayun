@@ -7,7 +7,6 @@
 //! gives one. A test records and refuses the calls here (`record`), and
 //! another one looks for calls in the source that do not come through the
 //! door.
-#![cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
 
 /// Set once, when a session starts. Nothing opens a closed door again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +16,7 @@ pub(crate) enum Door {
 }
 
 /// The calls there are.
+#[cfg(any(test, windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Call {
     /// Whether the control with the keyboard focus hides its text.
@@ -28,6 +28,7 @@ pub(crate) enum Call {
 }
 
 /// Permission for one call. It cannot be copied or made anywhere else.
+#[cfg(any(test, windows))]
 #[must_use]
 pub(crate) struct Pass(());
 
@@ -45,6 +46,7 @@ impl Door {
     }
 
     /// `None`: do without the answer, or refuse the step.
+    #[cfg(any(test, windows))]
     pub(crate) fn pass(self, call: Call) -> Option<Pass> {
         if self.closed() {
             return None;

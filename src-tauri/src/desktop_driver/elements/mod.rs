@@ -9,13 +9,13 @@
 //! Text of a password field is never read, and it cannot be set.
 #[cfg(test)]
 mod fake;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod planted;
 mod reader;
 #[cfg(test)]
 mod tests;
 mod tree;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod uia;
 mod worker;
 
@@ -54,11 +54,11 @@ pub(crate) struct State(Worker);
 
 impl Default for State {
     fn default() -> Self {
-        #[cfg(all(windows, feature = "native-runtime", not(test)))]
+        #[cfg(all(windows, not(test)))]
         let open: Arc<Open> = Arc::new(uia::open);
-        #[cfg(all(windows, feature = "native-runtime", test))]
+        #[cfg(all(windows, test))]
         let open: Arc<Open> = Arc::new(planted::open);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let open: Arc<Open> = Arc::new(|| Err(Failure::unsupported("there is no UI Automation here")));
         Self(Worker::new(open))
     }

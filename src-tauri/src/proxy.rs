@@ -14,7 +14,7 @@ use std::net::{IpAddr, SocketAddr};
 
 #[cfg(test)]
 pub(crate) mod tests;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod windows;
 
 /// No real address of a proxy is longer.
@@ -23,6 +23,7 @@ const LONGEST: usize = 2048;
 pub(crate) const NOT_THROUGH: &str =
     "Could not connect through your proxy. Check that it works, and its address in HTTPS_PROXY or in Windows proxy settings.";
 pub(crate) const UNUSABLE: &str = "Vayun cannot use the proxy that is set, and does not go around it. Set HTTPS_PROXY or Windows proxy settings to an address such as http://proxy.example:8080.";
+#[cfg(any(test, windows))]
 pub(crate) const NO_TLS_TO_IT: &str = "Realtime connections cannot use a proxy with an https:// address. Set HTTPS_PROXY to its http:// address, or use another model or voice.";
 
 /// How a host is reached.
@@ -41,6 +42,7 @@ pub(crate) enum Origin {
 }
 
 impl Origin {
+    #[cfg(any(test, windows))]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Variable(name) => name,
@@ -67,7 +69,7 @@ pub(crate) struct Proxy {
 
 impl Proxy {
     /// A listener of this process.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(crate) fn here(port: u16) -> Self {
         Self {
             tls: false,
@@ -82,6 +84,7 @@ impl Proxy {
         format!("{}:{}", self.host, self.port)
     }
 
+    #[cfg(any(test, windows))]
     pub(crate) fn tls(&self) -> bool {
         self.tls
     }
@@ -104,6 +107,7 @@ pub(crate) struct Manual {
     pub(crate) server: Option<String>,
     pub(crate) except: Option<String>,
     /// A setup script is set as well, or instead.
+    #[cfg(any(test, windows))]
     pub(crate) script: bool,
 }
 
@@ -146,9 +150,9 @@ impl Settings {
     #[cfg(not(test))]
     fn now() -> Self {
         let var = |name: &str| Some(std::env::var_os(name)?.to_string_lossy().into_owned());
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         return Self::read(var, windows::manual);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         return Self::read(var, Manual::default);
     }
 
@@ -208,7 +212,7 @@ impl Settings {
 }
 
 /// How to reach `host` with TLS, now. A change counts from the next connection.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg(any(test, windows))]
 pub(crate) fn way(host: &str, port: u16) -> Way {
     Settings::now().way(host, port)
 }
@@ -223,7 +227,7 @@ pub(crate) fn trouble(url: &Url) -> Option<&'static str> {
 }
 
 /// The same for a realtime socket, which cannot speak TLS to a proxy.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg(any(test, windows))]
 pub(crate) fn socket_trouble(host: &str) -> Option<&'static str> {
     match way(host, 443) {
         Way::Direct => None,
@@ -235,7 +239,7 @@ pub(crate) fn socket_trouble(host: &str) -> Option<&'static str> {
 
 /// What the setup check tells. Its report is often pasted into an issue, so it says where the address is set and not
 /// what it is.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg(any(test, windows))]
 pub(crate) enum Report {
     Through {
         from: &'static str,
@@ -246,7 +250,7 @@ pub(crate) enum Report {
     Script,
 }
 
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg(any(test, windows))]
 pub(crate) fn report() -> Option<Report> {
     let now = Settings::now();
     // A name that no list can hold but `*`.

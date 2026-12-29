@@ -157,7 +157,7 @@ pub fn enough_to_start(text: &str) -> Option<bool> {
 // ASCII filler letter. Both Greek sigma variants count the same way.
 // An x is an ordinary non-filler letter. It cannot form a filler in any
 // context. This is a private counting representation, never a transcript.
-// qa/check_early_voice.py verifies these invariants for every Unicode scalar.
+// A test compares this with real lowering for every Unicode scalar.
 fn append_word_shape(out: &mut String, ch: char) {
     if ch.is_ascii() {
         out.push(ch.to_ascii_lowercase());
@@ -483,6 +483,27 @@ mod early_tests {
             ("a 1 b 2", false),
         ] {
             assert_eq!(enough_to_start(text), Some(expected), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_word_shape_counts_every_scalar_as_its_lowercase() {
+        for ch in ('\u{80}'..=char::MAX).filter(|c| is_word(*c)) {
+            // Only what NFKC leaves as it is reaches the shape.
+            if crate::normalize::nfkc_with_observer(&ch.to_string(), |_| ()) != Some(ch.into()) {
+                continue;
+            }
+            let mut shape = String::new();
+            append_word_shape(&mut shape, ch);
+            let lowered: String = ch
+                .to_lowercase()
+                .map(|c| match c {
+                    _ if c.is_ascii() || cjk(c) => c,
+                    _ if letter(c) => 'x',
+                    _ => ' ',
+                })
+                .collect();
+            assert_eq!(shape, lowered, "U+{:04X}", u32::from(ch));
         }
     }
 

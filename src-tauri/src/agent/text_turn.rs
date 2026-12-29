@@ -20,8 +20,12 @@ pub(super) enum TextTurn {
 }
 
 impl TextTurn {
-    pub(super) fn of(worker: &Worker, mode: &str) -> Self {
+    pub(super) fn of(worker: Option<&Worker>, mode: &str) -> Self {
+        let Some(worker) = worker else {
+            return Self::Other;
+        };
         let config = match worker {
+            #[cfg(not(windows))]
             Worker::Process => return Self::Other,
             Worker::Drive(config) | Worker::Handoff(config) | Worker::UiDemo(config) | Worker::UiLocal(config) => {
                 config
@@ -30,7 +34,7 @@ impl TextTurn {
         if requested(config) {
             return Self::Handoff;
         }
-        if !cfg!(all(windows, feature = "native-drive")) || !matches!(worker, Worker::UiLocal(_)) {
+        if !cfg!(windows) || !matches!(worker, Worker::UiLocal(_)) {
             return Self::Other;
         }
         match super::profile(config).args.get(1).map(String::as_str) {
@@ -73,7 +77,7 @@ fn typed(line: &str) -> bool {
 
 impl Admission {
     /// A follow-up has no mode of its own, only the one selected before it.
-    pub(super) fn bind_text(&mut self, worker: &Worker, command: &Value, pending: Option<&str>) {
+    pub(super) fn bind_text(&mut self, worker: Option<&Worker>, command: &Value, pending: Option<&str>) {
         let selected = pending.and_then(|line| serde_json::from_str::<Value>(line).ok());
         let mode = selected.as_ref().unwrap_or(command)["mode"].as_str().unwrap_or("");
         self.text_turn = TextTurn::of(worker, mode);
@@ -93,9 +97,9 @@ impl Admission {
         self.text_turn != TextTurn::Other || (self.text_seen && !self.names_task(command))
     }
 
-    /// `worker` is the current selection, already reduced to Process unless
+    /// `worker` is the current selection, and no longer the local bar's unless
     /// the same configuration still runs. The mode must be fresh and equal.
-    pub(super) fn continues_text(&self, command: &Value, line: &str, worker: &Worker) -> bool {
+    pub(super) fn continues_text(&self, command: &Value, line: &str, worker: Option<&Worker>) -> bool {
         let Some(mode) = self.pending_mode.as_deref().and_then(foreground_mode) else {
             return false;
         };

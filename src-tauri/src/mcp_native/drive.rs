@@ -198,7 +198,7 @@ fn settings_path() -> Option<std::path::PathBuf> {
 }
 
 fn settings_bytes() -> Option<Vec<u8>> {
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     if let Some(saved) = super::whole_client::saved() {
         return Some(saved);
     }

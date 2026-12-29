@@ -175,37 +175,6 @@ pub(crate) fn nfkc_with_observer(text: &str, observe: impl FnMut(char)) -> Optio
     Some(segment.output)
 }
 
-// SAFETY: callers provide readable input and writable output buffers of
-// the stated sizes. Copy only after the entire normalized field succeeds.
-#[cfg(any(windows, test))]
-#[no_mangle]
-unsafe extern "C" fn vayun_voice_normalize(
-    data: *const u8,
-    size: usize,
-    out: *mut u8,
-    capacity: usize,
-) -> i32 {
-    std::panic::catch_unwind(|| {
-        if size > MAX_INPUT_BYTES || data.is_null() || capacity > MAX_OUTPUT_BYTES || out.is_null()
-        {
-            return None;
-        }
-        // SAFETY: the caller guarantees a readable buffer for this call.
-        let content =
-            std::str::from_utf8(unsafe { std::slice::from_raw_parts(data, size) }).ok()?;
-        let result = nfkc_casefold(content)?;
-        if result.len() > capacity {
-            return None;
-        }
-        // SAFETY: bounded by the caller's capacity, independent local String.
-        unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, result.len()) };
-        i32::try_from(result.len()).ok()
-    })
-    .ok()
-    .flatten()
-    .unwrap_or(-1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,21 +239,5 @@ mod tests {
         let marks = "\u{315}\u{300}".repeat(16000);
         let ordered = "\u{300}".repeat(16000) + &"\u{315}".repeat(16000);
         assert_eq!(nfkc_casefold(&marks), Some(ordered));
-    }
-
-    #[test]
-    fn invalid_buffers_never_modify_the_destination() {
-        let mut bytes = [0x55; 8];
-        for (data, size, capacity) in [
-            (std::ptr::null(), 0, 8),
-            (b"x".as_ptr(), MAX_INPUT_BYTES + 1, 8),
-            (b"\xff".as_ptr(), 1, 8),
-            (b"yes".as_ptr(), 3, 2),
-            (b"yes".as_ptr(), 3, MAX_OUTPUT_BYTES + 1),
-        ] {
-            // SAFETY: invalid lengths must be rejected before dereferencing.
-            let code = unsafe { vayun_voice_normalize(data, size, bytes.as_mut_ptr(), capacity) };
-            assert_eq!((code, bytes), (-1, [0x55; 8]));
-        }
     }
 }

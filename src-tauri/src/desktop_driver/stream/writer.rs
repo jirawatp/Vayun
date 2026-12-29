@@ -21,7 +21,7 @@ pub(super) trait Memory {
     fn clear(&mut self, at: usize, length: usize);
 }
 
-/// The numbers of the C# program.
+/// The numbers that `native_agent::region` reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
     OnScreen = 1,

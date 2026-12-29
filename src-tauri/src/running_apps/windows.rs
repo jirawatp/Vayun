@@ -1,7 +1,6 @@
 //! The Private mode picker needs display names, never an input-capable
 //! session, an application launch, a screenshot or a window title.
 use std::{
-    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -28,11 +27,8 @@ fn throttled<T>(
     read()
 }
 
-pub(super) fn list(dir: &Path) -> Result<Vec<String>, String> {
-    throttled(&LAST_REQUEST, Instant::now(), || {
-        crate::native_agent::running_applications(dir)
-    })
-    .map_err(String::from)
+pub(crate) fn list() -> Result<Vec<String>, String> {
+    throttled(&LAST_REQUEST, Instant::now(), crate::native_agent::running_applications).map_err(String::from)
 }
 
 #[cfg(test)]
@@ -123,60 +119,8 @@ fn measure_offline_picker() {
     let mut data = String::new();
     input.read_line(&mut data).unwrap();
     assert!(data.len() < 128 * 1024);
-    #[cfg(feature = "native-runtime")]
-    assert!(
-        std::env::var("VAYUN_PICKER_REFERENCE").as_deref() != Ok("1"),
-        "The reference benchmark needs the standard build"
-    );
-    #[cfg(not(feature = "native-runtime"))]
-    if std::env::var("VAYUN_PICKER_REFERENCE").as_deref() == Ok("1") {
-        // Same loaded Rust host, plus the old per-request child. The Python
-        // script uses the checkout name filter only. It never loads the driver.
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bridge");
-        let mut cmd = Command::new(dir.join("runtime/python.exe"));
-        cmd.env_clear().creation_flags(0x0800_0000);
-        for key in [
-            "SYSTEMROOT",
-            "WINDIR",
-            "SYSTEMDRIVE",
-            "TEMP",
-            "TMP",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
-        let mut child = cmd
-            .args(["-I", "-B", "-c", include_str!("../../../qa/picker_reference.py")])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bridge"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut send = child.stdin.take().unwrap();
-        let mut recv = io::BufReader::new(child.stdout.take().unwrap());
-        send.write_all(data.as_bytes()).unwrap();
-        for _ in 0..2 {
-            let mut response = String::new();
-            recv.read_line(&mut response).unwrap();
-            assert!(response.starts_with("PICKER_RESULT "));
-            print!("{response}");
-            io::stdout().flush().unwrap();
-            let mut ack = String::new();
-            input.read_line(&mut ack).unwrap();
-            assert_eq!(ack.trim(), "next");
-            send.write_all(b"next\n").unwrap();
-        }
-        assert!(child.wait().unwrap().success());
-        return;
-    }
-    // Identical result to the reference. The actual driver path receives
-    // this result inside a protocol-6 envelope and validates both sessions.
+    // The actual driver path receives this result inside a protocol-6
+    // envelope and validates both sessions.
     let wire = format!(
         r#"{{"version":6,"id":2,"session":"synthetic","result":{}}}"#,
         data.trim_end()

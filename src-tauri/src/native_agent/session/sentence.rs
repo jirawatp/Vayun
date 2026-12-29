@@ -13,7 +13,7 @@ pub(super) struct Sentence {
     /// What only the command right after the last turn may use.
     follow_mode: bool,
     follow_apart: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     completed: Option<cloud_bar::Completion>,
     /// What the person typed meanwhile. It is no part of the sentence.
     changes: Vec<Value>,
@@ -53,7 +53,7 @@ impl<F: Fn(String)> Engine<F> {
     // Only a planner of the bar whose words voice may know can compare the
     // sentence with its first words, and take changes at all.
     fn waits_for_sentences(&self, msg: &Value) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.locator_click || self.locator_watch || super::super::locator::marked(msg) {
             return false;
         }
@@ -68,7 +68,7 @@ impl<F: Fn(String)> Engine<F> {
             mode: self.mode.clone(),
             follow_mode: std::mem::take(&mut self.follow_mode),
             follow_apart: std::mem::take(&mut self.follow_apart),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             completed: self.completed.take(),
             changes: Vec::new(),
             message: {
@@ -108,7 +108,7 @@ impl<F: Fn(String)> Engine<F> {
     // failure is told by the step that needs it.
     fn warm_up(&mut self, task: &Task, cancelled: &Arc<AtomicBool>) {
         if task.mode == "act" && self.desktop.is_none() && !self.background_planner() {
-            self.desktop = (self.warm)(&self.invocation.cwd, self.door, cancelled);
+            self.desktop = (self.warm)(self.door, cancelled);
         }
     }
 
@@ -216,7 +216,7 @@ impl<F: Fn(String)> Engine<F> {
         self.mode = sentence.mode;
         self.follow_mode = sentence.follow_mode;
         self.follow_apart = sentence.follow_apart;
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         {
             self.completed = sentence.completed;
         }

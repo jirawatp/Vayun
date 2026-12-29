@@ -1,5 +1,5 @@
 //! A closed launcher must never leave an orphan holding the pipes. Exercise both
-//! launcher modes without starting Python, a desktop or a socket.
+//! launcher modes without starting a desktop or a socket.
 #![cfg(windows)]
 
 use std::io::{BufRead, BufReader};
@@ -32,7 +32,6 @@ fn isolated(exe: &str, home: &Path) -> Command {
     command
         .current_dir(home)
         .env("VAYUN_HOME", home)
-        .env("VAYUN_BRIDGE_DIR", home.join("no-bridge"))
         .env("VAYUN_MCP_FILE", home.join("no-app"));
     command
 }
@@ -52,7 +51,7 @@ fn killing_native_mcp_releases_stdout_while_stdin_is_open() {
 
 #[cfg(feature = "mcp-launcher")]
 #[test]
-fn standalone_mcp_has_no_gui_or_bridge_fallback() {
+fn standalone_mcp_has_no_gui_fallback() {
     let launcher = env!("CARGO_BIN_EXE_vayun-mcp");
     paced(|| native_shutdown(launcher));
     let dir = tempfile::tempdir().unwrap();

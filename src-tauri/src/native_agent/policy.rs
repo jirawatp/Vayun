@@ -101,7 +101,7 @@ impl Session {
     }
 
     /// What this call would read, if the policy lists it. It opens no question.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(crate) fn checked(&self, raw_json: &str) -> Result<ReadView, &'static str> {
         let task = self.policy.bind(Some(&self.app), &self.base, false)?;
         let prompt = task.read_for_approval(raw_json)?;

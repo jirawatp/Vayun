@@ -6,7 +6,7 @@ use super::commitment::{label::risky_element, risky_words};
 use crate::mcp_native::action;
 use serde_json::Value;
 
-/// Also what an MCP client is told in the Python worker.
+/// Also what the bridge tells an MCP client.
 const NO_TAKEOVER: &str = "Windows background input is on. Use App or Element only. \
     If the control cannot accept directed input, stop and tell the user.";
 const OTHER_APP: &str = "Only the shared app may be used in Private mode.";

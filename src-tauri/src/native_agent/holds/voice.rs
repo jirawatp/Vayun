@@ -489,14 +489,12 @@ impl TaskControl {
 /// A task for tests outside this module, without an engine. It changes the
 /// same record in the same way.
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) struct Fixture {
     controls: Arc<Controls>,
     mailbox: mpsc::Receiver<Message>,
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 impl Fixture {
     pub(crate) fn new() -> (TaskControl, Self) {
         let controls = Arc::new(Controls::default());

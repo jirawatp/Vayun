@@ -1,4 +1,5 @@
 //! Exercises the real bridge pipe with a scripted desktop. No model or desktop input.
+#![cfg(not(windows))]
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -12,17 +13,14 @@ fn saved_switches_reach_a_single_running_drive_task() {
     let dir = PathBuf::from(std::env::var_os("VAYUN_TEST_BRIDGE").unwrap());
     assert!(dir.is_absolute() && dir.join("openskydive_bridge/__main__.py").is_file());
     let (tx, rx) = mpsc::channel();
-    let agent = Agent::new(
-        move || {
-            let mut child = Invocation::bridge(&dir, true, cfg!(windows));
-            child
-                .args
-                .extend(["--confirm-all".into(), "--step-delay".into(), "0".into()]);
-            child.env.push(("VAYUN_PROVIDER".into(), "demo".into()));
-            child
-        },
-        Arc::new(move |line| tx.send(line).unwrap()),
-    );
+    let agent = Agent::new(Arc::new(move |line| tx.send(line).unwrap())).with_bridge(move || {
+        let mut child = Invocation::bridge(&dir, true);
+        child
+            .args
+            .extend(["--confirm-all".into(), "--step-delay".into(), "0".into()]);
+        child.env.push(("VAYUN_PROVIDER".into(), "demo".into()));
+        child
+    });
     let receive = |kind: &str| loop {
         let line = rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let event: Value = serde_json::from_str(&line).unwrap();

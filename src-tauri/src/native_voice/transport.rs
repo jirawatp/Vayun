@@ -17,7 +17,6 @@
 //!
 //! One reader thread owns the receives so [`Transport::recv`] can honour its deadline; WinHTTP allows one send and
 //! one receive outstanding at once on a WebSocket handle.
-#![cfg(windows)]
 
 #[cfg(test)]
 mod proxied;

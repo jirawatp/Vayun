@@ -9,13 +9,7 @@ use serde_json::json;
 type Pick = fn(&Ask<'_>) -> Route;
 
 fn drive_steps(ask: &Ask<'_>) -> Route {
-    drive(
-        ask,
-        DriveCall {
-            plain: true,
-            live: false,
-        },
-    )
+    drive(ask, true)
 }
 
 fn pick(route: Pick, saved: &Settings, command: &Value, vars: &[(&str, &str)]) -> Route {

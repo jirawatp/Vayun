@@ -1,4 +1,5 @@
-//! The installed command serves stdio without consulting the checkout's Python.
+//! The installed command serves stdio by itself. On macOS and Linux it leaves
+//! the bridge's Python alone.
 
 use serde_json::{json, Value};
 use std::io::Write;
@@ -12,16 +13,12 @@ const APP: &str = env!("CARGO_BIN_EXE_vayun");
 
 fn fake_bridge() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir
-        .path()
-        .join(".venv")
-        .join(if cfg!(windows) { "Scripts" } else { "bin" });
-    std::fs::create_dir_all(&bin).unwrap();
     #[cfg(unix)]
-    common::write_script(&bin.join("python"), "#!/bin/sh\ntouch invoked\nexit 7\n");
-    // A stale checkout with an unusable interpreter must not affect MCP.
-    #[cfg(windows)]
-    std::fs::write(bin.join("python.exe"), b"not an executable").unwrap();
+    {
+        let bin = dir.path().join(".venv/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        common::write_script(&bin.join("python"), "#!/bin/sh\ntouch invoked\nexit 7\n");
+    }
     dir
 }
 

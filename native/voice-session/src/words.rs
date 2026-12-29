@@ -1,5 +1,5 @@
 //! The local rules on words, from `vayun-speech`, each with the answer that keeps the person in control when it cannot
-//! be had (`bridge/windows/voice_decide.py`, `voice_numbers.py`).
+//! be had (`voice_decide.py` and `voice_numbers.py` of the bridge).
 //!
 //! The rules read text as compared (NFKC, case folded). A text past the bound, or one that cannot be folded, has no
 //! answer: it may be a hold, may be the app's echo, may differ in a number, and never starts, resumes or allows anything.
@@ -7,7 +7,7 @@
 use vayun_speech::policy::{self, Heard, State};
 use vayun_speech::{numbers, overlap, t2s, uppercase};
 
-/// One field at most, as the Windows adapter allows.
+/// Longer text is no sentence that a person said.
 const MAX_TEXT: usize = 64 * 1024;
 /// A sentence this short may be a command (`voice_decide.HOLD_MAX_SYLLABLES`).
 pub const HOLD_MAX_SYLLABLES: i64 = 4;

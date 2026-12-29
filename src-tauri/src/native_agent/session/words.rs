@@ -73,9 +73,9 @@ impl<F: Fn(String)> Engine<F> {
 
     /// The picture of one whole screen, or a click by it.
     pub(super) fn on_screen(&self, data: &Value) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         return !self.fake && crate::native_agent::desktop::whole(data);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         {
             let _ = data;
             false

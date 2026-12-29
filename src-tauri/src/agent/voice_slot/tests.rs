@@ -50,14 +50,14 @@ fn bench(controls_tasks: bool) -> Bench {
     let sink: Sink = Arc::new(move |line: String| {
         let _ = tx.send(serde_json::from_str(&line).unwrap());
     });
-    let mut agent = Agent::new(|| panic!("no process exists here"), sink)
+    let mut agent = Agent::new(sink)
         .with_overlay_route(|command, _| match command["text"].as_str() {
             _ if command["type"] == "set_live_voice" => Ok(launch(&["--native-agent", "--realtime-voice"])),
             Some("refused") => Err("Pick another model in Settings."),
             _ => Ok(launch(&["--native-agent", "--ui-demo"])),
         })
-        .with_drive_route(|call| {
-            assert!(call.plain);
+        .with_drive_route(|plain| {
+            assert!(plain);
             Ok(launch(&["--native-agent", "--fake"]))
         });
     let (opened, talks) = mpsc::channel();
@@ -128,7 +128,6 @@ impl Bench {
             backend: Box::new(Mailbox(tx)),
             worker: Worker::UiDemo(launch(args)),
             alive: Arc::new(AtomicBool::new(true)),
-            listens: false,
         });
         commands
     }
@@ -503,7 +502,6 @@ fn local_bench() -> (Bench, mpsc::Receiver<Value>) {
         backend: Box::new(Mailbox(tx)),
         worker: Worker::UiLocal(launch(MODEL)),
         alive: Arc::new(AtomicBool::new(true)),
-        listens: false,
     });
     (bench, commands)
 }

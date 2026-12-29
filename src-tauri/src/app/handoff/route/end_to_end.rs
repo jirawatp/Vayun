@@ -43,7 +43,7 @@ fn app(saved: Settings, vars: Vars) -> App {
     let sink = Arc::new(move |line: String| {
         let _ = tx.send(serde_json::from_str(&line).unwrap());
     });
-    let agent = Agent::new(|| panic!("no process in this build"), sink)
+    let agent = Agent::new(sink)
         .with_overlay_route(person)
         .with_handoff_route(move |command| client(command, None));
     App { agent, events, saved }

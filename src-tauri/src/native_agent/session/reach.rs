@@ -269,9 +269,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         .map(str::to_owned);
         let ears = self.ears();
-        let desktop = self
-            .desktop
-            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+        let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
         let bound = scope.map_or(Ok(()), |shared| desktop.bind_private(&shared, &op.data));
         let result = bound.and_then(|()| {
             if kind == OPEN {
@@ -400,9 +398,7 @@ impl<F: Fn(String)> Engine<F> {
         if self.private || self.keeps_to_one_app() {
             return self.refuse(task, id, PRIVATE_LIST);
         }
-        let desktop = self
-            .desktop
-            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+        let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
         let result = desktop.app_names(cancelled);
         if interrupted(cancelled) {
             return self.interrupted_result(task, id);
@@ -479,18 +475,13 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(
-    test,
-    windows,
-    feature = "native-drive",
-    any(feature = "qa-agent", not(feature = "qa-shell"))
-))]
+#[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;
 
 /// The parts of a read that a client receives.
 pub(super) fn shared(read: &Value, door: Door) -> &'static str {
     // Only the driver in this program can list the controls of a window, and only where it may ask for them.
-    if cfg!(all(windows, feature = "native-runtime")) && !door.closed() && read.get("app").is_some() {
+    if cfg!(windows) && !door.closed() && read.get("app").is_some() {
         return match read["view"].as_str() {
             Some("tree") => {
                 "the names, states and text of its controls, or else text recognized locally from the window image,"

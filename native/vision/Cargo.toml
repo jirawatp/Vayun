@@ -6,9 +6,6 @@ edition = "2021"
 license = "Apache-2.0 AND MIT"
 publish = false
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [profile.release]
 opt-level = 3
 lto = true

@@ -1,6 +1,6 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
 pub(crate) mod app_notes;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod area;
 mod aside;
 #[cfg(all(windows, test))]
@@ -17,45 +17,43 @@ mod drive_notice;
 mod dry_handoff_bench;
 #[cfg(test)]
 pub(crate) use desktop::read_capture;
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 pub(crate) use desktop::region;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use desktop::{check_integrity, process_name};
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) mod fake_model;
 pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
 pub(crate) use desktop::synthetic_observation;
-#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
-pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 // A reference table. The engine asks for every read and input instead.
-#[cfg(any(windows, test))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 mod gate;
-// Only the native build has a voice that holds a task.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+// One record for every system, so that its rules cannot differ. The half for a
+// conversation has a user on Windows alone.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod holds;
 mod input_monitor;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod locator;
 #[cfg(windows)]
 mod ocr;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) use ocr::painted;
 mod planner;
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 mod policy;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod policy_worker;
 pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
 mod run_log;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use planner::{language, takes_no_pictures};
 pub(crate) use planner::{preview_goal, visual_model};
 mod session;
@@ -102,7 +100,7 @@ pub(super) fn hosted_follow_up_model(launch: &Invocation) -> Option<(&str, &str)
     Some((provider, model))
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn bar_follow_up(command: &Value) -> bool {
     session::valid_recap(command)
 }
@@ -131,10 +129,10 @@ pub(crate) fn text_handoff_profile(launch: &Invocation) -> bool {
     };
     let confined = match scope {
         [] => true,
-        [app] => cfg!(feature = "native-runtime") && private_bar::usable(app),
+        [app] => cfg!(windows) && private_bar::usable(app),
         _ => false,
     };
-    cfg!(all(windows, feature = "native-drive"))
+    cfg!(windows)
         && confined
         && planner::keyless_model(launch)
             .is_some_and(|(id, _)| crate::providers::find(id).is_some_and(|p| p.key_variable.is_none()))
@@ -152,7 +150,7 @@ pub(crate) fn handoff_plan_requested(launch: &Invocation) -> bool {
 }
 
 fn visual_handoff_profile(launch: &Invocation) -> bool {
-    cfg!(all(windows, feature = "native-runtime"))
+    cfg!(windows)
         && launch.args == ["--native-agent", "--local-visual"]
         && visual_model(launch)
             .is_some_and(|(id, _)| crate::providers::find(id).is_some_and(|p| p.key_variable.is_none()))
@@ -196,8 +194,8 @@ pub(crate) fn overlay_start(command: &Value, mode: &str) -> bool {
         })
 }
 
-/// Build this configuration before any interpreter discovery, provider key
-/// lookup or voice setup. An in-process invocation has no child program.
+/// Build this configuration before any provider key lookup or voice setup.
+/// A worker in this process has no child program.
 pub(crate) fn invocation(
     dir: &std::path::Path,
     settings: &crate::settings::Settings,
@@ -235,6 +233,7 @@ pub(crate) fn invocation(
 
 // No environment or directory can turn this sentinel into an execution
 // path. Engine::begin rejects it before accessing a model or a device.
+#[cfg(any(test, windows))]
 pub(crate) fn unavailable() -> Invocation {
     Invocation {
         program: Default::default(),
@@ -293,7 +292,7 @@ pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
 }
 
 /// The profile of a worker without the marker for its local tools, which says nothing about its model.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 pub(crate) fn without_tools(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
     let mut plain = profile(launch);
     if plain.args.last().is_some_and(|arg| arg == hosted::TOOLS) {
@@ -304,7 +303,7 @@ pub(crate) fn without_tools(launch: &Invocation) -> std::borrow::Cow<'_, Invocat
 
 /// The same worker with lists of controls, if it is one that can use them.
 /// The route decides whether the model needs them.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn with_lists(mut launch: Invocation) -> Invocation {
     if !launch.args.iter().any(|arg| arg == LISTS) && planner::works_with_lists(&kind_of(&launch)) {
         launch.args.insert(kind_at(&launch), LISTS.into());
@@ -313,7 +312,7 @@ pub(crate) fn with_lists(mut launch: Invocation) -> Invocation {
 }
 
 /// The same worker, if it is the bar's for one background window.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn with_takeover(mut launch: Invocation) -> Invocation {
     if !launch.args.iter().any(|arg| arg == TAKE_OVER) && background_drive::valid_bar(&kind_of(&launch)) {
         launch.args.insert(kind_at(&launch), TAKE_OVER.into());
@@ -322,13 +321,13 @@ pub(crate) fn with_takeover(mut launch: Invocation) -> Invocation {
 }
 
 /// Whether this kind of worker gets the pictures of windows, with the mark of local tools or without.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn gets_pictures(kind: &Invocation) -> bool {
     planner::works_with_numbers(kind)
 }
 
 /// The same worker with numbered controls beside its pictures, if it gets any.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn with_numbers(mut launch: Invocation) -> Invocation {
     if !launch.args.iter().any(|arg| arg == NUMBERS) && gets_pictures(&kind_of(&launch)) {
         launch.args.insert(kind_at(&launch), NUMBERS.into());
@@ -338,7 +337,7 @@ pub(crate) fn with_numbers(mut launch: Invocation) -> Invocation {
 
 /// The same worker, for pixels only. A conversation is no worker, and has no
 /// desktop.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn with_pixels(mut launch: Invocation) -> Invocation {
     if selected(&launch) && !launch.args.iter().any(|arg| arg == PIXELS) {
         launch.args.insert(kind_at(&launch), PIXELS.into());
@@ -384,9 +383,9 @@ enum WorkerOrigin {
 pub(crate) struct Backend {
     tx: Option<mpsc::SyncSender<Message>>,
     planning_task: Option<String>,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     locating: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     planner_locator: bool,
     // Holds the flag of the work under way, and who holds the task.
     token: Arc<holds::Controls>,
@@ -476,9 +475,9 @@ impl Backend {
         if lists && (launch.args.iter().any(|arg| arg == LISTS) || !planner::works_with_lists(launch)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let numbered = planner::works_with_numbers(launch);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let numbered = false;
         if numbers && (launch.args.iter().any(|arg| arg == NUMBERS) || !numbered) {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -505,18 +504,18 @@ impl Backend {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let locator_watch = launch.args.last().is_some_and(|v| v == locator::WATCH);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let locator_click = launch.args.last().is_some_and(|v| v == locator::CLICK);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let finder = locator::unpack(
             launch,
             origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none(),
         )?;
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let planner_locator = finder.is_some() && !locator_click && !locator_watch;
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let launch = finder.as_ref().unwrap_or(launch);
         let dry_handoff = origin == WorkerOrigin::DryHandoff;
         let visual_handoff = origin == WorkerOrigin::VisualHandoff;
@@ -582,7 +581,7 @@ impl Backend {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if policy_worker::requested(launch)
             && (local_bar.is_none()
                 || dry_handoff
@@ -610,12 +609,12 @@ impl Backend {
         let signal = aside.clone();
         #[cfg(test)]
         let watched = crate::accessibility::record::watched();
-        #[cfg(all(test, windows, feature = "native-runtime"))]
+        #[cfg(all(test, windows))]
         let (port, eye) = (fake_model::PORT.get(), locator::eye::EYE.get());
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             #[cfg(test)]
             crate::accessibility::record::join(watched);
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             {
                 fake_model::PORT.set(port);
                 locator::eye::EYE.set(eye);
@@ -629,7 +628,7 @@ impl Backend {
                 engine.aside = Some(aside::Aside::new(signal, emit));
                 engine.controls = shared;
                 engine.seat = conversation::Seat::shared();
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 {
                     engine.planner_locator = planner_locator;
                     engine.locator_click = locator_click;
@@ -675,9 +674,9 @@ impl Backend {
         Ok(Self {
             tx: Some(tx),
             planning_task: None,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             locating: false,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             planner_locator,
             token: controls,
             closed,
@@ -686,7 +685,7 @@ impl Backend {
     }
 
     /// For a voice worker of this task worker, never for a remote client.
-    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+    #[cfg(any(test, windows))]
     pub(crate) fn control(&self) -> holds::TaskControl {
         holds::TaskControl::new(self.token.clone())
     }
@@ -721,7 +720,7 @@ impl AgentBackend for Backend {
         let kind = command["type"].as_str();
         let task = command["task"].as_str();
         let steering = kind == Some("follow_up") && command["steer"] == true;
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if matches!(kind, Some("start" | "drive")) || (kind == Some("follow_up") && !steering) {
             // A new admission must revoke a previously approved one-shot
             // lookup even if this worker is still hashing or computing.
@@ -768,7 +767,7 @@ impl AgentBackend for Backend {
     }
 }
 
-#[cfg(all(windows, test, feature = "native-runtime"))]
+#[cfg(all(windows, test))]
 #[test]
 fn a_dropped_worker_ends_its_thread() {
     let (tx, rx) = mpsc::channel();
@@ -804,9 +803,9 @@ fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
     let mut backend = Backend {
         tx: Some(tx),
         planning_task: None,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         locating: false,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
@@ -837,9 +836,9 @@ fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
     let mut backend = Backend {
         tx: Some(tx),
         planning_task: None,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         locating: false,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
@@ -867,9 +866,9 @@ fn a_mode_for_the_next_task_cancels_nothing_and_private_mode_does() {
     let mut backend = Backend {
         tx: Some(tx),
         planning_task: None,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         locating: false,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
@@ -893,7 +892,7 @@ fn a_mode_for_the_next_task_cancels_nothing_and_private_mode_does() {
     }
 }
 
-#[cfg(all(windows, test, feature = "native-runtime"))]
+#[cfg(all(windows, test))]
 #[test]
 fn replacing_an_inflight_locator_revokes_only_its_original_token() {
     let (tx, rx) = mpsc::sync_channel(3);
@@ -901,7 +900,7 @@ fn replacing_an_inflight_locator_revokes_only_its_original_token() {
         tx: Some(tx),
         planning_task: None,
         locating: false,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
@@ -931,9 +930,9 @@ fn an_answer_about_esc_or_the_bar_reaches_a_waiting_step_and_not_its_mailbox() {
     let mut backend = Backend {
         tx: Some(tx),
         planning_task: None,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         locating: false,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),

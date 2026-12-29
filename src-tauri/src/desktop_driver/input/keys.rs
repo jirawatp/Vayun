@@ -2,7 +2,7 @@
 // Ported to Rust and changed by Vayun from the openJiuwen computer-use Windows driver
 // (https://github.com/openJiuwen-ai/computer-use, commit a42ba925ad758566959737faf4af3d5f4f3e957c,
 // os_adapter/windows/Sources/Control/NativeKeyboard.cs, Sources/Contracts/NativeKeyboardPorts.cs). Licensed under the Apache License, Version 2.0. See LICENSE.
-//! Key names. The whole grammar of the C# driver: a key, or up to four
+//! Key names. The whole grammar: a key, or up to four
 //! different modifiers and a key, joined by `+`. Names are case-sensitive.
 use super::send::Event;
 use crate::desktop_driver::wire::{Failure, Result};

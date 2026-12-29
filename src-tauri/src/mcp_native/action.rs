@@ -1,4 +1,4 @@
-//! Compile a single Drive operation into the SDK syntax checked by the existing bridge.
+//! Compile a single Drive operation into the one syntax a step has, which whoever runs it checks again.
 //! Both input formats go through the same target, argument and literal checks.
 use serde_json::{json, Value};
 
@@ -121,7 +121,7 @@ fn integer(n: &Value) -> Option<i32> {
 }
 
 /// Convert a previously validated literal back to data for the in-process driver.
-/// Revalidate here because not every bridge command originates in MCP.
+/// Revalidate here because not every command originates in MCP.
 pub(crate) fn decode(source: &str) -> Option<Value> {
     let action = Legacy(source).parse()?;
     render(&action)?;

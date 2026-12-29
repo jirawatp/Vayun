@@ -1,0 +1,332 @@
+//! The agent runs in a child process that speaks the protocol over its pipes.
+
+use super::{AgentBackend, Invocation};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::thread;
+
+pub struct ProcessBackend {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+/// An interpreter and the flags it always runs with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Python {
+    pub program: PathBuf,
+    pub flags: &'static [&'static str],
+}
+
+/// The bundled runtime sits inside a signed app: it must not write bytecode there, nor pick up
+/// packages from the user's site directory or `PYTHON*` variables.
+const RUNTIME_FLAGS: &[&str] = &["-B", "-s", "-E"];
+
+/// The Python next to the bridge: a checkout's virtual environment, else the runtime the installer bundles.
+pub fn python(bridge_dir: &Path) -> Python {
+    let venv = bridge_dir.join(".venv");
+    let (program, flags) = if venv.is_dir() {
+        (venv.join("bin").join("python"), &[][..])
+    } else {
+        (bridge_dir.join("runtime").join("bin").join("python3"), RUNTIME_FLAGS)
+    };
+    Python { program, flags }
+}
+
+impl Invocation {
+    /// How to start the Python bridge that lives in `bridge_dir`.
+    pub fn bridge(bridge_dir: &Path, fake: bool) -> Self {
+        Self::python_module(bridge_dir, "openskydive_bridge", fake.then(|| "--fake".into()))
+    }
+
+    /// How to run the setup check's probe in `bridge_dir`, pinging the model when `ping`.
+    pub fn doctor(bridge_dir: &Path, ping: bool) -> Self {
+        Self::python_module(bridge_dir, "openskydive_bridge.doctor", ping.then(|| "--ping".into()))
+    }
+
+    /// How to check the speech models cloud voice needs, or fetch the missing ones when `download`.
+    pub fn voice_models(bridge_dir: &Path, download: bool) -> Self {
+        let arguments = download.then(|| "--download".into());
+        Self::python_module(bridge_dir, "openskydive_bridge.voice_models", arguments)
+    }
+
+    // `-m` puts the working directory on the import path: that is how the bundled runtime finds the bridge.
+    fn python_module(bridge_dir: &Path, module: &str, arguments: impl IntoIterator<Item = String>) -> Self {
+        let Python { program, flags } = python(bridge_dir);
+        let mut args: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
+        args.extend(["-m".to_string(), module.to_string()]);
+        args.extend(arguments);
+        Self {
+            program,
+            args,
+            cwd: bridge_dir.to_path_buf(),
+            env: vec![],
+        }
+    }
+
+    fn confined(&self) -> bool {
+        self.args.iter().any(|arg| arg == "--fake")
+            || (self.args.iter().any(|arg| arg == "openskydive_bridge")
+                && std::env::var_os("VAYUN_TASK_POLICY").is_some())
+    }
+
+    pub(crate) fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command.args(&self.args).current_dir(&self.cwd);
+        if self.confined() {
+            // Never copy the shell's provider credentials, proxy settings, Python import
+            // overrides or trace switches into Demo or a read-only task.
+            command.env_clear();
+            for name in [
+                "SystemRoot",
+                "WINDIR",
+                "COMSPEC",
+                "PATH",
+                "PATHEXT",
+                "TEMP",
+                "TMP",
+                "TMPDIR",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "USERPROFILE",
+                "HOME",
+                "LANG",
+                "LC_ALL",
+                "DISPLAY",
+                "XAUTHORITY",
+                "XDG_RUNTIME_DIR",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "VAYUN_TASK_POLICY",
+            ] {
+                if let Some(value) = std::env::var_os(name) {
+                    command.env(name, value);
+                }
+            }
+            for (name, value) in &self.env {
+                if matches!(
+                    name.as_str(),
+                    "VAYUN_PROVIDER" | "VAYUN_MODEL" | "VAYUN_BAR" | "PYTHONUNBUFFERED"
+                ) {
+                    command.env(name, value);
+                }
+            }
+            command
+                .env("PYTHONNOUSERSITE", "1")
+                .env("PYTHONUTF8", "1")
+                .env("VAYUN_PAUSE_ON_INPUT", "1");
+        } else {
+            command.envs(self.env.iter().cloned());
+        }
+        command
+    }
+}
+
+/// Hands each non-blank line of `reader` to `on_line`, then calls `on_end` once the stream closes.
+pub fn pump(reader: impl Read, on_line: impl Fn(String), on_end: impl FnOnce()) {
+    for line in BufReader::new(reader).lines().map_while(Result::ok) {
+        if !line.trim().is_empty() {
+            on_line(line);
+        }
+    }
+    on_end();
+}
+
+impl ProcessBackend {
+    pub fn spawn(
+        invocation: &Invocation,
+        on_line: impl Fn(String) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        let mut command = invocation.command();
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        own_process_group(&mut command);
+        let mut child = command.spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("the bridge has no input pipe"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("the bridge has no output pipe"))?;
+        thread::spawn(move || pump(stdout, on_line, on_exit));
+        Ok(Self { child, stdin })
+    }
+}
+
+impl AgentBackend for ProcessBackend {
+    fn send(&mut self, line: &str) -> io::Result<()> {
+        writeln!(self.stdin, "{line}")?;
+        self.stdin.flush()
+    }
+}
+
+impl Drop for ProcessBackend {
+    fn drop(&mut self) {
+        kill_tree(&mut self.child);
+        let _ = self.child.wait();
+    }
+}
+
+/// The bridge leads its own group, so it and every helper it starts can be ended together.
+fn own_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+fn kill_tree(child: &mut Child) {
+    // SAFETY: signals the process group this backend created; a stale id makes the call fail harmlessly.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    let _ = child.kill();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn scripted_agent_does_not_pass_provider_variables() {
+        let mut request = Invocation::bridge(Path::new("."), true);
+        request.env.push(("OPENAI_API_KEY".into(), String::new()));
+        assert!(!request
+            .command()
+            .get_envs()
+            .any(|(k, v)| k == "OPENAI_API_KEY" && v.is_some()));
+    }
+
+    fn checkout() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".venv")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_checkout_runs_the_bridge_from_its_virtual_environment() {
+        let dir = checkout();
+        let invocation = Invocation::bridge(dir.path(), false);
+        assert_eq!(invocation.program, dir.path().join(".venv/bin/python"));
+        assert_eq!(invocation.args, ["-m", "openskydive_bridge"]);
+        assert_eq!(invocation.cwd, dir.path());
+    }
+
+    #[test]
+    fn an_installed_app_runs_the_bridge_from_its_bundled_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let invocation = Invocation::bridge(dir.path(), false);
+        assert_eq!(invocation.program, dir.path().join("runtime/bin/python3"));
+    }
+
+    #[test]
+    fn the_bundled_runtime_ignores_the_user_environment_and_writes_no_bytecode() {
+        let dir = tempfile::tempdir().unwrap();
+        let invocation = Invocation::bridge(dir.path(), false);
+        assert_eq!(invocation.args, ["-B", "-s", "-E", "-m", "openskydive_bridge"]);
+    }
+
+    #[test]
+    fn the_scripted_agent_is_asked_for_with_a_flag() {
+        let dir = checkout();
+        let invocation = Invocation::bridge(dir.path(), true);
+        assert_eq!(invocation.args, ["-m", "openskydive_bridge", "--fake"]);
+    }
+
+    #[test]
+    fn pump_delivers_each_line_then_says_the_stream_ended() {
+        let (tx, rx) = mpsc::channel();
+        let done = tx.clone();
+        pump(
+            "one\ntwo\n".as_bytes(),
+            move |line| tx.send(line).unwrap(),
+            move || done.send("<end>".into()).unwrap(),
+        );
+        assert_eq!(rx.iter().take(3).collect::<Vec<_>>(), ["one", "two", "<end>"]);
+    }
+
+    #[test]
+    fn pump_skips_blank_lines() {
+        let (tx, rx) = mpsc::channel();
+        pump("one\n\n  \ntwo\n".as_bytes(), move |line| tx.send(line).unwrap(), || {});
+        assert_eq!(rx.iter().collect::<Vec<_>>(), ["one", "two"]);
+    }
+
+        fn shell(script: &str) -> Invocation {
+        Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: "/".into(),
+            env: vec![],
+        }
+    }
+
+        #[test]
+    fn lines_sent_reach_the_process_and_its_lines_come_back() {
+        let (tx, rx) = mpsc::channel();
+        let mut backend = ProcessBackend::spawn(&shell("cat"), move |line| tx.send(line).unwrap(), || {}).unwrap();
+        backend.send(r#"{"type":"stop"}"#).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), r#"{"type":"stop"}"#);
+    }
+
+        #[test]
+    fn the_exit_of_the_process_is_reported() {
+        let (tx, rx) = mpsc::channel();
+        let _backend = ProcessBackend::spawn(&shell("exit 3"), |_| {}, move || tx.send(()).unwrap()).unwrap();
+        assert!(rx.recv_timeout(WAIT).is_ok());
+    }
+
+        #[test]
+    fn the_process_sees_the_environment_it_was_given() {
+        let (tx, rx) = mpsc::channel();
+        let mut invocation = shell("echo $VAYUN_MODEL");
+        invocation.env.push(("VAYUN_MODEL".into(), "some/model".into()));
+        let _backend = ProcessBackend::spawn(&invocation, move |line| tx.send(line).unwrap(), || {}).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), "some/model");
+    }
+
+        #[test]
+    fn dropping_the_backend_ends_the_process() {
+        let (tx, rx) = mpsc::channel();
+        let backend = ProcessBackend::spawn(&shell("sleep 30"), |_| {}, move || tx.send(()).unwrap()).unwrap();
+        drop(backend);
+        assert!(rx.recv_timeout(WAIT).is_ok());
+    }
+
+        #[test]
+    fn dropping_the_backend_also_ends_what_the_process_started() {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let (ended, eof) = mpsc::channel();
+        let script = "sleep 30 & echo $!; wait";
+        let backend = ProcessBackend::spawn(
+            &shell(script),
+            move |line| tx.lock().unwrap().send(line).unwrap(),
+            move || ended.send(()).unwrap(),
+        )
+        .unwrap();
+        let pid = rx.recv_timeout(WAIT).unwrap();
+        drop(backend);
+        // Both the shell and sleep hold the output pipe. A surviving sleep keeps it open
+        // for 30 seconds. kill -0 can still see a dead process awaiting reaping by PID 1.
+        assert!(eof.recv_timeout(WAIT).is_ok(), "the helper {pid} outlived the bridge");
+    }
+
+    #[test]
+    fn a_program_that_does_not_exist_is_an_error() {
+        let invocation = Invocation {
+            program: "/no/such/program".into(),
+            args: vec![],
+            cwd: ".".into(),
+            env: vec![],
+        };
+        assert!(ProcessBackend::spawn(&invocation, |_| {}, || {}).is_err());
+    }
+}

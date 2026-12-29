@@ -23,12 +23,12 @@ pub mod backend;
 pub mod bar_spot;
 pub mod brain;
 #[cfg(windows)]
-mod bridge_job;
+mod child_job;
 mod decision;
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 mod desktop_driver;
 /// The driver and stream modes of the same program. See `src/main.rs`.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub use desktop_driver::run as run_desktop_driver;
 pub mod dev_home;
 pub mod doctor;
@@ -49,28 +49,29 @@ pub mod mcp_mode;
 mod mcp_native;
 pub mod model_ref;
 mod native_agent;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod native_voice;
 /// Realtime state machines and the Windows WebSocket adapter. The library
 /// API exposes no desktop input or WebView commands.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub use native_voice::{realtime, transport as realtime_transport};
 pub mod notes;
 pub mod permissions;
-// Hosted task models use it. The recipes for cloud voice have no route yet.
-#[cfg(all(windows, feature = "native-runtime"))]
+// Every picture that leaves the computer goes through it. Some of what it can
+// tell about one, only its tests ask.
+#[cfg(windows)]
 #[cfg_attr(not(test), allow(dead_code))]
 mod picture;
 pub mod providers;
 mod proxy;
 pub mod remote;
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 mod resample;
 pub mod ring;
 pub mod running_apps;
 pub mod settings;
 pub mod shortcuts;
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 mod speech_resources;
 #[cfg(windows)]
 mod store_app;

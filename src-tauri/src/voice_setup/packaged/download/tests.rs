@@ -8,7 +8,7 @@ fn fixture() -> (tempfile::TempDir, Layout) {
     let layout = Layout {
         profile: dir.path().to_owned(),
         overrides: [None, None],
-        packages: None,
+        runtime: None,
     };
     (dir, layout)
 }
@@ -133,10 +133,10 @@ fn one_cache_lock_and_no_override_or_dependency_writes() {
     assert!(run(&layout).unwrap_err().contains(VARIABLES[1]));
     assert!(!layout.folder().exists());
     layout.overrides[1] = None;
-    layout.packages = Some("missing packages".into());
-    assert_eq!(run(&layout).unwrap_err(), "missing packages");
+    layout.runtime = Some("missing library".into());
+    assert_eq!(run(&layout).unwrap_err(), "missing library");
     assert!(!layout.folder().exists());
-    layout.packages = None;
+    layout.runtime = None;
     let lock = cache::lock(&layout).unwrap();
     assert_eq!(run(&layout).unwrap_err(), BUSY);
     drop(lock);

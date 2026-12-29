@@ -1,6 +1,6 @@
 //! Only the two checked PE files shipped by sherpa-onnx-core 2.0.4 x64.
 //! Keep read-only handles open through loading. No search in the current
-//! directory, PATH, Python installation or a system-wide model provider.
+//! directory, PATH or a system-wide model provider.
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;

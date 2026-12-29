@@ -20,7 +20,7 @@ thread_local! {
 pub(super) fn took(call: Call) -> bool {
     let list = CALLS.with_borrow(Clone::clone);
     let here = list.map(|calls| calls.lock().unwrap().push(call)).is_some();
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let here = here || driver::took(call);
     here
 }
@@ -35,7 +35,7 @@ pub(crate) fn join(calls: Option<Calls>) {
 }
 
 pub(crate) struct Recorder {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     drivers: driver::Counters,
     // The list belongs to this thread.
     _here: PhantomData<Rc<()>>,
@@ -45,14 +45,14 @@ impl Recorder {
     pub(crate) fn arm() -> Self {
         CALLS.set(Some(Calls::default()));
         Self {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             drivers: driver::Counters::new(),
             _here: PhantomData,
         }
     }
 
     /// How many painted streams began since the last look.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(crate) fn streams(&self) -> usize {
         self.drivers.streams()
     }
@@ -60,10 +60,9 @@ impl Recorder {
     /// The calls since the last look: first those of the app, then those of
     /// its driver.
     pub(crate) fn calls(&self) -> Vec<Call> {
-        #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(unused_mut))]
-        let mut calls = watched().map_or(Vec::new(), |calls| std::mem::take(&mut *calls.lock().unwrap()));
-        #[cfg(all(windows, feature = "native-runtime"))]
-        calls.extend(self.drivers.take());
+        let calls = watched().map_or(Vec::new(), |calls| std::mem::take(&mut *calls.lock().unwrap()));
+        #[cfg(windows)]
+        let calls = [calls, self.drivers.take()].concat();
         calls
     }
 }
@@ -75,12 +74,12 @@ impl Drop for Recorder {
 }
 
 /// The painted stream says that it runs, so that a test knows it was there.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use driver::stream_began;
 
 /// A driver is another process with a protocol of its own, which has no room
 /// for a test, and so is a stream. Counters with a name say the same.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod driver {
     use super::Call;
     use crate::desktop_driver::{parent_for_test, stream::MODE, testbed::STREAM, DRIVER};

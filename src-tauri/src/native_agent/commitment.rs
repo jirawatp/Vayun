@@ -10,8 +10,7 @@ use std::sync::LazyLock;
 
 // Python 3.12 uses Unicode 15.0 letters, numbers and underscore for \w.
 // Rust regex's \w would also join combining marks and connector punctuation.
-static WORDS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[[\pL\pN_]&&\p{Age=15.0}]+").expect("Python word characters"));
+static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[[\pL\pN_]&&\p{Age=15.0}]+").expect("word characters"));
 
 /// Whether words on the screen or in the title of a step speak of something
 /// that commits the person. For a stricter check only, never for permission.

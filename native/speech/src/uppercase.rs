@@ -65,14 +65,6 @@ fn tokens(text: &str) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
         })
 }
 
-pub fn ends_on_a_number(text: &str) -> bool {
-    tokens(text).any(|(_, end, _)| {
-        let tail = &text[end..];
-        let tail = tail.strip_prefix(" AND").unwrap_or(tail);
-        tail.is_empty() || tail == "\n" || tail.starts_with('"')
-    })
-}
-
 // A single spoken group permits "TWELVE HUNDRED" as well as "ONE HUNDRED".
 fn group(words: &[u32]) -> Option<u32> {
     let (base, rest) = match words {
@@ -179,23 +171,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stream_end_includes_quotes_and_unfinished_conjunctions() {
-        for t in [
-            "ONE",
-            "TEN AND",
-            "OH\n",
-            "POINT",
-            "BILLION",
-            r#"heard "SIXTEEN" then"#,
-            r#""NINE AND"."#,
-        ] {
-            assert!(ends_on_a_number(t), "{t}");
-        }
-        for t in [
-            "one", "SOMEONE", "1ONE", "_ONE", "四ONE", "ONE!", "ONE ", "ONE AND?", "FIVE\r\n",
-        ] {
-            assert!(!ends_on_a_number(t), "{t}");
-        }
+    fn a_number_that_may_go_on_keeps_its_words() {
         let partial = r#"so far: "ADD ONE THOUSAND TWO HUNDRED PLUS ONE HUNDRED TWENTY". Go on"#;
         assert_eq!(
             in_digits(partial, true),

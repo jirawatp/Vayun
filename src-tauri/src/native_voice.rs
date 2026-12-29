@@ -1,24 +1,16 @@
 //! The two workers of the voice slot: a Realtime conversation (`cloud`), and pause words for one task without any
 //! service (`local`). Each opens the microphone only after the person's own switch (`voice::duplex`).
 pub use vayun_realtime as realtime;
-#[cfg(windows)]
 pub(crate) mod bar;
-#[cfg(windows)]
 pub(crate) mod cloud;
-#[cfg(windows)]
 mod desk;
-#[cfg(windows)]
 mod ear;
-#[cfg(windows)]
 pub(crate) mod local;
-#[cfg(windows)]
 mod screen;
 #[cfg(test)]
 mod tests;
-#[cfg(windows)]
 mod text;
 pub mod transport;
-#[cfg(windows)]
 mod windows;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -55,7 +47,6 @@ impl Drop for Frame {
     }
 }
 
-#[cfg(windows)]
 pub(crate) use windows::models_ready;
 
 // Explicit provider, remote approvals and screen/audio-sharing options
