@@ -327,6 +327,24 @@ fn gestures_require_an_approved_frame_and_a_read_after_input() {
     }
 }
 
+/// The limit counts requests to the model, as `max_iterations` did. With the looks in it a task ended at half of that.
+#[test]
+fn a_look_after_an_input_takes_none_of_the_requests() {
+    let mut planner = Planner::new(&launch("ollama"), GOAL).unwrap();
+    let go = AtomicBool::new(false);
+    let read = json!({"action":{"version":1,"kind":"read","app":"Notes"}});
+    wire(&mut planner, None, None, read).unwrap();
+    let click = |y: usize| json!({"action":{"version":1,"kind":"click","app":"Notes","x":25,"y":y}});
+    // One request asked for the first look. One is kept for the look after the last input, and one to end the task.
+    for y in 0..MAX_TURNS - 3 {
+        wire(&mut planner, Some(LABEL), Some(image("Notes")), click(y)).unwrap();
+        planner.verification("Clicked.", &go).unwrap();
+        assert_eq!(planner.remaining, MAX_TURNS - 2 - y);
+    }
+    let last = wire(&mut planner, Some(LABEL), Some(image("Notes")), click(99));
+    assert!(matches!(last, Err(LIMIT)));
+}
+
 #[test]
 fn steering_discards_an_unexecuted_gesture_without_extending_its_budget() {
     for action in gestures() {
@@ -929,6 +947,11 @@ mod plan_comparison {
                     p.enable_bar_plans()
                 }
                 let mut costs = [0; 3];
+                let mut approvals = 0;
+                let mut check = |turn, kind, view, number| {
+                    approvals += 1;
+                    self::check(turn, kind, view, number);
+                };
                 check(mock(&mut p, None, &open, &mut costs), "read", None, 0);
                 if batch {
                     check(mock(&mut p, images.pop(), &group, &mut costs), "read", Some("tree"), 0);
@@ -956,7 +979,6 @@ mod plan_comparison {
                         0,
                     );
                 }
-                let approvals = MAX_TURNS - p.remaining;
                 assert!(matches!(
                     mock(&mut p, images.pop(), &final_reply, &mut costs),
                     Turn::Done(_)

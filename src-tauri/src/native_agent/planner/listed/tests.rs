@@ -118,6 +118,7 @@ fn a_list_goes_with_one_request_and_a_step_keeps_what_it_was_for() {
         // Its check is proposed here, without a request.
         let check = planner.verification("Clicked", &AtomicBool::new(false));
         assert_eq!(action(check)["view"], "tree");
+        assert_eq!(planner.remaining, MAX_TURNS - 2, "both requests, and no look");
         let (done, body) = step(&mut planner, Some(LATER), json!({"done":"Saved"}));
         assert!(matches!(done, Ok(Turn::Done(_))), "{args:?}");
         let (_, request) = parts(&body);

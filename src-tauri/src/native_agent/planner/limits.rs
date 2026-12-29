@@ -3,8 +3,9 @@
 use super::{failure::TIMED_OUT, LIMIT};
 use std::time::{Duration, Instant};
 
-/// Proposals in one task, as `max_iterations` in the Python agent. Each model
-/// request takes one. A read that the planner proposes itself takes one too.
+/// Requests to the model in one task, as `max_iterations` in the Python agent.
+/// The look that Vayun proposes after an input takes none. The first look at a
+/// named app and each part of a checked plan take one too, without a request.
 pub(in crate::native_agent) const MAX_TURNS: usize = 40;
 /// Earlier steps that a request may repeat, and their size as JSON. The oldest are left out first.
 pub(in crate::native_agent) const HISTORY: usize = 12;

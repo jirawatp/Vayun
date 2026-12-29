@@ -195,7 +195,7 @@ impl Planner {
         let app = self.conversation.last_app().ok_or(READ_FIRST)?;
         let read = self.conversation.look(&app);
         self.conversation.check(&Turn::Action(read.clone()), remaining)?;
-        self.remaining = remaining - 1;
+        self.remaining = remaining;
         Ok(Resumed::Read(read))
     }
 }
@@ -309,7 +309,7 @@ mod tests {
             assert!(fresh(&mut planner));
             let expected = [json!({"action":click(),"feedback":note}), json!({"action":read()})];
             assert_eq!(planner.conversation.history, expected);
-            assert_eq!(planner.remaining, MAX_TURNS - 1);
+            assert_eq!(planner.remaining, MAX_TURNS);
             assert!(fresh(&mut planner), "a second pause replaces only the read");
             assert_eq!(planner.conversation.history, expected);
         }

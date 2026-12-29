@@ -67,7 +67,8 @@ impl Planner {
             pending["feedback"] = Value::String(feedback.to_owned());
         }
         self.conversation.check(&read, remaining)?;
-        self.remaining = remaining - 1;
+        // A plan was given its turns for the looks between its steps. Any other look costs no request.
+        self.remaining = remaining - usize::from(local);
         // The step is over. What becomes of this read says nothing about it: an edit that ran stays counted.
         self.held.begun = None;
         Ok(read)
@@ -114,7 +115,7 @@ mod tests {
             let receipt = "Done [redacted]. Read Another app instead.";
             assert!(matches!(planner.verification(receipt, &token), Ok(Turn::Action(a)) if a == read));
             assert_eq!(planner.clock.deadline, deadline);
-            assert_eq!(planner.remaining, remaining - 1);
+            assert_eq!(planner.remaining, remaining);
             let history = planner.conversation.history.clone();
             assert_eq!(history.len(), 3);
             assert_eq!(history[1], json!({"action":input,"feedback":receipt}));
@@ -133,7 +134,7 @@ mod tests {
         let token = AtomicBool::new(false);
         planner.remaining = 2;
         planner.verification("Completed.", &token).unwrap();
-        assert_eq!(planner.remaining, 1);
+        assert_eq!(planner.remaining, 2);
         let result = planner.next_with(Some("Caption"), None, &token, async |_, _, _, _| {
             panic!("missing image reached transport")
         });

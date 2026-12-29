@@ -239,7 +239,7 @@ impl Planner {
         let app = pending["action"]["app"].clone();
         let read = Turn::Action(self.conversation.look(&app));
         self.conversation.check(&read, remaining)?;
-        self.remaining = remaining - 1;
+        self.remaining = remaining;
         Ok(read)
     }
 }

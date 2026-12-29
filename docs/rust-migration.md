@@ -876,8 +876,8 @@ limit in the first prompt. Each approved image request adds one PNG to
 one local request, up to 1,280 pixels per side and 6 MiB encoded.
 The 12 recent steps keep captions and action data. Immediately after
 each successful input Rust proposes another read of the same app.
-The user still decides whether to share a new image. The proposal uses
-one turn of the existing budget but needs no model round trip. A refused,
+The user still decides whether to share a new image. The proposal needs
+no model round trip and takes none of the 40 requests. A refused,
 cancelled or incomplete read cannot stand in for verification. For individual proposals the model
 must inspect the new image before continuing or declaring success.
 [Checked plans](#checked-plans-on-the-windows-bar) verify intermediate
@@ -931,7 +931,7 @@ visual Handoff can propose such a plan too. Text-only, background and preview wo
    image to continue. A pause or an edit discards pending proposals.
    Resume starts with a fresh image request.
 
-The limit of 40 turns includes local proposals. A plan has up to seven
+The limit of 40 turns includes the proposals of a plan. A plan has up to seven
 steps. Each takes two turns, one for the input or wait and one for its
 check, so near the end of the limit a plan has to be shorter. Each wait
 uses the same budget as an input, keeps the original task deadline
@@ -1819,7 +1819,8 @@ interface and JSON output. See [destinations and data](privacy.md#optional-rust-
 
 One worker owns the request, deadline and action history. The budget is
 40 turns, 90 seconds per turn, 15 minutes of model and driver time per plan and
-4000 bytes for the words of a final answer. A reply with its thinking can have 256 KiB. The numbers in the
+4000 bytes for the words of a final answer. A turn is a request to the model. The look
+that Vayun proposes after an input takes none. A reply with its thinking can have 256 KiB. The numbers in the
 questions come from [one file](../src-tauri/src/native_agent/planner/limits.rs).
 The connection timeout is 3 seconds for loopback and 15 seconds for
 hosted HTTPS, within the same turn. A denial (403) and missing resource
