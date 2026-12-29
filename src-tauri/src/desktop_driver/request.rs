@@ -78,7 +78,9 @@ pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> Instant;
     fn wait(&self, cancel: &Cancel, time: Duration);
     /// See `Request::listen`.
-    fn listen(&self, cancel: &Cancel, heard: &mut u64, time: Duration);
+    fn listen(&self, cancel: &Cancel, heard: &mut u64, time: Duration) {
+        cancel.listen(heard, time);
+    }
 }
 
 pub(crate) struct System;
@@ -106,10 +108,6 @@ impl Clock for System {
             }
             std::thread::sleep(left.min(PART));
         }
-    }
-
-    fn listen(&self, cancel: &Cancel, heard: &mut u64, time: Duration) {
-        cancel.listen(heard, time);
     }
 }
 
