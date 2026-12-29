@@ -49,6 +49,8 @@ const BLOCKED: &str = "Window, focus or input state changed before dispatch. No 
 // Windows remembered per driver session.
 const KNOWN: usize = 32;
 const MAX_LINE: usize = 12 * 1024 * 1024;
+/// As much as one look at the pipe can bring. A picture is more than a megabyte.
+const PIPE: usize = 64 * 1024;
 const TIMEOUT_MS: u64 = 6_000;
 
 /// Lifetime of one consent. Keep the same bound through resolution, begin,
@@ -456,7 +458,7 @@ fn parse_frame(line: &[u8]) -> Result<Option<Value>> {
 }
 
 fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, naming: &AtomicBool) {
-    let mut stream = BufReader::new(output);
+    let mut stream = BufReader::with_capacity(PIPE, output);
     loop {
         let mut line = Vec::new();
         let complete = stream
@@ -1648,6 +1650,31 @@ mod tests {
         };
         assert_eq!(frame, json!({"id":8}));
         assert!(rx.try_recv().unwrap().is_err());
+    }
+
+    /// The pipe never gives more than its own buffer holds.
+    struct Pipe<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+
+    impl Read for Pipe<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            let size = into.len().min(64 * 1024);
+            self.0.read(&mut into[..size])
+        }
+    }
+
+    #[test]
+    fn a_picture_takes_few_looks_at_the_pipe() {
+        let png = "x".repeat(1_300_000);
+        let line = format!("{}\n", json!({"id":8, "png":png}));
+        let (reads, (tx, rx)) = (std::cell::Cell::new(0), mpsc::sync_channel(2));
+        read_loop(Pipe(line.as_bytes(), &reads), tx, &AtomicBool::new(false));
+        let Incoming::Frame(frame) = rx.try_recv().unwrap().unwrap() else {
+            panic!("a normal driver returned an unparsed line");
+        };
+        assert_eq!(frame["png"], png);
+        // The last one finds the end. With a small buffer there were 160.
+        assert_eq!(reads.get(), 21);
     }
 
     /// A child that waits for its input, in the job of a driver.
