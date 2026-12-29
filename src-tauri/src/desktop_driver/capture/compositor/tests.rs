@@ -33,9 +33,20 @@ struct Desk {
     /// Frames wait here until they are taken.
     pool: VecDeque<Shot>,
     running: u32,
+    bell: Option<Bell>,
+    /// The window is gone.
+    ended: bool,
     /// The window sends nothing.
     silent: bool,
     lost: bool,
+}
+
+impl Desk {
+    fn ring(&self) {
+        if let Some(bell) = &self.bell {
+            bell.ring();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +83,8 @@ impl Card {
             size: AREA.size().unwrap(),
             pool: VecDeque::new(),
             running: 0,
+            bell: None,
+            ended: false,
             silent: false,
             lost: false,
         })))
@@ -90,7 +103,14 @@ impl Card {
                 size: desk.size,
             };
             desk.pool.push_back(shot);
+            desk.ring();
         }
+    }
+
+    fn close(&self) {
+        let mut desk = self.desk();
+        desk.ended = true;
+        desk.ring();
     }
 
     fn scene(&self, mut scene: Scene) -> Scene {
@@ -127,16 +147,20 @@ impl Graphics for Card {
     fn alive(&self, (): &()) -> bool {
         !self.desk().lost
     }
-    fn start(&self, (): &(), (): &(), _: [u32; 2]) -> Result<Running> {
+    fn start(&self, (): &(), (): &(), _: [u32; 2], bell: Bell) -> Result<Running> {
         let mut desk = self.desk();
         if desk.lost {
             return Err(FAILED);
         }
         desk.made.captures += 1;
         desk.running += 1;
+        desk.bell = Some(bell);
         let card = self.clone();
         desk.clock.after(FIRST, move || card.draw());
         Ok(Running(self.clone()))
+    }
+    fn ended(&self, _: &Running) -> bool {
+        self.desk().ended
     }
     fn next(&self, _: &Running) -> Result<Option<Shot>> {
         let mut desk = self.desk();
@@ -206,8 +230,8 @@ fn ten_pictures_of_a_quiet_window() {
             copies: 10,
         }
     );
-    // Four looks for the frame and two for its pixels, for each picture.
-    assert_eq!((waits.len(), waits.iter().sum()), (60, 240 * MS));
+    // One wait for the frame and two looks for its pixels, for each picture.
+    assert_eq!((waits.len(), waits.iter().sum()), (30, 240 * MS));
     assert_eq!(card.desk().running, 0);
 }
 
@@ -226,6 +250,32 @@ fn ten_pictures_while_the_window_changes_its_size() {
         assert_eq!(scene.miss(), CHANGED.detail);
     }
     assert_eq!(card.desk().made.devices, 1, "the window's fault, not the device's");
+}
+
+#[test]
+fn a_frame_is_seen_when_it_arrives_and_also_if_nobody_tells() {
+    let (card, mut scene) = stage();
+    let quick = card.clone();
+    scene.clock.after(7 * MS, move || quick.draw());
+    scene.take(1280).unwrap();
+    assert_eq!(scene.clock.waits()[0], 7 * MS);
+    // The call of Windows never comes.
+    let (card, mut scene) = stage();
+    let deaf = card.clone();
+    scene.clock.after(MS, move || deaf.desk().bell = None);
+    scene.take(1280).unwrap();
+    assert_eq!(scene.clock.waits()[0], LOOK);
+}
+
+#[test]
+fn a_window_that_closes_ends_the_wait_for_its_frame() {
+    let (card, mut scene) = stage();
+    card.desk().silent = true;
+    let closing = card.clone();
+    scene.clock.after(30 * MS, move || closing.close());
+    assert_eq!(scene.miss(), CLOSED.detail);
+    assert_eq!(scene.clock.waits(), [30 * MS]);
+    assert_eq!(card.desk().running, 0);
 }
 
 #[test]

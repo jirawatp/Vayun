@@ -6,10 +6,15 @@
 use super::compositor::{Graphics, FAILED, GONE};
 use crate::desktop_driver::{
     directory::system::Hwnd,
-    graphics::{display_item, item_size, window_item, Apartment, Capture, Device, Frame, Readback},
+    graphics::{display_item, item_size, window_item, Apartment, Capture, Device, Events, Frame, Readback},
+    request::Bell,
     screen::Rect,
     stream::win32::display_of,
     wire::Result,
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use windows::Graphics::Capture::GraphicsCaptureItem;
 
@@ -22,10 +27,15 @@ impl Gpu {
     }
 }
 
+pub(super) struct Running {
+    capture: Capture,
+    ended: Arc<AtomicBool>,
+}
+
 impl Graphics for Gpu {
     type Item = GraphicsCaptureItem;
     type Device = Device;
-    type Capture = Capture;
+    type Capture = Running;
     type Frame = Frame;
     type Memory = Readback;
 
@@ -50,12 +60,26 @@ impl Graphics for Gpu {
         device.alive()
     }
 
-    fn start(&self, device: &Device, item: &Self::Item, size: [u32; 2]) -> Result<Capture> {
-        Capture::start(device, item, size, None).map_err(|_| FAILED)
+    fn start(&self, device: &Device, item: &Self::Item, size: [u32; 2], bell: Bell) -> Result<Running> {
+        let ended = Arc::new(AtomicBool::new(false));
+        let (frame, last, end) = (bell.clone(), bell, ended.clone());
+        let events = Events {
+            arrived: Box::new(move || frame.ring()),
+            closed: Box::new(move || {
+                end.store(true, Ordering::Release);
+                last.ring();
+            }),
+        };
+        let capture = Capture::start(device, item, size, events).map_err(|_| FAILED)?;
+        Ok(Running { capture, ended })
     }
 
-    fn next(&self, capture: &Capture) -> Result<Option<Frame>> {
-        capture.next().map_err(|_| FAILED)
+    fn ended(&self, running: &Running) -> bool {
+        running.ended.load(Ordering::Acquire)
+    }
+
+    fn next(&self, running: &Running) -> Result<Option<Frame>> {
+        running.capture.next().map_err(|_| FAILED)
     }
 
     fn content(&self, frame: &Frame) -> Result<Option<[u32; 2]>> {

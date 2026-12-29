@@ -8,7 +8,7 @@ use super::wire::{Code, Effect, Failure, Result};
 use std::{
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -16,26 +16,59 @@ use std::{
 /// Shared by the thread that reads the pipe and every thread that works on a
 /// request. Once set it stays set.
 #[derive(Clone, Default)]
-pub(crate) struct Cancel(Arc<(Mutex<bool>, Condvar)>);
+pub(crate) struct Cancel(Arc<(Mutex<Signals>, Condvar)>);
+
+#[derive(Default)]
+struct Signals {
+    set: bool,
+    rings: u64,
+}
 
 impl Cancel {
     pub(crate) fn set(&self) {
-        let (flag, wake) = &*self.0;
-        *flag.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        wake.notify_all();
+        self.signals().set = true;
+        self.0 .1.notify_all();
     }
 
     pub(crate) fn is_set(&self) -> bool {
-        *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.signals().set
+    }
+
+    fn signals(&self) -> MutexGuard<'_, Signals> {
+        self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Returns at once when set, else after `time`.
     fn wait(&self, time: Duration) {
-        let (flag, wake) = &*self.0;
-        let guard = flag.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = wake
-            .wait_timeout_while(guard, time, |set| !*set)
+        let _ = self
+            .0
+             .1
+            .wait_timeout_while(self.signals(), time, |now| !now.set)
             .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    /// The same, and it also returns once the bell rang more than `heard`
+    /// times.
+    fn listen(&self, heard: &mut u64, time: Duration) {
+        let quiet = |now: &mut Signals| !now.set && now.rings == *heard;
+        let (now, _) = self
+            .0
+             .1
+            .wait_timeout_while(self.signals(), time, quiet)
+            .unwrap_or_else(PoisonError::into_inner);
+        *heard = now.rings;
+    }
+}
+
+/// Wakes the threads that listen for something other than the stop of this
+/// request. It cannot stop the request.
+#[derive(Clone)]
+pub(crate) struct Bell(Cancel);
+
+impl Bell {
+    pub(crate) fn ring(&self) {
+        self.0.signals().rings += 1;
+        self.0 .0 .1.notify_all();
     }
 }
 
@@ -44,6 +77,8 @@ impl Cancel {
 pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> Instant;
     fn wait(&self, cancel: &Cancel, time: Duration);
+    /// See `Request::listen`.
+    fn listen(&self, cancel: &Cancel, heard: &mut u64, time: Duration);
 }
 
 pub(crate) struct System;
@@ -71,6 +106,10 @@ impl Clock for System {
             }
             std::thread::sleep(left.min(PART));
         }
+    }
+
+    fn listen(&self, cancel: &Cancel, heard: &mut u64, time: Duration) {
+        cancel.listen(heard, time);
     }
 }
 
@@ -110,12 +149,37 @@ impl Request {
         Ok(())
     }
 
-    /// The only way to wait. Wakes on cancel and never sleeps past the
-    /// deadline. Checks before and after.
+    /// The only way to wait for a time. Wakes on cancel and never sleeps past
+    /// the deadline. Checks before and after.
     pub(crate) fn wait(&self, time: Duration) -> Result<()> {
         self.check()?;
         self.clock.wait(&self.cancel, time.min(self.remaining()));
         self.check()
+    }
+
+    pub(crate) fn bell(&self) -> Bell {
+        Bell(self.cancel.clone())
+    }
+
+    /// How often the bell rang so far. Ask before the first look at what it
+    /// tells about, so that no ring gets lost.
+    pub(crate) fn heard(&self) -> u64 {
+        self.cancel.signals().rings
+    }
+
+    /// As `wait`, but it also ends when the bell rings.
+    pub(crate) fn listen(&self, heard: &mut u64, time: Duration) -> Result<()> {
+        self.check()?;
+        self.clock.listen(&self.cancel, heard, time.min(self.remaining()));
+        self.check()
+    }
+
+    /// For a thread that only waits for another one of the same request. It
+    /// returns when the bell rings, on cancel and at the deadline. The other
+    /// one waits on the clock, so this one must not: a test's clock would run
+    /// twice as fast.
+    pub(crate) fn stand_by(&self, heard: &mut u64) {
+        self.cancel.listen(heard, self.remaining());
     }
 
     pub(crate) fn now(&self) -> Instant {
@@ -282,6 +346,22 @@ pub(crate) mod fake {
                 self.advance(time);
             }
         }
+
+        /// Notes the time that passed and not the time that was asked for.
+        fn listen(&self, cancel: &Cancel, heard: &mut u64, time: Duration) {
+            let start = self.now();
+            let quiet = || !cancel.is_set() && cancel.signals().rings == *heard;
+            while quiet() {
+                let Some(plan) = self.next(start + time) else {
+                    self.advance((start + time).saturating_duration_since(self.now()));
+                    break;
+                };
+                plan();
+            }
+            *heard = cancel.signals().rings;
+            let passed = self.now() - start;
+            self.0.lock().unwrap().waits.push(passed);
+        }
     }
 }
 
@@ -344,6 +424,49 @@ mod tests {
         let started = Instant::now();
         System.wait(&cancel, 100 * MS);
         assert!(started.elapsed() < 90 * MS);
+    }
+
+    #[test]
+    fn a_ring_ends_only_a_wait_that_listens_for_it() {
+        let clock = fake::Manual::new();
+        let (request, cancel) = clock.request(1000 * MS);
+        let mut heard = request.heard();
+        // Rung before anybody waits: not lost.
+        request.bell().ring();
+        request.listen(&mut heard, 100 * MS).unwrap();
+        assert_eq!(clock.waits(), [Duration::ZERO]);
+        let bell = request.bell();
+        clock.after(30 * MS, move || bell.ring());
+        request.listen(&mut heard, 100 * MS).unwrap();
+        request.listen(&mut heard, 100 * MS).unwrap();
+        let bell = request.bell();
+        clock.after(10 * MS, move || bell.ring());
+        request.wait(50 * MS).unwrap();
+        assert_eq!(clock.waits()[1..], [30 * MS, 100 * MS, 50 * MS]);
+        heard = request.heard();
+        clock.cancel_after(20 * MS, &cancel);
+        assert_eq!(request.listen(&mut heard, 100 * MS).unwrap_err().code, Code::Cancelled);
+        assert_eq!(clock.waits()[4], 20 * MS);
+    }
+
+    #[test]
+    fn a_real_ring_and_a_real_stop_wake_the_thread_that_listens() {
+        for stop in [false, true] {
+            let cancel = Cancel::default();
+            let request = Request::new(Arc::new(System), cancel.clone(), Duration::from_secs(60));
+            let (mut heard, bell, started) = (request.heard(), request.bell(), Instant::now());
+            let other = std::thread::spawn(move || {
+                std::thread::sleep(20 * MS);
+                if stop {
+                    cancel.set();
+                } else {
+                    bell.ring();
+                }
+            });
+            assert_eq!(request.listen(&mut heard, Duration::from_secs(30)).is_err(), stop);
+            assert!(started.elapsed() < Duration::from_secs(10));
+            other.join().unwrap();
+        }
     }
 
     #[test]

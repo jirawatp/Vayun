@@ -163,7 +163,7 @@ impl Capture {
         device: &Device,
         item: &GraphicsCaptureItem,
         [width, height]: [u32; 2],
-        events: Option<Events>,
+        Events { arrived, closed }: Events,
     ) -> Result<Self> {
         let size = SizeInt32 {
             Width: i32::try_from(width).map_err(|_| Error::from(E_BOUNDS))?,
@@ -183,16 +183,14 @@ impl Capture {
             // A cursor in the picture would make two equal windows differ.
             session.SetIsCursorCaptureEnabled(false)?;
         }
-        if let Some(Events { arrived, closed }) = events {
-            capture.pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
-                arrived();
-                Ok(())
-            }))?;
-            item.Closed(&TypedEventHandler::new(move |_, _| {
-                closed();
-                Ok(())
-            }))?;
-        }
+        capture.pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            arrived();
+            Ok(())
+        }))?;
+        item.Closed(&TypedEventHandler::new(move |_, _| {
+            closed();
+            Ok(())
+        }))?;
         session.StartCapture()?;
         Ok(capture)
     }

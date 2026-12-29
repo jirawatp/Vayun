@@ -14,7 +14,7 @@ use super::{
 use crate::{
     desktop_driver::{
         directory::{identity::Window, system::Hwnd},
-        request::Request,
+        request::{Bell, Request},
         screen::Rect,
         wire::{Code, Failure, Result},
     },
@@ -25,13 +25,17 @@ use std::{sync::Arc, time::Duration};
 /// How long the window may take to send its first frame. A window that never
 /// draws anything new still sends one when the capture starts.
 const FIRST_FRAME: Duration = Duration::from_millis(1500);
-/// The same for the first frame and its pixels together.
+/// Windows tells us about each frame. If it ever does not, this is how long it
+/// takes until the frame is found anyway.
+const LOOK: Duration = Duration::from_millis(100);
+/// The same as `FIRST_FRAME` for the first frame and its pixels together.
 const PIXELS: Duration = Duration::from_millis(2000);
 
 pub(super) const FAILED: Failure = unavailable("Windows could not capture this window.");
 const NO_FRAME: Failure = unavailable("The window sent no picture in time.");
 const NO_PIXELS: Failure = unavailable("The graphics card gave no pixels in time.");
 pub(super) const GONE: Failure = unavailable("This screen is gone or has another size now.");
+const CLOSED: Failure = unavailable("The window closed during the capture.");
 const CHANGED: Failure = unavailable("The window changed its size during the capture.");
 
 /// The calls of Windows that a picture needs. Everything undoes itself when it
@@ -50,7 +54,10 @@ pub(super) trait Graphics {
     fn device(&self) -> Result<Self::Device>;
     /// `false` when the device is lost for good.
     fn alive(&self, device: &Self::Device) -> bool;
-    fn start(&self, device: &Self::Device, item: &Self::Item, size: [u32; 2]) -> Result<Self::Capture>;
+    /// The bell rings for every frame and at the end of the capture.
+    fn start(&self, device: &Self::Device, item: &Self::Item, size: [u32; 2], bell: Bell) -> Result<Self::Capture>;
+    /// The window or the display is gone. No more frames come.
+    fn ended(&self, capture: &Self::Capture) -> bool;
     /// The oldest waiting frame.
     fn next(&self, capture: &Self::Capture) -> Result<Option<Self::Frame>>;
     /// The size of what the frame shows.
@@ -76,9 +83,9 @@ pub(super) struct Compositor<G: Graphics> {
 
 /// The limit is ours, so its end is a missed picture and not the end of the
 /// client's request.
-fn wait(limited: &Request, time: Duration, missed: Failure) -> Result<()> {
-    limited.wait(time).map_err(|failure| match failure.code {
-        Code::DeadlineExceeded => missed,
+fn missed(waited: Result<()>, late: Failure) -> Result<()> {
+    waited.map_err(|failure| match failure.code {
+        Code::DeadlineExceeded => late,
         _ => failure,
     })
 }
@@ -108,7 +115,7 @@ impl<G: Graphics> Source for Compositor<G> {
         if *failure == NO_FRAME && std::mem::replace(&mut self.silent, true) {
             return false;
         }
-        let window = [NO_FRAME, GONE, CHANGED, ELSEWHERE].contains(failure);
+        let window = [NO_FRAME, GONE, CLOSED, CHANGED, ELSEWHERE].contains(failure);
         let device = self.device.as_ref();
         window && device.is_none_or(|device| self.graphics.alive(device))
     }
@@ -138,12 +145,16 @@ impl<G: Graphics> Compositor<G> {
             none => &*none.insert(graphics.device()?),
         };
         request.check()?;
-        let capture = graphics.start(device, item, size)?;
+        let mut heard = request.heard();
+        let capture = graphics.start(device, item, size, request.bell())?;
         let (first, pixels) = (request.within(FIRST_FRAME), request.within(PIXELS));
         let frame = loop {
+            // Asked first: a frame may arrive just before the end.
+            let ended = graphics.ended(&capture);
             match graphics.next(&capture)? {
                 Some(frame) => break frame,
-                None => wait(&first, Duration::from_millis(5), NO_FRAME)?,
+                None if ended => return Err(CLOSED),
+                None => missed(first.listen(&mut heard, LOOK), NO_FRAME)?,
             }
         };
         self.silent = false;
@@ -155,7 +166,7 @@ impl<G: Graphics> Compositor<G> {
         graphics.copy(device, &mut memory, &frame)?;
         let mut rgb: Vec<Pixel> = image::room(size)?;
         while !graphics.rows(device, &mut memory, &mut |row| image::append(row, &mut rgb))? {
-            wait(&pixels, Duration::from_millis(2), NO_PIXELS)?;
+            missed(pixels.wait(Duration::from_millis(2)), NO_PIXELS)?;
         }
         Ok(Pixels { area, rgb })
     }

@@ -10,7 +10,7 @@ use super::{image, registry::Geometry, unavailable, Surface};
 use crate::{
     desktop_driver::{
         directory::identity::Window,
-        request::Request,
+        request::{Bell, Request},
         screen::Rect,
         wire::{Code, Failure, Result},
     },
@@ -23,7 +23,7 @@ use std::{
         Arc,
     },
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// For everything between the last check before the pixels and the first one
@@ -85,7 +85,28 @@ pub(super) struct Picture {
 struct Order {
     job: Job,
     request: Request,
-    answer: Sender<Result<Picture>>,
+    answer: Answer,
+}
+
+/// Wakes the thread that waits for it, also when it is dropped unsent.
+struct Answer {
+    to: Option<Sender<Result<Picture>>>,
+    bell: Bell,
+}
+
+impl Answer {
+    fn send(mut self, taken: Result<Picture>) {
+        if let Some(to) = self.to.take() {
+            let _ = to.send(taken);
+        }
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        self.to = None;
+        self.bell.ring();
+    }
 }
 
 pub(super) struct Worker {
@@ -118,38 +139,41 @@ impl Worker {
             }
         }
         let limited = request.within(LIMIT);
-        let (answer, result) = mpsc::channel();
+        let mut heard = limited.heard();
+        let (to, result) = mpsc::channel();
         let order = Order {
             job,
             request: limited.clone(),
-            answer,
+            answer: Answer {
+                to: Some(to),
+                bell: limited.bell(),
+            },
         };
         let sent = self.orders.as_ref().is_some_and(|orders| orders.send(order).is_ok());
         if !sent {
             return Err(STUCK);
         }
-        let mut end = None;
-        loop {
-            match result.recv_timeout(Duration::from_millis(10)) {
-                Ok(taken) => {
-                    request.check()?;
-                    return match taken {
-                        // Its own limit passed, not the one of the request.
-                        Err(failure) if failure.stops() => Err(SLOW),
-                        other => other,
-                    };
-                }
-                Err(RecvTimeoutError::Disconnected) => return Err(STUCK),
-                Err(RecvTimeoutError::Timeout) if limited.check().is_ok() => {}
-                Err(RecvTimeoutError::Timeout) => {
-                    let now = Instant::now();
-                    if now >= *end.get_or_insert(now + GRACE) {
+        let taken = loop {
+            match result.try_recv() {
+                Ok(taken) => break taken,
+                Err(TryRecvError::Disconnected) => return Err(STUCK),
+                Err(TryRecvError::Empty) if limited.check().is_ok() => limited.stand_by(&mut heard),
+                Err(TryRecvError::Empty) => match result.recv_timeout(GRACE) {
+                    Ok(taken) => break taken,
+                    Err(RecvTimeoutError::Disconnected) => return Err(STUCK),
+                    Err(RecvTimeoutError::Timeout) => {
                         self.late = Some(result);
                         request.check()?;
                         return Err(STUCK);
                     }
-                }
+                },
             }
+        };
+        request.check()?;
+        match taken {
+            // Its own limit passed, not the one of the request.
+            Err(failure) if failure.stops() => Err(SLOW),
+            other => other,
         }
     }
 }
@@ -183,7 +207,7 @@ fn serve(surface: &dyn Surface, make: &Make, orders: &Receiver<Order>) {
             // thread while it cleans up.
             let _ = catch_unwind(AssertUnwindSafe(|| source = None));
         }
-        let _ = answer.send(taken);
+        answer.send(taken);
     }
 }
 
