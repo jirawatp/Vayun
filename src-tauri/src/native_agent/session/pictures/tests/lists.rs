@@ -3,7 +3,7 @@
 use super::*;
 use crate::native_agent::{
     background_drive::{BAR, EDITOR_BAR, GESTURE_BAR, HANDOFF, HANDOFF_MULTI_EDITOR, MULTI_EDITOR_BAR},
-    desktop::UNREADABLE,
+    desktop::{UNANSWERED, UNREADABLE},
     hosted::{CONTROLS, REALTIME_HANDOFF},
     planner::scripted::Scripted,
     Backend, KEEP_ON, LISTS, TEXT_HANDOFF,
@@ -270,6 +270,35 @@ fn a_failed_check_after_an_input_never_sends_it_again() {
         assert_eq!(trace.last().unwrap()["type"], "failed", "{args:?} {trace:?}");
         assert_eq!(case.calls().iter().filter(|call| *call == "click").count(), 1);
     }
+}
+
+#[test]
+fn after_an_app_that_gives_no_answer_the_model_looks_first() {
+    for (args, model) in ACTS.into_iter().filter(|(args, _)| !covered(args)) {
+        let mut case = case(
+            args,
+            model,
+            None,
+            vec![read_notes(), click(1), finish()],
+            vec![Ok(FORM), Err(UNANSWERED), Ok(LATER)],
+        );
+        let (mut ask, mut question) = case.start("act");
+        for _ in 0..3 {
+            (ask, question) = asked(&case.yes(&ask));
+        }
+        // It is asked for a new read, before the model gets another turn.
+        assert!(question.starts_with("Read the "), "{args:?} {question}");
+        assert_eq!(case.engine.scripted.as_ref().unwrap().sent.len(), 2);
+        assert_eq!(case.yes(&ask).last().unwrap()["type"], "done", "{args:?}");
+        let sent = case.engine.scripted.take().unwrap().sent;
+        assert!(sent[2].wire.contains("did not answer about this control"));
+        let calls = desktop_calls(&case, "click");
+        assert_eq!(calls, 1, "{args:?}");
+    }
+}
+
+fn desktop_calls(case: &Case, kind: &str) -> usize {
+    case.calls().iter().filter(|call| *call == kind).count()
 }
 
 #[test]

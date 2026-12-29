@@ -173,7 +173,8 @@ It may name only the app of the picture it just saw. The answer goes back to it,
 
 The answer has a point as this model counts points, how sure the search is, and what text is there. A
 search that found nothing says so and has no question of its own, since it holds nothing from the window.
-Neither says anything about other windows. Then the task model asks to see the app again, with its usual question.
+Neither says anything about other windows. Then Vayun asks to read the app again, with the usual question, and the task
+model goes on from the answer and that read.
 "No" to any of these questions ends the task, as with any other step. A pause or your own input
 during the run ends the run. After **Resume** the task model hears what was sent, and the run is not repeated.
 

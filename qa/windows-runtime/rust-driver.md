@@ -96,6 +96,9 @@ restart each other.
   press first, about 0.1 seconds at most if the program answers. If it never
   shows, the reply says that the clean-up failed. By reading, C# called that
   complete.
+- An app has one second to answer a press on one of its controls. C# set no
+  limit. Then the result is unknown, the step fails, and the task goes on
+  after a new approved read. In a covered window it ends the task.
 - After a panic in a gesture, or if Windows does not confirm that the driver
   left the window's input queue, the clean-up counts as failed too, and only a
   new driver process gets more work.

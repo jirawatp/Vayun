@@ -122,6 +122,23 @@ fn a_list_with_a_gap_never_claims_to_be_full() {
 }
 
 #[test]
+fn an_empty_page_without_a_name_is_not_the_whole_window() {
+    let page = |name: &str, more: Value| row(2, "document", name, [0, 40, 320, 240], more);
+    let inside = row(3, "link", "Home", [9, 50, 40, 20], json!({"depth":2,"parent":2}));
+    for (rows, whole) in [
+        (vec![page("", json!({}))], false),
+        (vec![page("", json!({})), inside], true),
+        (vec![page("Start", json!({}))], true),
+        (vec![page("", json!({"value":"draft"}))], true),
+    ] {
+        let list = list([vec![row(1, "button", "Reload", [0, 0, 30, 30], json!({}))], rows].concat());
+        assert_eq!((list.complete(), list.falls_short(false)), (whole, !whole));
+        let shown = list.render("Notes", 3, &image(), false);
+        assert_eq!(shown.contains("Tree: full"), whole, "{shown}");
+    }
+}
+
+#[test]
 fn nothing_a_driver_would_not_say_becomes_a_list() {
     let good = || reply(vec![row(1, "button", "Go", [0, 0, 9, 9], json!({}))]);
     assert!(List::read(&good(), &target()).is_some());

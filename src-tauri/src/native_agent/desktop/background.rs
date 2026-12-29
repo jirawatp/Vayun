@@ -564,7 +564,9 @@ impl Desktop {
     ) -> Result<(Numbers, String)> {
         let list = self.list(target, cancel);
         let list = self.finish_request(list, cancel)?;
-        let half = data["view"] == "tree" && data["full"] == true && list.as_ref().is_some_and(|list| !list.complete());
+        let half = list
+            .as_ref()
+            .is_some_and(|list| data["view"] == "tree" && list.falls_short(data["full"] == true));
         let listed = |list: List| {
             let text = list.render(app, serial, image, true);
             (Numbers::Controls(list), text)

@@ -2,7 +2,10 @@
 //! the app, so there is no pointer message and no focus change. The window is
 //! proved again on both sides, like for a click, but its pixels may differ:
 //! the driver compares the control itself.
-use super::super::super::elements::{Act, Mark};
+use super::super::super::{
+    elements::{Act, Mark},
+    UNANSWERED,
+};
 use super::super::{
     background,
     elements::{begins, command},
@@ -69,7 +72,14 @@ impl Driver {
                 operation: operation.to_owned(),
             })
         };
-        let acted = self.once(&target, mark, act, guard, cancel)?;
+        let acted = self.once(&target, mark, act, guard, cancel).map_err(|reason| {
+            // Nobody saw what became of a covered window, so the person looks.
+            if reason != UNANSWERED {
+                return reason;
+            }
+            self.retired = true;
+            UNKNOWN
+        })?;
         // The app may have come forward by itself. Then this is no background
         // work any more, and the person has to look.
         let after = match acted.front {

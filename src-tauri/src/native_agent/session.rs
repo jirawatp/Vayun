@@ -35,6 +35,7 @@ mod review;
 mod scrubbed;
 mod steering;
 mod text_handoff;
+mod unanswered;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
 mod walk;
@@ -2568,6 +2569,7 @@ impl<F: Fn(String)> Engine<F> {
             Err(reason) if read && !task.drive() => return self.lost_read(task, id, reason, cancelled),
             // Nothing was captured or sent, so a client can go on after it.
             Err(reason) if !input_monitor::may_have_sent() => return self.not_sent(task, id, reason, cancelled),
+            Err(super::desktop::UNANSWERED) if !read => return self.unanswered(task, id, target, cancelled),
             Err(reason) => {
                 self.reply(id, "failed", reason, vec![]);
                 self.end(task, reason);

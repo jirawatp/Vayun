@@ -501,7 +501,22 @@ impl List {
 
     /// Nothing that is in view was left out.
     pub(super) fn complete(&self) -> bool {
-        self.stops.is_empty()
+        self.stops.is_empty() && !self.unread_page()
+    }
+
+    /// The text in the picture says more than this list, to somebody who does
+    /// not see the picture. `whole`: any gap counts.
+    pub(super) fn falls_short(&self, whole: bool) -> bool {
+        self.unread_page() || (whole && !self.complete())
+    }
+
+    /// Chrome, Edge and apps made with them give an empty page without a name
+    /// until they have prepared theirs for the first reader that asks.
+    fn unread_page(&self) -> bool {
+        self.rows.iter().enumerate().any(|(at, row)| {
+            let bare = row.role == "document" && row.shown.is_empty() && row.value.is_none();
+            bare && !self.rows.iter().any(|below| below.parent == Some(at))
+        })
     }
 
     pub(super) fn out_of_view(&self) -> u64 {
@@ -573,7 +588,7 @@ impl List {
         if self.hidden > 0 {
             let _ = write!(text, " {} more are scrolled out of view.", self.hidden);
         }
-        text.push_str(" A menu or list in a window of its own is not included.");
+        text.push_str(" A menu or list that opens as a window of its own can be missing.");
         if let Some(number) = self.focused {
             let _ = write!(text, "\nKeyboard focus: control {number}.");
         }

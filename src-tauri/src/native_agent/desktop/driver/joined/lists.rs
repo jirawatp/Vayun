@@ -3,12 +3,13 @@
 //! of `controls.rs`.
 use super::{
     super::super::{WindowList, UNREADABLE},
-    controls::{CHANGED, PRESS, SWITCH},
+    controls::{text, CHANGED, PRESS, SWITCH},
     *,
 };
 use crate::desktop_driver::hosted;
 use crate::native_agent::{
     background_drive::{HANDOFF_MULTI_EDITOR, MULTI_EDITOR_BAR},
+    painted,
     planner::scripted::Scripted,
     session::Engine,
 };
@@ -226,6 +227,31 @@ fn a_window_that_reports_nothing_and_shows_no_text_is_said_to_be_unreadable() {
         Err(reason) => Err(reason),
         Ok(list) => panic!("{}", list.text()),
     });
+}
+
+/// A browser gives its own buttons at once and an empty page. The text in the
+/// picture has the page, and nobody has to ask a second time.
+#[test]
+fn a_page_that_is_not_ready_is_read_from_its_picture() {
+    for covered in [false, true] {
+        let Some(mut scene) = Scene::planted(covered, 8) else {
+            return;
+        };
+        scene.app.ask(&format!("picture {}", painted::FORM));
+        let [brief, tree, both] = scene.again(|scene| {
+            let brief = scene.brief()?.text().to_owned();
+            // Drive is another worker with a driver of its own.
+            scene.reset();
+            let tree = text(&scene.perform(&scene.tree())?);
+            let both = text(&scene.perform(&scene.action("read", json!({"view": "both"})))?);
+            Ok([brief, tree, both])
+        });
+        assert!(brief.contains(" line \"Send message\" [20,100,120,20]"), "{brief}");
+        assert!(tree.contains("\nSource: text recognized in the window's picture (OCR)."), "{tree}");
+        assert!(tree.contains("Send message") && !tree.contains("Open file"), "{tree}");
+        // Whoever sees the picture too keeps the buttons.
+        assert!(both.contains("button Open file") && both.contains("Tree: partial"), "{both}");
+    }
 }
 
 /// The person's questions, a model's written answers, and everything between
