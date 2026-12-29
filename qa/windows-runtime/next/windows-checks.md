@@ -228,7 +228,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: ไม่ต้อง
 
 - **ทำ** จดขนาดของ `vayun.exe`, `vayun-mcp.exe` และ `*-setup.exe` ด้วย `Get-Item ... | Select-Object Name, Length`
-- **ต้องได้** `vayun.exe` ไม่เกิน 15,017,472 ไบต์ของรุ่นอ้างอิง (บนคลาวด์ด้วย GNU ได้ 20,642,816)
+- **ต้องได้** `vayun.exe` ไม่เกิน 15,017,472 ไบต์ของรุ่นอ้างอิง (บนคลาวด์ด้วย GNU ได้ 10,280,448)
   และ `vayun-mcp.exe` ไม่ใหญ่กว่าตัวที่สร้างจาก commit `f737a83`
 - **ถ้าไม่ได้** เกณฑ์จบเฟสข้อขนาดยังไม่ผ่าน งานที่ต้องทำต่ออยู่ใน [optimize.md](optimize.md)
 
