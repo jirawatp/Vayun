@@ -90,13 +90,12 @@ settings file alone after the hub opens does not authorize a new destination.
 
 Use the repository's capped Windows test job. Build the two binaries with
 `scripts/build-windows-mcp.ps1 -Stage` and
-`scripts/build-windows-app.ps1 -WithRuntime -NativeDrive`. Compile
-`qa/decision-target/Cargo.toml` with `--locked --target-dir build/fixture-target`.
-Only after obtaining explicit permission, run the developer test from a
-terminal with `bridge/.venv/Scripts/python.exe -I -B -X utf8 qa/check_windows_decision.py`
-and one scenario (`builtin`, `vision`, `api` or `timer`). Online tests use the
-existing decision key and may incur charges. The timer is a wait-only scenario.
-Press Esc in the sample to cancel. No key or screenshot is written to these
+`scripts/build-windows-app.ps1 -WithRuntime -NativeDrive`. The developer test
+`qa/check_windows_decision.py` and its sample window `qa/decision-target` ran the
+four scenarios (`builtin`, `vision`, `api` and `timer`), only with explicit
+permission. The online ones used the existing decision key and could incur
+charges. Both are only in the history now: they checked words and window texts
+that the app no longer has. No key or screenshot is written to these
 reports. Tests and builds ran sequentially under a 10% CPU cap and 1920 MiB
 job commit limit. See [resource measurements](jobs.csv).
 

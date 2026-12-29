@@ -84,6 +84,21 @@ class CloseTiming(unittest.IsolatedAsyncioTestCase):
 
 
 class ProbeSettings(unittest.TestCase):
+    def test_the_demo_probe_passes_on_windows_folders_and_nothing_of_the_person(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qa"))
+        self.addCleanup(sys.path.pop, 0)
+        from bench_remote_demo import environment
+
+        outside = dict(SystemRoot="C:/Windows", PATH="kept", OPENAI_API_KEY="made-up", HTTPS_PROXY="made-up",
+                       VAYUN_BRIDGE_DIR="made-up", VAYUN_FAKE="made-up", PYTHONPATH="made-up")
+        with patch.dict("os.environ", outside, clear=True):
+            env = environment(Path("profile"))
+        self.assertNotIn("made-up", env.values())
+        self.assertEqual({k.upper() for k in env}, {"SYSTEMROOT", "PATH", "VAYUN_NATIVE_DRIVE", "VAYUN_HOME",
+                                                    "VAYUN_MCP_FILE", "WEBVIEW2_USER_DATA_FOLDER"})
+        self.assertEqual(env["VAYUN_HOME"], "profile")
+
     def test_default_cloud_selects_only_openai_without_a_routing_override(self):
         # Stub the Windows-only desktop dependencies even on Windows.
         def environment(folder):

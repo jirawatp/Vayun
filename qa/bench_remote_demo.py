@@ -22,8 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "qa"), str(ROOT / "scripts")]
 import test_windows as limits
 from bench_mcp_handoff import launch, sample
-from check_windows_foreground import environment
 
+WINDOWS = ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
+           "PATH", "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
+           "PATHEXT", "PSMODULEPATH", "NUMBER_OF_PROCESSORS", "PUBLIC", "USERNAME", "COMPUTERNAME")
 
 MODEL = {"provider": "demo", "model": "scripted"}
 STEPS = ["Reading the window", "Opening the File menu", "Clicking Export", "Checking the saved file"]
@@ -40,6 +42,13 @@ def require(ok, message):
 
 class ProbeFailure(Exception):
     """Only fixed, non-sensitive diagnostics may be displayed."""
+
+
+def environment(folder):
+    """What Windows itself needs and a profile in this folder. No key, proxy or Vayun switch of the person's."""
+    env = {name: value for name, value in os.environ.items() if name.upper() in WINDOWS}
+    return dict(env, VAYUN_NATIVE_DRIVE="1", VAYUN_HOME=str(folder), VAYUN_MCP_FILE=str(folder / "mcp.json"),
+                WEBVIEW2_USER_DATA_FOLDER=str(folder / "webview"))
 
 
 def guard():

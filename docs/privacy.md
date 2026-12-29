@@ -6,15 +6,6 @@ Windows installers also put `vayun-mcp.exe` next to `vayun.exe`. This smaller
 stdio entry point uses the same loopback token and permissions. It has no
 separate key store. Installing the package does not edit client configuration.
 
-The optional developer test in `qa/check_windows_decision.py` creates a
-temporary Vayun profile and WebView data under `build/`. The local case uses
-a fixed sample window. With explicit permission the online cases send the
-sample status or sample window image and option descriptions to OpenAI using
-the existing decision credential. They can incur API charges. The JSON report
-contains counts, timing, decisions and dimensions. It excludes images, keys
-and recognized text. The test closes its own processes and requests removal
-of the temporary profile on exit.
-
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
@@ -701,14 +692,6 @@ words go to the model that already works on it, after the same question. That
 question never appears in the client. From then on the client gets no step
 titles, questions or answer, only where the task stands. Your app notes do not
 go along.
-
-The manual [Windows check](../qa/foreground/README.md) uses an isolated
-temporary profile under `build/`. Its test window records its own geometry,
-initial cursor position, focus and event counters there. It compares
-characters in memory and never writes typed text or screenshots. The
-client writes timings and image dimensions to `build/real-foreground.json`.
-It connects to a local MCP process only. Closing the test deletes the
-temporary profile on a normal exit. A crash can leave the directory behind.
 
 The Windows MCP Demo Handoff runs scripted tasks in memory without a
 model, real capture or input. For a real model, sharing, reads and inputs each require consent.
