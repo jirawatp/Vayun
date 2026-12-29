@@ -291,7 +291,7 @@ load. Windows shares the code of a library between processes, so less than that 
 are those that these libraries opened. Windows has its own numbers for both.
 
 **`vayun-mcp.exe`**, which the installer brings for clients, in the same way (single runs of `mcp-drive` at rest) had 31 handles,
-3 threads and 26.5 MB at the second start. `aec88ba` has 23, 3 and 7.2, and today it is 14, 2 and 4.2. A client that names no
+3 threads and 27.2 MB at the second start. `aec88ba` has 23, 3 and 7.5, and today it is 14, 2 and 5.1. A client that names no
 folder of its own gets the same: the server finds the app in the usual folder, and asks the shell of Windows only if nothing
 answers there.
 
