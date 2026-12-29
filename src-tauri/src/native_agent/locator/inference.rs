@@ -103,11 +103,15 @@ pub(in crate::native_agent) fn decode(bytes: &[u8]) -> Option<(Vec<u8>, [u32; 2]
         if row.data().len() != size[0] as usize * color.samples() {
             return None;
         }
-        for pixel in row.data().chunks_exact(color.samples()) {
-            if pixel.get(3).is_some_and(|a| *a != 255) {
+        if color == png::ColorType::Rgb {
+            rgb.extend_from_slice(row.data());
+            continue;
+        }
+        for [red, green, blue, opacity] in row.data().as_chunks().0 {
+            if *opacity != 255 {
                 return None;
             }
-            rgb.extend_from_slice(&pixel[..3]);
+            rgb.extend_from_slice(&[*red, *green, *blue]);
         }
     }
     if reader.next_row().ok()?.is_some() {

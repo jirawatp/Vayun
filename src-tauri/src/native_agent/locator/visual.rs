@@ -2,9 +2,9 @@
 //! already packed in merge order, with each patch in [C, T, H, W] order.
 //! A block owns its temporary tensors only until the next residual update.
 
-use super::{checkpoint::Checkpoint, math};
+use super::checkpoint::Checkpoint;
 use std::io::{Read, Seek};
-use vayun_vision::pointer::gelu;
+use vayun_vision::{dense, pointer::gelu};
 
 const PATCH: usize = 14;
 const CHANNELS: usize = 3;
@@ -82,10 +82,7 @@ fn angles(grid: [usize; 3], dim: usize) -> Option<Vec<f32>> {
 }
 
 fn valid(values: &[f32], expected: usize, stop: &dyn Fn() -> bool) -> bool {
-    values.len() == expected
-        && values
-            .chunks(16 * 1024)
-            .all(|part| !stop() && part.iter().all(|x| x.is_finite()))
+    values.len() == expected && values.chunks(16 * 1024).all(|part| !stop() && dense::finite(part))
 }
 
 fn self_attention(mut packed: Vec<f32>, angles: &[f32], layout: Layout, stop: &dyn Fn() -> bool) -> Option<Vec<f32>> {
@@ -111,14 +108,14 @@ fn self_attention(mut packed: Vec<f32>, angles: &[f32], layout: Layout, stop: &d
         }
         let (query, kv) = row.split_at_mut(width);
         let (key, value) = kv.split_at_mut(width);
-        math::rotate(query, dim, position)?;
-        math::rotate(key, dim, position)?;
+        dense::rotate(query, dim, position)?;
+        dense::rotate(key, dim, position)?;
         q.extend_from_slice(query);
         k.extend_from_slice(key);
         v.extend_from_slice(value);
     }
     drop(packed);
-    let output = math::attention(&q, &k, &v, heads, heads, dim, false, stop)?;
+    let output = dense::attention(&q, &k, &v, heads, heads, dim, false, stop)?;
     valid(&output, count * width, stop).then_some(output)
 }
 
@@ -174,7 +171,7 @@ impl<F: FnMut(&str, &[usize]) -> Option<Vec<f32>>> Encoder<'_, F> {
             "visual.patch_embed.proj.weight",
             &[width, CHANNELS, TEMPORAL, PATCH, PATCH],
         )?;
-        let output = math::linear(pixels, &weight, None, PATCH_VALUES, self.stop)?;
+        let output = dense::linear(pixels, &weight, None, PATCH_VALUES, self.stop)?;
         valid(&output, count * width, self.stop).then_some(output)
     }
 
@@ -184,7 +181,7 @@ impl<F: FnMut(&str, &[usize]) -> Option<Vec<f32>>> Encoder<'_, F> {
         }
         let weight = self.tensor(&format!("{name}.weight"), &[output, input])?;
         let bias = self.tensor(&format!("{name}.bias"), &[output])?;
-        let values = math::linear(rows, &weight, Some(&bias), input, self.stop)?;
+        let values = dense::linear(rows, &weight, Some(&bias), input, self.stop)?;
         valid(&values, rows.len() / input * output, self.stop).then_some(values)
     }
 

@@ -27,6 +27,8 @@
 //! the checkpoint, the merged image embeddings and the pointer hidden state.
 //! No tokenizer, model loading, vocabulary projection or desktop access here.
 
+use crate::dense::{self, finite};
+
 const HEADS: usize = 8;
 const MAX_WIDTH: usize = 2048;
 const MAX_HIDDEN: usize = 4096;
@@ -54,10 +56,6 @@ pub struct PointerHead<'a> {
     pub decoder: [Linear<'a>; 2],
 }
 
-fn finite(values: &[f32]) -> bool {
-    values.iter().all(|x| x.is_finite())
-}
-
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -71,26 +69,18 @@ impl Linear<'_> {
     }
 
     // Shapes have been checked once, before the first patch is processed.
-    fn apply(self, input: &[f32], output: &mut [f32]) -> Option<()> {
-        for ((row, bias), value) in self
-            .weight
-            .chunks_exact(input.len())
-            .zip(self.bias)
-            .zip(output)
-        {
-            *value = dot(row, input) + bias;
-            if !value.is_finite() {
-                return None;
-            }
-        }
-        Some(())
+    fn apply(self, input: &[f32], stop: &dyn Fn() -> bool) -> Option<Vec<f32>> {
+        let width = self.weight.len() / self.bias.len();
+        dense::linear(input, self.weight, Some(self.bias), width, stop)
     }
 }
 
-fn hidden(layers: &[Linear<'_>; 2], width: usize) -> Option<usize> {
-    let n = layers[0].bias.len();
-    ((1..=MAX_HIDDEN).contains(&n) && layers[0].valid(width, n) && layers[1].valid(n, width))
-        .then_some(n)
+fn fits(layers: &[Linear<'_>; 2], width: usize) -> Option<()> {
+    let hidden = layers[0].bias.len();
+    ((1..=MAX_HIDDEN).contains(&hidden)
+        && layers[0].valid(width, hidden)
+        && layers[1].valid(hidden, width))
+    .then_some(())
 }
 
 // GELU(x) = x * Phi(x). Use the convergent normal integral series in
@@ -114,18 +104,17 @@ pub fn gelu(x: f32) -> f32 {
     (x * (0.5 + density * sum).clamp(0.0, 1.0)) as f32
 }
 
-fn project(
-    layers: &[Linear<'_>; 2],
-    input: &[f32],
-    scratch: &mut [f32],
-    output: &mut [f32],
-) -> Option<()> {
-    let middle = &mut scratch[..layers[0].bias.len()];
-    layers[0].apply(input, middle)?;
-    for value in &mut *middle {
-        *value = gelu(*value);
+fn project(layers: &[Linear<'_>; 2], input: &[f32], stop: &dyn Fn() -> bool) -> Option<Vec<f32>> {
+    let mut middle = layers[0].apply(input, stop)?;
+    for part in middle.chunks_mut(4096) {
+        if stop() {
+            return None;
+        }
+        for value in part {
+            *value = gelu(*value);
+        }
     }
-    layers[1].apply(middle, output)
+    layers[1].apply(&middle, stop)
 }
 
 // One query row at a time. Only this head's patch scores are materialized.
@@ -206,7 +195,8 @@ impl PointerHead<'_> {
         self.logits_until(image, pointer, &|| false)
     }
 
-    /// Check cancellation before loading each projected row or attention query.
+    /// Check cancellation before each attention query and between the parts of
+    /// each projection.
     pub fn logits_until(
         &self,
         image: &[f32],
@@ -233,36 +223,38 @@ impl PointerHead<'_> {
         {
             return None;
         }
-        let enc = hidden(&self.encoder, width)?;
-        let dec = hidden(&self.decoder, width)?;
-        // At most 6 MiB of packed QKV, plus one scratch row for each stage.
-        // Reuse these buffers for every query, independent of patch count.
-        let stride = 3 * width;
-        let mut qkv = zeros(count * stride)?;
+        fits(&self.encoder, width)?;
+        fits(&self.decoder, width)?;
+        let query = project(&self.decoder, pointer, stop)?;
+        // At most 6 MiB of packed QKV, and 2 MiB for each other step but the
+        // hidden layer, which has 4 MiB.
+        let qkv = self.attention_in.apply(image, stop)?;
         let mut scores = zeros(count)?;
-        let mut scratch = zeros(enc.max(dec))?;
-        let mut query = zeros(width)?;
-        let mut attended = zeros(width)?;
-        let mut context = zeros(width)?;
+        let mut attended = zeros(image.len())?;
+        for (row, output) in qkv
+            .chunks_exact(3 * width)
+            .zip(attended.chunks_exact_mut(width))
+        {
+            if stop() {
+                return None;
+            }
+            attend(&qkv, &row[..width], &mut scores, output)?;
+        }
+        drop(qkv);
+        let mut context = self.attention_out.apply(&attended, stop)?;
+        drop(attended);
+        for (row, patch) in context
+            .chunks_exact_mut(width)
+            .zip(image.chunks_exact(width))
+        {
+            self.normalize(row, patch)?;
+        }
+        let encoded = project(&self.encoder, &context, stop)?;
+        let scale = (width as f32).sqrt().recip();
         let mut logits = Vec::new();
         logits.try_reserve_exact(count).ok()?;
-        project(&self.decoder, pointer, &mut scratch, &mut query)?;
-        for (patch, row) in image.chunks_exact(width).zip(qkv.chunks_exact_mut(stride)) {
-            if stop() {
-                return None;
-            }
-            self.attention_in.apply(patch, row)?;
-        }
-        let scale = (width as f32).sqrt().recip();
-        for (patch, row) in image.chunks_exact(width).zip(qkv.chunks_exact(stride)) {
-            if stop() {
-                return None;
-            }
-            attend(&qkv, &row[..width], &mut scores, &mut attended)?;
-            self.attention_out.apply(&attended, &mut context)?;
-            self.normalize(&mut context, patch)?;
-            project(&self.encoder, &context, &mut scratch, &mut attended)?;
-            let score = dot(&query, &attended) * scale;
+        for row in encoded.chunks_exact(width) {
+            let score = dot(&query, row) * scale;
             if !score.is_finite() {
                 return None;
             }

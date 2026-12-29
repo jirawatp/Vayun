@@ -4,6 +4,7 @@
 pub mod appearance;
 pub mod block;
 pub mod control;
+pub mod dense;
 pub mod filter;
 pub mod grid;
 pub mod labels;
