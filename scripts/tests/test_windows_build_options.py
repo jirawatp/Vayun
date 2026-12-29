@@ -68,6 +68,17 @@ class WindowsBuildOptions(unittest.TestCase):
         self.assertLess(native.index("$env:REMOVE_UNUSED_COMMANDS = Join-Path $Root 'src-tauri'"), native.index("cargo build"))
         self.assertIn("$env:REMOVE_UNUSED_COMMANDS = $UnusedBefore", native.split("} finally {", 1)[1])
 
+    def test_what_the_driver_needs_to_stop_is_loaded_at_its_start(self) -> None:
+        build = (TAURI / "build.rs").read_text(encoding="utf-8")
+        later = set(re.findall(r'"([a-z0-9_]+)"', build.split("const LATER", 1)[1].split("];", 1)[0]))
+        self.assertIn("shell32", later)
+        # Input and windows, processes and pipes, COM for the button list, the lock screen, the display's
+        # power and the network's error codes. Common controls stay too: their version comes from the manifest.
+        self.assertFalse(later & {"user32", "gdi32", "dwmapi", "kernel32", "ntdll", "advapi32", "combase", "ole32", "oleaut32",
+                                  "bcrypt", "bcryptprimitives", "wtsapi32", "powrprof", "ws2_32", "comctl32", "webview2loader"})
+        # delayimp.lib comes with the MSVC linker only.
+        self.assertIn('if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {\n        delay("vayun", &LATER);', build)
+
 
 if __name__ == "__main__":
     unittest.main()

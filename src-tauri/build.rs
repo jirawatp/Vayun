@@ -53,16 +53,28 @@ fn prepare_mcp() {
     }
 }
 
+/// Windows loads these for `vayun.exe` when a function of theirs is first
+/// called. The desktop driver is the same program and calls none of them before
+/// its first list or picture, most of them never. What it needs to stop, to let
+/// go of a key or button or to see the lock screen loads at the start.
+/// ws2_32 stays out: finding `WSAGetLastError` late could change the error.
+const LATER: [&str; 9] =
+    ["coremessaging", "crypt32", "d3d11", "msimg32", "shell32", "shlwapi", "userenv", "version", "winhttp"];
+
+fn delay(program: &str, libraries: &[&str]) {
+    println!("cargo:rustc-link-arg-bin={program}=delayimp.lib");
+    for library in libraries {
+        println!("cargo:rustc-link-arg-bin={program}=/DELAYLOAD:{library}.dll");
+    }
+}
+
 fn main() {
     prepare_mcp();
-    // A client with explicit profile paths can run without the shell.
-    // Only the standalone binary uses the MSVC delay import helper.
-    #[cfg(feature = "mcp-launcher")]
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        println!("cargo:rustc-link-arg-bin=vayun-mcp=delayimp.lib");
-        println!("cargo:rustc-link-arg-bin=vayun-mcp=/DELAYLOAD:shell32.dll");
-        println!("cargo:rustc-link-arg-bin=vayun-mcp=/DELAYLOAD:combase.dll");
-        println!("cargo:rustc-link-arg-bin=vayun-mcp=/DELAYLOAD:userenv.dll");
+        delay("vayun", &LATER);
+        // A client with explicit profile paths can run without the shell.
+        #[cfg(feature = "mcp-launcher")]
+        delay("vayun-mcp", &["shell32", "combase", "userenv"]);
     }
     // include_image! embeds these at compile time without telling cargo to watch them.
     println!("cargo:rerun-if-changed=icons");
