@@ -635,8 +635,13 @@ hint before the visual worker receives the task. The image is excluded
 from history and the client does not receive the PNG. The task summary
 may describe visible information and goes back to its requesting client.
 In the isolated native Windows package, the local visual planner can
-propose checked sequences. Vayun shows the questions locally even when
+propose checked sequences. Vayun shows the questions of a plan locally even when
 client forms are enabled. Only a pending status goes to other listeners.
+If you turn on **Ask in my MCP client first**, the client that started a task gets the text of some other questions
+in its form, for a local or hosted model that sees windows. They name the model, the app, a place or a key. A question
+with text to type, the name of a control or text found in a window
+[stays in Vayun](mcp.md#where-to-answer-a-permission-question), and so does every question in Private mode, about a
+background window or after you changed the task.
 The text and pixels obtained for the checks stay in memory on this PC.
 In the compatibility build, enabling client forms can also send the
 approval question, including text proposed for typing, to the requesting

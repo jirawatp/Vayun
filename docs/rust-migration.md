@@ -1645,8 +1645,9 @@ visual workflow uses the same checks and turn budget as the local bar.
 In the isolated Windows package, a claimed local visual Handoff may
 also use the [checked plan subset](#checked-plans-on-the-windows-bar).
 The local model can propose a plan after an approved foreground image.
-Vayun asks locally for each check and input, including when the client
-supports forms. The client receives task status and the summary. The
+Vayun asks locally for each check and input of the plan, including when the client
+supports forms. Outside a plan the form gets
+[the questions without words of a window](mcp.md#where-to-answer-a-permission-question). The client receives task status and the summary. The
 approval text, OCR rows and comparison pixels stay local. Changing mode or
 entering Private mode ends the task. A pause or a changed input setting
 discards the pending plan and waits for Resume. Neither an MCP field nor a planner reply

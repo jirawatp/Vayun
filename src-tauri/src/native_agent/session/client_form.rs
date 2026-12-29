@@ -1,0 +1,64 @@
+//! Which questions of a task from an MCP client may also go to that client's form, when its model sees windows.
+//! Python's core asked everything there that had no picture. What a model has read must not reach the client this
+//! way, so a question that can hold words of a window stays here, and so does one in doubt.
+use super::*;
+
+const SOME: &str = " Client forms can show only the questions that hold no words of a window.";
+const TYPED: &str = " Client forms can show proposed text before approval.";
+
+impl<F: Fn(String)> Engine<F> {
+    /// The model gets pictures or the text of a window, so a step that it proposes can repeat them.
+    pub(super) fn model_sees(&self, task: &Task) -> bool {
+        self.visual_handoff || self.hosted_pictures(task) || self.gives_lists() || self.background_planner()
+    }
+
+    /// What the first question says of the client's form. Nothing where every question stays here.
+    pub(super) fn forms_note(&self, task: &Task) -> &'static str {
+        if !self.for_client() || self.one_app.is_some() || self.background_planner() || !task.changes.original() {
+            ""
+        } else if self.model_sees(task) {
+            SOME
+        } else if task.mode == "act" {
+            TYPED
+        } else {
+            ""
+        }
+    }
+
+    /// Asked only for a task whose model sees windows. Any other task of a client keeps its rule.
+    pub(super) fn form_may_ask(&self, task: &Task, kind: &Approval) -> bool {
+        self.for_client()
+            // A window behind others: its questions say what is in there.
+            && !self.background_planner()
+            // Each check of a plan names the text that was found.
+            && !task.checking_plan()
+            && match kind {
+                Approval::Model => true,
+                Approval::Operation(op) => wordless(&op.data),
+                _ => false,
+            }
+    }
+}
+
+/// A place, a key or the name of an app. Text to type can be copied from a window, and a control by number is named by
+/// what the window says.
+fn wordless(data: &Value) -> bool {
+    data.get("element").is_none()
+        && matches!(
+            data["kind"].as_str(),
+            Some(
+                READ | LIST
+                    | reach::OPEN
+                    | reach::FRONT
+                    | "click"
+                    | "double_click"
+                    | "right_click"
+                    | "drag"
+                    | "scroll"
+                    | "key"
+            )
+        )
+}
+
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod tests;

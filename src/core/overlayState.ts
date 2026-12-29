@@ -147,11 +147,14 @@ export function partsToSee(confirm: ConfirmRequest): AskPart[] {
   return parts;
 }
 
-/** Both the answer button and keyboard shortcut wait for the same review. */
-export function canAllow(state: OverlayState): boolean {
+/**
+ * Both the answer button and keyboard shortcut wait for the same review. The form of the MCP client shows a question
+ * whole, so a yes there needs none here. No form shows a picture.
+ */
+export function canAllow(state: OverlayState, readInClient = false): boolean {
   const confirm = state.phase === "confirm" ? state.confirm : null;
   if (confirm === null) return false;
-  if (!needsPanelReview(confirm)) return true;
+  if (!needsPanelReview(confirm) || (readInClient && confirm.picture === "none")) return true;
   return (
     readyForReview(confirm) && state.view === "panel" && partsToSee(confirm).every((part) => confirm.seen.includes(part))
   );
@@ -304,7 +307,7 @@ export type UiAction =
   | { type: "ui/toggleDrawer"; drawer: Drawer }
   /** A past request put in the box as a new one, never as a follow-up of the task on screen. */
   | { type: "ui/reuse"; text: string }
-  | { type: "ui/answer"; allow: boolean }
+  | { type: "ui/answer"; allow: boolean; readInClient?: boolean }
   /** Voice said yes to a question that must be read first: the panel shows it. */
   | { type: "ui/review" }
   /** The panel drew the question's picture, or could not. */
@@ -687,7 +690,7 @@ function reduceUi(state: OverlayState, action: UiAction): OverlayState {
     case "ui/reuse":
       return reuse(state, action.text);
     case "ui/answer":
-      if (state.phase !== "confirm" || (action.allow && !canAllow(state))) return state;
+      if (state.phase !== "confirm" || (action.allow && !canAllow(state, action.readInClient))) return state;
       return { ...state, phase: "thinking", confirm: null, view: state.confirm?.returnTo ?? state.view };
     case "ui/review":
       return review(state);

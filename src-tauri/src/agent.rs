@@ -1962,7 +1962,8 @@ mod handoff_tests {
         expect(&rx, "remote", "thinking");
         let ask = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(ask["type"], "confirm");
-        assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
+        // The client's form may ask about the model, but nothing about a window behind others.
+        assert_eq!(ask["id"].as_str().unwrap().starts_with("native-private-"), background);
         assert!(ask["question"].as_str().unwrap().contains("MCP client"));
         assert!(agent.running.lock().unwrap().as_ref().unwrap().worker.visual_handoff());
         assert_eq!(ask["question"].as_str().unwrap().contains("background window"), background);

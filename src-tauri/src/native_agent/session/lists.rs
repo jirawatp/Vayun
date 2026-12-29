@@ -122,7 +122,8 @@ impl<F: Fn(String)> Engine<F> {
             )
         };
         Some(format!(
-            "{ask}{app} The local server may retain or forward what it gets.{client}"
+            "{ask}{app} The local server may retain or forward what it gets.{client}{}",
+            self.forms_note(task)
         ))
     }
 

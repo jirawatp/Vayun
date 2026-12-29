@@ -557,7 +557,8 @@ export class Controller {
       } else {
         // Apply the same approval checks and state transition without rendering a second prompt.
         this.state = reduce(state, question);
-        this.answer(event.decision === "allow");
+        // The form showed the whole question, and `routeQuestion` lets none with a picture go there.
+        this.answer(event.decision === "allow", true);
       }
       return true;
     } else if (event.type === "stopped" || event.type === "done" || event.type === "failed" ||
@@ -568,15 +569,15 @@ export class Controller {
     return false;
   }
 
-  private answer(allow: boolean): void {
+  private answer(allow: boolean, readInClient = false): void {
     const { confirm } = this.state;
     if (confirm === null) return;
     // No allow goes out for a question whose picture is not on screen, whoever asks.
-    if (allow && !canAllow(this.state)) return;
+    if (allow && !canAllow(this.state, readInClient)) return;
     // A new instruction is on its way: the question it may withdraw is not allowed meanwhile.
     if (allow && this.state.steering?.state === "sending") return;
     this.sendForTask((task) => ({ type: "answer", task, id: confirm.id, allow }));
-    this.apply({ type: "ui/answer", allow });
+    this.apply({ type: "ui/answer", allow, readInClient });
   }
 
   /** The list moves on here at once. An agent that follows along hears that the step is done, also a step it cannot see. */

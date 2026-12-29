@@ -152,6 +152,9 @@ fn local_plan_questions_do_not_reach_the_owners_form_or_status() {
         super::remote_event(&event.to_string(), |_| true),
         Some(json!({"dir":"event","type":"confirm","task":"t"}))
     );
+    // The panel's own review is no reason to keep a question from the client.
+    event["id"] = json!("native-visual-one");
+    assert!(client_question(&event).is_some());
     event["id"] = json!("native-one");
     event["question"] = json!("Continue?");
     assert_eq!(client_question(&event), Some(("native-one", "Continue?")));

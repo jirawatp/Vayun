@@ -122,6 +122,24 @@ describe("Controller", () => {
       expect(shown.some((s) => s.phase === "confirm")).toBe(false);
     });
 
+    it.each(["native-visual-1", "native-recap-1"])("takes the yes to %s, which the panel would show whole first", (id) => {
+      ask();
+      transport.deliver({ ...question, id });
+      result("allow", "t1", id);
+      expect(answers()).toEqual([{ type: "answer", id, task: "t1", allow: true }]);
+      expect(shown.some((s) => s.phase === "confirm")).toBe(false);
+      expect(last().phase).toBe("thinking");
+    });
+
+    it("asks for the review here once such a question is back", () => {
+      ask();
+      transport.deliver({ ...question, id: "native-visual-1" });
+      result("local", "t1", "native-visual-1");
+      controller.handle({ type: "answer", allow: true });
+      expect(last().phase).toBe("confirm");
+      expect(answers()).toHaveLength(0);
+    });
+
     it("falls back to the same local question and drops a late client answer", () => {
       ask();
       result("local");

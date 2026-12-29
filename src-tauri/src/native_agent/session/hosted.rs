@@ -131,7 +131,7 @@ impl<F: Fn(String)> Engine<F> {
         };
         let client = if remote {
             let receives = "The requesting MCP client receives step titles and the answer or summary.";
-            format!(" {}", task.changes.client(receives))
+            format!(" {}{}", task.changes.client(receives), self.forms_note(task))
         } else {
             String::new()
         };

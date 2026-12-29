@@ -3,6 +3,7 @@
 mod batch;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod cautions;
+mod client_form;
 pub(super) mod cloud_bar;
 mod controls;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -777,7 +778,7 @@ impl<F: Fn(String)> Engine<F> {
                 };
                 format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to {turns} requests can include the goal, app name, {steps} recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
-                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. {client} Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
+                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. {client}{} Each image, local text check and input needs separate approval. Local checks keep recognized text and comparison pixels on this PC.", self.forms_note(task))
             } else if self.background_handoff {
                 if !self.background_origin() {
                     self.end(task, RESTRICTED);
@@ -974,16 +975,14 @@ impl<F: Fn(String)> Engine<F> {
         let current = matches!(kind, Approval::Current(_) | Approval::Locator(_));
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let current = false;
+        let sees = self.model_sees(task);
         let prefix = if current
             || self.scoped_drive
             || task.locating()
             || background_drive::editor(&self.invocation)
             || self.policy_image()
-            || self.visual_handoff
             || self.cloud_bar()
-            || self.hosted_pictures(task)
-            || self.gives_lists()
-            || self.background_planner()
+            || (sees && !self.form_may_ask(task, &kind))
             || self.private_bar()
             || self.one_app.is_some()
             // The person's own words are in it. No client form shows them.
@@ -997,7 +996,11 @@ impl<F: Fn(String)> Engine<F> {
         {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
-        } else if self.background_read || self.visual() || matches!(kind, Approval::Walk) || question.contains(CAUTION)
+        } else if sees
+            || self.background_read
+            || self.visual()
+            || matches!(kind, Approval::Walk)
+            || question.contains(CAUTION)
         {
             // For local approval, read the full action below the warning
             // before a shortcut or the panel can grant permission.
