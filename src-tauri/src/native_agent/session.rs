@@ -399,6 +399,8 @@ pub(super) struct Engine<F> {
     heard: Option<sentence::Heard>,
     desktop: Option<Desktop>,
     pub(super) warm: fn(&mut Option<Desktop>, Door, Side),
+    /// The last task was one of a connected agent, and it did not end with an error.
+    drove: bool,
     pub(super) controls: Arc<Controls>,
     pub(super) seat: super::conversation::Seat,
     scrubber: std::sync::LazyLock<Scrubber>,
@@ -488,6 +490,7 @@ impl<F: Fn(String)> Engine<F> {
             heard: None,
             desktop: None,
             warm: Desktop::warm,
+            drove: false,
             controls: Default::default(),
             seat: Default::default(),
             task: None,
@@ -1017,6 +1020,7 @@ impl<F: Fn(String)> Engine<F> {
         let reason = self.scrubber.text(reason);
         self.remember(task, &reason);
         self.event(task, "failed", json!({"reason":reason, "detail":""}));
+        self.drove = false;
         // A window that has to go back first keeps its driver until `settle`.
         if self.task.is_none() && !self.ahead() {
             self.end_driver();

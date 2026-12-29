@@ -173,7 +173,7 @@ mod tests {
     /// Nobody asks it for anything while the model thinks, so nobody hears that it is gone.
     #[test]
     fn one_that_crashed_between_two_steps_did_not_end_well() {
-        let ends: [fn(&mut Desktop); 2] = [Desktop::rest, Desktop::step_aside];
+        let ends: [fn(&mut Desktop); 3] = [Desktop::rest, Desktop::step_aside, Desktop::linger];
         for end in ends {
             let counted = Counted::begin();
             let mut desktop = warm(Side::Front);

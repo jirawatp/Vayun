@@ -1,7 +1,8 @@
 # What round 23 made faster and smaller
 
-29 December 2026. **No number on this page is from real Windows.** They come from a Linux container: cross builds for
-`x86_64-pc-windows-gnu`, tests under Wine 9, counters in tests, and small programs around the real code. The release uses
+29 December 2026. **No number for the code of today is from real Windows.** They come from a Linux container: cross builds for
+`x86_64-pc-windows-gnu`, tests under Wine 9, counters in tests, and small programs around the real code. The few records of
+older builds from a PC are named as such. The release uses
 another linker, and Wine replaces every system service. The kit in [phase-bench.md](phase-bench.md) measures the real
 app on a PC. It has not run yet, so neither phase is accepted by this page.
 
@@ -19,6 +20,15 @@ has its numbers and how they were taken in its message (`git log 609ebea..`).
 | `vayun.exe`, bytes | 2 | `1914c1e5`: 19,731,456 | 10,280,448 | The same | The same |
 | `vayun-mcp.exe`, bytes | 2 | `1914c1e5`: 18,328,576 | 2,276,352 | The same | Size of `vayun-mcp.exe` from the same build |
 | Pages built into the program, bytes | 1, 2 | 399,364 | 323,656 | `du -sb dist` | None, the files are the same |
+| Whole installation, bytes | 1 | 513,444,569 | about 39,116,000 | [Record](agent-deps-size.json) of an installed app two days newer than `70aabdfa`, with the same recipe for its Python; sum of the files of today, with the programs of the cross build | `disk_bytes` of the kit |
+| Whole installation, bytes | 2 | 46,203,848 | about 39,116,000 | Record of the last Windows package before `1914c1e5`; the same sum | The same |
+| Files of the installation | 1, 2 | 33,405 and 17 | 8 | The same records | The same |
+
+**On a PC the two programs got less smaller than the first three rows say.** The linker for Windows leaves out unused
+functions by itself, the linker of the cross builds does not. Real Windows builds had these sizes: `vayun.exe` 15,017,472
+bytes for `70aabdfa` ([record](../handoff/70aabdfa.json)) and 14,888,960 shortly before `1914c1e5`
+([record](surface-07/doctor-native-runtime-07.json)), and there `vayun-mcp.exe` had 2,975,744. The cross builds of today
+are 4.6 to 4.7 MB and 0.7 MB below that, not 9 and 16 MB. No Windows build of today has been measured.
 
 Both programs passed the checks of `scripts/windows-artifact.ps1` in PowerShell 7 and started under Wine: the
 offline probe of the driver, and the tool lists of the MCP server in its three modes.
@@ -34,7 +44,9 @@ nine) had 32 modules in a driver that had answered, and 43 without it. Start, th
 | --- | --- | ---: | ---: | --- | --- |
 | Drivers started for one Act, Guide, Drive or Background task without a local search or clicking run | 2 | 2 | 1 | `whole_path::counts` with the real driver process | Task Manager during a task |
 | Yes to a ready driver and the names of the apps, ms | 2 | 376 and 387 | 11 and 6 | Medians of two runs of 15 under Wine, taken again in the review. The first figures, 844.9 and 14.6, did not come out again. The person takes longer to answer than the driver to start | Time from Allow to the first step |
-| Driver after the end of a task | 2 | up to 60 s | ends with it | The same tests | Task Manager after a task |
+| Drivers started for four tasks of a connected agent in a row | 2 | 1 | 1 | The same tests | Task Manager during the workload `window` of the kit |
+| Driver after the end of a task from the bar | 2 | up to 60 s | ends with it | The same tests | Task Manager after a task |
+| Driver after the end of a task of a connected agent | 2 | up to 60 s | up to 10 s | Tests of the worker | The same |
 | First list of apps, slow shell or none, ms | 2 | 1,000 or 2,500 | 180. A request that names an app in it: then a second list, up to as long as before | Clock of a test | First task after a restart, with a store app open |
 | Reads of the pipe for a picture of 1.3 MB | 2 | 160 | 21 | Counted by a test | `observe_new_ms` of the workload `window` in the kit |
 | Graphics devices for 10 pictures, every 2nd one missed | 2 | 5 | 1 | Graphics card that counts, in a test | GPU memory in Task Manager |
@@ -74,7 +86,8 @@ PNG was smaller than before.
 
 ### Voice
 
-The same for both phases: voice ran in Rust in both. Real speech files, a release program under Wine.
+Before is `609ebea`. `1914c1e5` had the same way to load and to listen. `70aabdfa` had not: its voice ran in the Python
+worker. [A table below](#voice-of-both-starts) compares both starts. Real speech files, a release program under Wine.
 
 | Metric | Phase | Before | After | How measured | Still to confirm on Windows |
 | --- | --- | ---: | ---: | --- | --- |
@@ -95,6 +108,8 @@ The same for both phases: voice ran in Rust in both. Real speech files, a releas
 | Stop to "stopped" while a model thinks, ms | 1, 2 | 18.2 | 1.0 | Median of 31 stops under Wine, without and with the new signal | Stop on the bar |
 | Stop to the end of the wait for a realtime task model, ms | 1, 2 | 50.6 (Qwen), 43.2 (Gemini) | 0.1 | The same, with a made-up service that says nothing | Stop on the bar |
 | Looks at a waiting request in 4 s, where the hands pause nothing | 1, 2 | 192 | 32 | Counted by a test | None |
+| CPU of the first plan in an MCP process, ms | 2 | 8.8 | 1.7 | Release programs under Wine, median of 21 in turn. `1914c1e5`: 1.8 | `cpu_active_ms` of `mcp-drive` in the kit |
+| Memory that this plan leaves in use, KB | 2 | 1,876 | 528 | The same. `1914c1e5`: 540 | `private_peak` of `mcp-drive` |
 | Buffers for the picture of a request | 1, 2 | 2, or 4 for "Read this window" | 1 | Counting allocator on Linux | Peak memory during a task with pictures |
 | Timers a second of the bar's page at rest | 1, 2 | 1.0 | 0 | Trace of headless Chromium | CPU of WebView2 at rest |
 | CPU of a personal mascot at rest, % of a core | 1, 2 | 0.96 | 0.26 | Headless Chromium on Linux | The same |
@@ -154,22 +169,140 @@ stop or Private mode comes, the bar's stopped clock and an open question.
 
 ## No improvement shown yet
 
-These values of the phase comparison have no measurement that shows a gain. Some have a reason to be better, and none has
-a number.
+What the owner asked for is every value better than at the start of its phase. None of the values below has a number from
+Windows for the code of today. This section says what is known about each of them, what speaks for and against a gain on a
+PC, and which workload of the [kit](phase-bench.md) decides it. "First start" is `70aabdfa`, with Python for the agent, voice
+and MCP and a C# driver. "Second start" is `1914c1e5`, where only the driver and the capture were C#.
 
-- **Start** of the app, cold and warm, and its first answer. The program is smaller and loads nine system libraries later.
-- **Memory** of the app and of WebView2: steady, at its peak, after a stop and over many cycles.
-- **CPU, GPU, handles, threads and processes** of the whole app, idle and at work.
-- **GPU of the hidden mascot.** Its page now rests. Glide takes about 20% of a core with software drawing on Linux, and
-  what is saved on Windows is open.
-- **Observation** and **age of a picture** in a real window, and how long a **question** takes to be on the screen.
-- **Throughput** of the MCP process and **other waits** of it. Nothing in this round changed them on purpose.
-- **Text recognition.** One wait for Windows for each picture instead of four, but Wine has no recognizer.
-- **Disk space** of the whole installation against `70aabdfa`, which also has a Python runtime and a C# driver.
-- **Peak memory of voice.**
+In short:
+
+- **Phase 1** has a wide margin wherever Python took part, which is almost everywhere.
+- **Phase 2** has its gain where the C# driver was, in `window`, and in voice. The MCP process, the scripted worker and the
+  app at rest do the same work as at its start. They come out equal or a little better, so one run can call them either way.
+- **A few values cannot fall in Phase 2**, and the kit does not pass an equal one. They are under
+  [For the owner to decide](#for-the-owner-to-decide).
+
+### Both starts and today side by side
+
+Programs of the three sources, built in the same way and started in turn. Wine has no WebView2 and no .NET here, so the
+window of the app, the C# driver and real pictures are missing.
+
+**MCP process and worker** under Wine, with the work of the kit. The first start ran 7 times on a busy machine, and its
+starts took 1,619 to 5,180 ms. For the other two the rows "CPU of the paced work", "private memory" and "read and written"
+are medians of 4 or 5 whole runs in turn, the other times of 21 starts and 16 blocks of 40 cycles in turn (half of them
+within 5% of the median).
+
+| Value | First start | Second start | Today |
+| --- | ---: | ---: | ---: |
+| Start of `--mcp --tools drive`, ms | 3,429 | 113.5 | 104.7 |
+| CPU of that start, ms | 1,374 | 61.6 | 55.0 |
+| One cycle of `mcp-drive`, ms | 34.5 | 2.49 | 2.45 |
+| CPU of that cycle, ms | not taken alone | 1.32 | 1.29 |
+| One cycle of `mcp-handoff`, ms | 7.1 | 0.49 | 0.49 |
+| One cycle of `mcp-decision`, ms | 267 | 18.7 | 18.3 |
+| One cycle of `worker`, ms | does not run under Wine | 0.75 | 0.75 |
+| CPU of the paced work in `mcp-drive` and `mcp-decision`, ms | 1,431 and 2,256 | 73.1 and 220 | 64.0 and 191 |
+| Private memory after the work of `mcp-drive`, bytes | 101,380,096 | 27,377,664 | 19,251,200 |
+| The same without the copy of the program, KB | not taken | 9,280 | 8,760 |
+| Processes, threads, handles at rest | 3, 5, 125 | 1, 3, 33 | 1, 3, 33 |
+| Read and written in a run of `mcp-drive`, bytes | 62,972,454 and 14,900,754 | 19,823,455 and 986,918 | 12,151,708 and 989,558 |
+| Messages to the app in it, and their bytes both ways | 633 and 167,323 | 633 and 167,323 | 633 and 167,323 |
+
+**Do not expect the memory and the bytes read to fall like this from the second start to today on a PC.** Wine copies the
+whole program into private memory and reads it for that. Windows maps it. The program is 9.5 MB smaller in these builds, and
+that is all but 0.5 MB of the gain in memory. The 0.5 MB are libraries that are no longer loaded at the start.
+
+**The app at rest**, as a Linux build with WebKitGTK on a virtual display. It is a stand-in for what all systems share: it has
+no worker, no driver, and the async threads of Windows are not in it. Median of 13 runs in turn. The memory of single runs
+differs by up to 1.5 MB for the core and 2.9 MB for the pages, in the same way for all three.
+
+| Value | First start | Second start | Today |
+| --- | ---: | ---: | ---: |
+| Start until its MCP endpoint answers, ms | 195 | 145 | 146 |
+| Private memory of the core, KB | 23,360 | 23,636 | 23,480 |
+| Private memory of the pages, KB | 69,260 | 69,312 | 69,596 |
+| Threads of the core | 20 | 20 | 20 |
+| Wake-ups of the core a second | 20 | 20 | 20 |
+| Script of the bar's page, bytes | 124,555 | 131,683 | 134,682 |
+| Its heap in headless Chromium, KB | 1,366 | 1,374 | 1,376 |
+| Its timers a second at rest, in Chromium | 1 | 1 | 0 |
+
+<a id="voice-of-both-starts"></a>
+**Voice**: load the detector and the recognizer, then hear 15 s of speech three times. Real speech files under Wine, median of
+5 runs in turn. The first start is its own Python files with sherpa-onnx 1.13.8 and numpy 1.26.4, without the rest of the Python
+worker.
+
+| Value | First start | Second start | Today |
+| --- | ---: | ---: | ---: |
+| Load, ms | 4,903 | 4,372 | 2,324 |
+| CPU for the 15 s, ms | 9,420 | 9,440 | 3,470 |
+| Time for the 15 s, ms (2,466 to 6,120 in single runs) | 4,198 | 3,387 | 3,474 |
+| Largest private memory, MB | 427.5 | 345.8 | 339.4 |
+| Private memory while it listens, MB | 422.4 | 340.2 | 336.2 |
+| Private memory after its end, MB | 317.2 | 202.3 | 203.9 |
+| Threads | 16 | 13 | 10 |
+| Bytes read, MB | 418.8 | 409.5 | 230.5 |
+
+**Older records from a PC with Windows** show what the first two columns mean there. They are from other builds and other runs,
+so they are no comparison with today. The MCP process of `70aabdfa` took 1,013 ms to start and held 3 processes, 14 threads,
+437 handles and 52.3 MB ([record](../handoff/70aabdfa.json)). A Rust build made after it took 73.5 ms and held 1 process,
+7 threads, 161 handles and 2.5 MB ([record](../handoff/compact.json)). A Rust worker with the C# driver held 5 processes,
+49 threads, about 1,020 handles and 57 to 60 MB ([record](../native-agent/rust.json)). Today the same work has two
+processes, with 8 threads in all under Wine.
+
+**Long runs** show no leak. One driver served 150 tasks of a connected agent, each with a picture. Its private memory went from
+89,984 to 90,436 KB, and that of the app and its worker from 93,684 to 93,768 KB (test build under Wine). In the first table the
+memory of the MCP process does not grow after its first plan, for 680 cycles of each workload.
+
+### Value by value
+
+| Value | Phase 1 | Phase 2 | What decides it |
+| --- | --- | --- | --- |
+| Start, cold and warm | Better: no Python to start. Under Wine 15 to 30 times as fast. | MCP and worker 5 to 10% faster under Wine, partly because Wine reads the program. For a gain on a PC: a smaller file and fewer libraries. Against: the app itself starts no faster on Linux. | `start_cold_ms`, `start_warm_ms` of every workload |
+| First answer | Better for MCP and the worker. | Open. The app answers in the same way as at both starts, so expect about the same. | `client_start_ms` of `desktop-demo` and `window` |
+| Observation | Better around the picture: the worker answered in 0.16 and not 16 ms in the old records. | Around the picture equal. The picture itself is open. For: one process in place of two, faster loops, and a driver that starts while the first question is open. Against: nobody has timed the C# side. | `first_observe_ms`, `observe_new_ms`, `observe_ms` of `window` |
+| Age of a picture | As Phase 2. | Open, as Wine has no compositor. For: fewer waits, one graphics device. | `picture_age_ms`, `stale_frames` of `window` |
+| Question on the screen | Better: no Python between the worker and the page. | Likely equal: the same path. A driver starts only after the question went out. | `shown_ms` of `question`, `approval_ms` of `desktop-demo` and `worker` |
+| Stop | Better: 3.9 against 0.15 ms in `mcp-handoff`. | MCP equal within the noise (0.28 and 0.26 ms in `mcp-drive`). Faster while a model thinks, which the kit does not see. | `stop_ms`, `cancel_ms` of every workload |
+| Throughput | Better: 14 times as many cycles in `mcp-drive`. | Equal within 2%. Nothing in this round aims at it. | `work_per_s` of `window`. The MCP workloads can fall on either side |
+| CPU | Better. | A start costs 10% less, the paced work with plans 13% less, other cycles the same. At rest the bar has no timer. | `cpu_start_ms`, `cpu_active_ms`, `cpu_total_ms` of every workload |
+| Memory, steady | Better: no Python worker (25.8 MB in the old records). | MCP, worker and app equal, or less by a few libraries. For, with a driver: one small process and not the C# driver with its helpers. | `private_idle`, `ws_idle` of `desktop-demo` and `window` |
+| Memory, peak | Better. Voice 21% less. | As above. Voice 2% less under Wine, too little to promise. | `private_peak`, `ws_peak` of `window`. Voice by hand |
+| Memory after a stop | Better. | A driver waits up to 10 s after a task of a connected agent, and the kit looks after 2 s. For: it is one process, and the C# driver stayed for a minute. After voice 1% more, within the noise. | `private_stopped`, `gpu_memory_stopped` of `window` |
+| GPU | As Phase 2. | Open. For: one device for all pictures, given back after 10 s. Against: the C# capture used the graphics card as well. | `gpu_*` of `window`. The others are 0 and pass |
+| Handles | Better. | MCP and worker equal. Better with a driver. | `handles_*` of `window` |
+| Threads | Better. | MCP and worker equal, with 3 and 2. The app has two async threads and not one for each processor. | `threads_*` of `desktop-demo` and `window` |
+| Processes | Better: one or two less for each MCP client and worker. | One driver process where the old record has four beside the worker. The app at rest has the same number. | `processes_*` of `window` |
+| Disk space | Better: 513 against about 39 MB. | Better: 46.2 against about 39 MB. | `disk_bytes` |
+| Disk traffic | Better: no Python files to read. | Better for voice. Elsewhere most of the gain under Wine is the copy of the program. | `io_read`, `io_write` of every workload. Voice by hand |
+| Network | Requests and bytes of MCP are the same. | The same. | `net_requests`, `net_bytes` of every workload |
+| Text recognition | As Phase 2. | Open, as Wine has no recognizer. For: one wait for Windows for each picture and not four. | By hand: read a window that has no list of controls |
+| GPU of the mascot | Less for a personal picture. | The same. Glide still draws all the time. | Task Manager with the mascot on and off |
+
+The kit runs `driver-pipe` for Phase 2 only. There it compares the C# driver with today's: start, transactions, handles, threads
+and memory. Today's driver under Wine gave 185 ms, 1.1 ms, 76, 8 and 39.5 MB, together with the process that asks it.
+About half of that memory is copies of the program.
+
+### What was worse, and what may be
+
+- **The first plan of an MCP process** was worse than at the second start: 7 ms more CPU and 1.3 MB more memory for good.
+  On a PC, where this process held 2.5 MB, that would most likely have failed Phase 2. Fixed: it is a little better than
+  at that start now.
+- **Tasks in a row.** This round first ended the driver with every task. Four tasks in a row from an agent then started four
+  drivers, and one at the second start. Fixed: it is one again.
+- **The page of the bar** loads 2% more script than at the second start and 8% more than at the first, for the text of new
+  features. In Chromium its heap is 0.1% and 0.7% larger. The time until it stands shows no difference beyond the noise.
+- **Bytes of a picture** in `window`. Both starts let Windows pack the PNG. Today Vayun does it, to be faster. Which one is
+  smaller for the window of the kit is not known. If `net_bytes` or `io_write` of `window` are worse, look there first.
 
 ## For the owner to decide
 
+- **Values that cannot fall in Phase 2.** The MCP process sends one message for each step of the protocol: 137 in `mcp-handoff`,
+  633 in `mcp-drive` and 1,937 in `mcp-decision`, with the same bytes at both starts and today. It has three threads: one reads
+  the client, one reads the app, and one ends a wait that lasts too long. The app at rest has the processes of WebView2. The kit
+  calls an equal value "no gain", and a person has to decide. Either these values pass when they are equal, or the
+  protocol and the threads change. That would touch the waits for an approval and older clients, and save some kilobytes
+  that never leave the PC.
 - **Glide at rest** draws all the time. A still picture at rest would end that, and it changes how the mascot looks.
 - **PNG.** Pictures pack about twice as fast. The limit for this round was 3% more bytes on the test pictures. Their sum keeps
   it, single photographs do not. The change can be taken out alone: revert `e4c3379` and settle

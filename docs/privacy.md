@@ -827,8 +827,11 @@ provider as described below.
 The Windows driver is a second process of `vayun.exe`. It starts together with a task, while you read the first
 question. Until you agree it is asked only what it can do: no list of apps, no window title and no picture. When it
 starts it also looks up one made-up app name in Windows' own list of apps, so that Windows has that list ready. It
-learns nothing about your apps from that. The same process then does every list, picture and input of that task. It ends when the task does, also with **Stop** or a
-no, and after a minute without commands. A local search or a run of clicks has a driver of its own. After that, and
+learns nothing about your apps from that. The same process then does every list, picture and input of that task. It ends
+when the task does, also with **Stop** or a no, and after a minute without commands. Only after a task of a connected
+agent it waits up to 10 seconds for the next one. Nothing is asked of it in that time, and the next task finds and
+checks its windows anew. It does not wait after an error or in Private mode. A local search or a run of clicks has a
+driver of its own. After that, and
 after such a minute, the task gets a new one while you read the question about its next picture. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps

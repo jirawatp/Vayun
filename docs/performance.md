@@ -233,7 +233,9 @@ warm operations, and an authorized visible-window MCP check. In the accepted
 build the first scripted task took 2.777 s, including 2.763 s until process
 creation returned. The in-process Drive worker avoids a new bridge process
 for each task. The Windows driver starts with the task, while the first question is on screen, and one driver
-serves the whole task. A [test](../src-tauri/src/app/handoff/route/whole_path/counts.rs) counts its starts and requests.
+serves the whole task. Tasks of a connected agent that follow each other within 10 seconds share it, because there nobody
+reads a question while a new one starts. A [test](../src-tauri/src/app/handoff/route/whole_path/counts.rs) counts its
+starts and requests.
 Warm foreground actions include the test client's stability and approval
 checks. Some repeated operations and working-set samples increased.
 
@@ -328,7 +330,9 @@ They are not the sizes of the Windows release, which another linker makes.
 The last column also has the other changes listed in [optimize-23.md](../qa/windows-runtime/optimize-23.md). Together they
 change the size by less than 2 KB.
 70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
-The linker for Windows drops unused functions by itself, so the difference is smaller there. A build that
+The linker for Windows drops unused functions by itself, so the difference is smaller there. Real Windows builds had
+15,017,472 bytes for `vayun.exe` of 70aabdfa ([record](../qa/handoff/70aabdfa.json)), 14,888,960 shortly before 1914c1e5 and
+2,975,744 for its `vayun-mcp.exe` ([record](../qa/windows-runtime/surface-07/doctor-native-runtime-07.json)). A build that
 imitates this with another linker (one section per function, unused and equal ones dropped) gave 11,573,248,
 14,402,048, 15,590,912 and 10,118,144 bytes, the last one with one unit for the app as well.
 
