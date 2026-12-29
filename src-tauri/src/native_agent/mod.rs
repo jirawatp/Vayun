@@ -380,6 +380,12 @@ enum WorkerOrigin {
     BackgroundHandoff,
 }
 
+/// One closure type for every caller of `start_worker`, so that the program
+/// holds the engine's code once.
+fn sink(lines: std::rc::Rc<dyn Fn(String)>) -> impl Fn(String) {
+    move |line| lines(line)
+}
+
 pub(crate) struct Backend {
     tx: Option<mpsc::SyncSender<Message>>,
     planning_task: Option<String>,
@@ -623,8 +629,7 @@ impl Backend {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 monitor.pause_on_input(pausing);
                 let emit: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(emit);
-                let lines = emit.clone();
-                let mut engine = session::Engine::with_sink(config, move |line| lines(line));
+                let mut engine = session::Engine::with_sink(config, sink(emit.clone()));
                 engine.aside = Some(aside::Aside::new(signal, emit));
                 engine.controls = shared;
                 engine.seat = conversation::Seat::shared();
