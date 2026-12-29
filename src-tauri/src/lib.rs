@@ -62,6 +62,7 @@ pub mod permissions;
 #[cfg_attr(not(test), allow(dead_code))]
 mod picture;
 pub mod providers;
+mod proxy;
 pub mod remote;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 mod resample;

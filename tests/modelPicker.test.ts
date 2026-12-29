@@ -12,6 +12,7 @@ class FakeApi implements ModelPickerApi {
   writes: string[] = [];
   found = new Set<string>();
   addressFound = false;
+  addressOpen = false;
   failStatus = false;
   failStore = false;
   failModel: string | null = null;
@@ -19,7 +20,7 @@ class FakeApi implements ModelPickerApi {
     if (this.failStatus) throw new Error("unavailable");
     const variable = PROVIDER_LIST.find((listed) => listed.id === provider)?.keyVariable ?? null;
     const saved = variable !== null && this.found.has(variable);
-    return { variable, found: variable === null || saved, source: saved ? "keychain" : null, addressFound: this.addressFound };
+    return { variable, found: variable === null || saved, source: saved ? "keychain" : null, addressFound: this.addressFound, addressOpen: this.addressOpen };
   };
   storeKey = async (variable: string, key: string): Promise<void> => {
     if (this.failStore) throw new Error(`backend said ${key}`);
@@ -167,6 +168,42 @@ describe("model picker", () => {
     expect(saved).toEqual([{ model: OPENROUTER, customAddress: "https://my-server/v1" }]);
     await pick("custom");
     expect(control("Address").value).toBe("https://my-server/v1");
+  });
+
+  it("warns of an address that sends the key, requests and pictures unencrypted", async () => {
+    const warning = (): string => root.querySelector<HTMLElement>("p.warn:not([hidden])")?.textContent ?? "";
+    const type = (address: string): void => {
+      control("Address").value = address;
+      control("Address").dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await open({ provider: "custom", model: "my-model" }, "http://192.168.1.20:8000/v1");
+    for (const part of ["key", "requests", "pictures", "unencrypted"]) expect(warning()).toContain(part);
+    for (const safe of ["https://my-server/v1", "http://localhost:8000/v1", "http://127.0.0.1:8000/v1", "http://[::1]:8000/v1", "", "http://"]) {
+      type(safe);
+      expect(warning(), safe).toBe("");
+    }
+    for (const exposed of ["http://my-server/v1", " HTTP://my-server/v1", "http://localhost.example/v1"]) {
+      type(exposed);
+      expect(warning(), exposed).toContain("unencrypted");
+    }
+    // It is a warning and stops nothing. No other provider has it.
+    type("http://my-server/v1");
+    await save();
+    expect(api.writes).toEqual(["model custom/my-model at http://my-server/v1"]);
+    expect(warning()).toContain("unencrypted");
+    await pick("ollama");
+    expect(warning()).toBe("");
+  });
+
+  it("warns of such an address from the shell too, unless another one is entered", async () => {
+    const warning = (): string => root.querySelector<HTMLElement>("p.warn:not([hidden])")?.textContent ?? "";
+    api.addressFound = true;
+    api.addressOpen = true;
+    await open({ provider: "custom", model: "my-model" });
+    expect(warning()).toContain("unencrypted");
+    control("Address").value = "https://my-server/v1";
+    control("Address").dispatchEvent(new Event("input", { bubbles: true }));
+    expect(warning()).toBe("");
   });
 
   it("does not save a custom server without an address", async () => {

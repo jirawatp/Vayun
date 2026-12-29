@@ -365,7 +365,7 @@ impl Studio for Stage {
             cloud_voice: true,
             screen: shares.task,
         };
-        let setup = setup(opening);
+        let setup = setup(self.provider(), opening);
         let endpoint = match self.provider() {
             Provider::OpenAi => Endpoint::openai(),
             Provider::Qwen => Endpoint::qwen(Region::ApSoutheast1, "example").unwrap(),
@@ -749,6 +749,32 @@ fn gemini_talking() -> Rig {
 }
 
 #[test]
+fn gemini_is_told_the_saved_language_and_connects_once_more_without_it_if_that_is_refused() {
+    let hints = |refusals: usize| {
+        let mut rig = Rig::new(Stage {
+            gemini: true,
+            refusals: Arc::new(AtomicUsize::new(refusals)),
+            ..Default::default()
+        });
+        let mut msg: Value = serde_json::from_str(Provider::Gemini.opening(true)).unwrap();
+        msg["language"] = json!("th");
+        rig.send(msg);
+        rig.connected();
+        let asked: Vec<_> = {
+            let openings = rig.stage.openings.lock().unwrap();
+            openings.iter().map(|(opening, _)| opening.language.clone()).collect()
+        };
+        let server = rig.stage.server.lock().unwrap();
+        let mut sent = server.sent.iter();
+        let hint = sent.find_map(|m| m.pointer("/setup/inputAudioTranscription"));
+        (asked, hint.unwrap().clone())
+    };
+    let thai = || Some("th".to_owned());
+    assert_eq!(hints(0), (vec![thai()], json!({"languageCodes": ["th-TH"]})));
+    assert_eq!(hints(1), (vec![thai(), None], json!({})));
+}
+
+#[test]
 fn gemini_streams_only_the_sentence_and_plays_only_the_answer_it_owes() {
     let mut rig = gemini_talking();
     rig.send(pcm(QUIET));
@@ -817,6 +843,27 @@ fn gemini_takes_no_other_providers_switch_and_no_extra_field() {
     }
     assert_eq!(rig.connects(), 0);
     assert_eq!(refusal(ConnFault::Voice(Fault::UnpricedModel)), UNPRICED);
+}
+
+#[test]
+fn a_voice_that_a_proxy_keeps_from_its_service_says_so_and_a_refused_key_stays_that() {
+    use crate::proxy::tests::pretend;
+    let endpoint = Endpoint::gemini();
+    let told = |fault| through_proxy(Some(endpoint.host()), ConnFault::Transport(fault));
+    assert_eq!(told(TransportFault::Failed), (Unreached::Failed, NOT_CONNECTED));
+    for address in ["http://127.0.0.1:9", "https://127.0.0.1:9", "socks5://127.0.0.1:9"] {
+        let _here = pretend(&[("HTTPS_PROXY", address)], Default::default());
+        for fault in [TransportFault::Failed, TransportFault::Timeout] {
+            let (why, text) = told(fault);
+            assert_eq!(why, Unreached::Failed, "nothing is tried again without the language");
+            assert_ne!(text, NOT_CONNECTED);
+            assert!(text.contains("proxy") && HELPFUL.contains(&text), "the page shows it");
+        }
+        assert_eq!(told(TransportFault::Refused).1, REFUSED);
+        assert_eq!(told(TransportFault::Closed).1, NOT_CONNECTED);
+        let unknown = through_proxy(None, ConnFault::Transport(TransportFault::Failed));
+        assert_eq!(unknown.1, NOT_CONNECTED);
+    }
 }
 
 #[test]
@@ -1153,7 +1200,7 @@ fn the_worker_exits_once_when_dropped_or_given_an_unreadable_command() {
 }
 
 #[test]
-fn every_explicit_language_has_exactly_one_voice_prompt() {
+fn every_explicit_language_has_exactly_one_voice_prompt_and_one_code_for_gemini() {
     use crate::language::Language::*;
     let choices = [
         English,
@@ -1168,11 +1215,17 @@ fn every_explicit_language_has_exactly_one_voice_prompt() {
     assert_eq!(LANGUAGES.len(), choices.len());
     for choice in choices {
         let tag = choice.tag().unwrap();
-        let prompt = language_prompt(tag).unwrap();
-        assert!(!prompt.trim().is_empty());
-        assert_eq!(LANGUAGES.iter().filter(|(id, _)| *id == tag).count(), 1);
+        for provider in [Provider::OpenAi, Provider::OpenRouter] {
+            let prompt = language_hint(provider, tag).unwrap();
+            assert!(prompt.contains(' ') || !prompt.is_ascii(), "it describes the speaker");
+        }
+        let code = language_hint(Provider::Gemini, tag).unwrap();
+        assert!(code.is_ascii() && code.contains('-') && !code.contains(' '));
+        assert_eq!(LANGUAGES.iter().filter(|(id, ..)| *id == tag).count(), 1);
     }
-    assert!(language_prompt("auto").is_none());
+    assert_eq!(language_hint(Provider::Gemini, "th"), Some("th-TH"));
+    assert_eq!(language_hint(Provider::Gemini, "zh-CN"), Some("cmn-Hans-CN"));
+    assert!(language_hint(Provider::Gemini, "auto").is_none());
 }
 
 // --- requests ------------------------------------------------------------------------------------------------------

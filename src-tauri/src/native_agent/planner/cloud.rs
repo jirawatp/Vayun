@@ -5,6 +5,7 @@
 use super::{failure, interrupted, parse_json, receive, said, Expect, Turn, INVALID, STOPPED, UNAVAILABLE};
 #[cfg(all(windows, feature = "native-runtime"))]
 use crate::brain::Brain;
+pub(super) use crate::decision::Reach;
 use crate::native_agent::hosted;
 use crate::{backend::Invocation, keys, login_env, providers};
 use reqwest::{header::HeaderValue, Client, Url};
@@ -16,22 +17,11 @@ mod shown;
 
 const NO_KEY: &str = "The selected cloud model needs an API key.";
 const BAD_KEY: &str = "The model key has a character that a key cannot have. Paste it again.";
-const KEY_NEEDS_HTTPS: &str = "Vayun does not send VAYUN_API_KEY to another computer over plain http. Use an https:// address in Settings → Models, or remove the key.";
 
 pub(super) const KEY_IN_TASK: &str =
     "The request holds the model key, so it was not sent. Start again without the key in the task.";
 /// A server on this PC often gets a word such as "none" for a key. redact.py leaves so short a one alone too.
 const SECRET_LENGTH: usize = 8;
-
-/// How a request reaches its server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Reach {
-    Secure,
-    /// Plain http that never leaves this PC.
-    ThisPc,
-    /// Plain http to another computer. It never gets a key.
-    Open,
-}
 
 pub(super) struct Route {
     pub(super) provider: &'static str,
@@ -60,7 +50,7 @@ pub(super) fn route(launch: &Invocation) -> Option<(Route, &str)> {
     let provider = providers::find(id)?;
     let (reach, url) = match (provider.id.as_str(), address) {
         // Only this provider has an address of the person's own.
-        ("custom", Some(address)) => custom(address, model)?,
+        ("custom", Some(address)) => custom(address)?,
         ("openai" | "openrouter" | "deepseek" | "google", None) => (
             Reach::Secure,
             built_in(provider.address.as_deref()?, "chat/completions")?,
@@ -85,17 +75,8 @@ fn built_in(base: &str, suffix: &str) -> Option<Url> {
 
 /// The person's server, as typed in Settings. The spelling is checked before any normalization, so an
 /// alias for this PC, a user name or a query cannot pass as something else.
-fn custom(address: &str, model: &str) -> Option<(Reach, Url)> {
-    let valid = |base: &str| crate::decision::validate("custom", base, model).is_ok();
-    let reach = if address.starts_with("https://") && valid(address) {
-        Reach::Secure
-    } else if valid(address) {
-        Reach::ThisPc
-    } else if valid(&format!("https://{}", address.strip_prefix("http://")?)) {
-        Reach::Open
-    } else {
-        return None;
-    };
+fn custom(address: &str) -> Option<(Reach, Url)> {
+    let reach = crate::decision::task_server(address)?;
     let mut url = Url::parse(address).ok()?;
     url.set_path(&format!("{}/chat/completions", url.path().trim_end_matches('/')));
     Some((reach, url))
@@ -150,7 +131,6 @@ impl Route {
         match found {
             None if self.provider == "custom" => Ok(None),
             None => Err(NO_KEY),
-            Some(_) if self.reach == Reach::Open => Err(KEY_NEEDS_HTTPS),
             Some(key) if usable(&key) => Ok(Some(key)),
             Some(_) => Err(BAD_KEY),
         }
@@ -238,7 +218,7 @@ impl Route {
         }
         // Never sent twice: a request that failed after it left may still be billed.
         let unreachable = match self.reach {
-            Reach::Secure => failure::NOT_CONNECTED,
+            Reach::Secure => crate::proxy::trouble(&self.url).unwrap_or(failure::NOT_CONNECTED),
             Reach::ThisPc => failure::NOT_RUNNING,
             Reach::Open => failure::NOT_REACHED,
         };

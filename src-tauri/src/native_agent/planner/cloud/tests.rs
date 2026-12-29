@@ -484,7 +484,7 @@ fn thinking_blocks_are_dropped_unread_and_only_one_text_block_is_an_answer() {
 }
 
 #[test]
-fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the_clear() {
+fn a_custom_address_is_taken_as_typed_and_gets_its_key_on_every_road() {
     for (address, url, reach) in [
         (
             "http://127.0.0.1:8123/v1",
@@ -516,11 +516,9 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
         let (target, model) = route(&spec).unwrap();
         assert_eq!((target.url.as_str(), target.reach, model), (url, reach, "chosen-model"));
         assert!(target.permitted(None).unwrap().is_none());
+        // On an open road too, as in the Python version. The question says so before anything goes.
         let keyed = target.permitted(Some("synthetic".into()));
-        match reach {
-            Reach::Open => assert_eq!(keyed, Err(KEY_NEEDS_HTTPS)),
-            _ => assert_eq!(keyed, Ok(Some("synthetic".into()))),
-        }
+        assert_eq!(keyed, Ok(Some("synthetic".into())));
         for broken in ["", "two words", "line\nbreak", &"x".repeat(1281)] {
             assert!(target.permitted(Some(broken.into())).is_err());
         }
@@ -531,6 +529,10 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
         "ftp://models.example.test/v1",
         "file:///c:/models",
         "http://user@localhost:8123/v1",
+        "http://user:pass@models.example.test/v1",
+        "http://models.example.test/v1?key=a",
+        "http://0x7f000001/v1",
+        "http://localhost./v1",
         "https://user:pass@models.example.test/v1",
         "https://models.example.test/v1?key=a",
         "https://models.example.test/v1#a",
@@ -540,6 +542,13 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
     ] {
         assert!(route(&own(address)).is_none(), "{address}");
     }
+    // Plain http is for the person's own server alone. No address makes a hosted provider use it.
+    for provider in ["openai", "openrouter", "anthropic", "google", "deepseek"] {
+        assert_eq!(route(&launch(provider)).unwrap().0.reach, Reach::Secure, "{provider}");
+        let mut spec = own("http://models.example.test:8000/v1");
+        spec.env[0].1 = provider.into();
+        assert!(route(&spec).is_none(), "{provider}");
+    }
     // A built-in provider always needs its key, and never takes an address.
     let (target, _) = route(&launch("openai")).unwrap();
     assert_eq!(target.permitted(None), Err(NO_KEY));
@@ -547,8 +556,12 @@ fn a_custom_address_is_taken_as_typed_and_its_key_never_crosses_a_network_in_the
 
 /// One loopback server that answers one request and returns what it was sent.
 fn serve(reply: String) -> (u16, std::thread::JoinHandle<Option<String>>) {
+    serve_at("127.0.0.1", reply)
+}
+
+fn serve_at(host: &str, reply: String) -> (u16, std::thread::JoinHandle<Option<String>>) {
     use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let listener = std::net::TcpListener::bind((host, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
@@ -653,6 +666,35 @@ fn a_server_that_is_not_there_is_not_called_a_slow_model() {
 }
 
 #[test]
+fn a_hosted_task_goes_through_the_proxy_unread_and_names_it_when_it_fails() {
+    use crate::proxy::{self, tests as pretend};
+    let send = |goal: &str| {
+        let mut planner = Planner::new(&launch("openai"), goal).unwrap();
+        let stop = AtomicBool::new(false);
+        planner.next_with(None, None, &stop, async |client, target, request, stop| {
+            let Destination::Cloud(route) = target else {
+                panic!("expected a hosted model")
+            };
+            let (body, expect) = request.text()?;
+            route
+                .send(client, body, &expect, stop, Some("synthetic-key".into()))
+                .await
+        })
+    };
+    let fake = pretend::Fake::start(false);
+    let here = pretend::pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+    // It hangs up after the first bytes. No provider is reached.
+    assert_eq!(send("inspect made up words").err(), Some(proxy::NOT_THROUGH));
+    let seen = fake.finish();
+    assert_eq!(seen.len(), 1, "sent once");
+    seen[0].holds_only_tls_for("api.openai.com", &["synthetic-key", "made up words", "chosen-model"]);
+    drop(here);
+    // One that cannot be used is said to be that, and nothing goes around it.
+    let _here = pretend::pretend(&[("ALL_PROXY", "socks5://127.0.0.1:9")], Default::default());
+    assert_eq!(send("inspect A").err(), Some(proxy::UNUSABLE));
+}
+
+#[test]
 fn the_persons_own_server_gets_one_request_with_the_key_only_when_there_is_one() {
     let answer = response("custom", r#"{"done":"checked"}"#).to_string();
     for key in [None, Some("synthetic")] {
@@ -662,6 +704,21 @@ fn the_persons_own_server_gets_one_request_with_the_key_only_when_there_is_one()
         assert_eq!(seen.contains("authorization: Bearer synthetic"), key.is_some());
         assert_eq!(seen.to_lowercase().contains("authorization"), key.is_some());
     }
+}
+
+#[test]
+fn a_server_on_an_open_road_gets_the_key_and_one_request() {
+    // By its spelling this address is another computer, and it still answers here.
+    let host = "127.0.0.2";
+    let answer = response("custom", r#"{"done":"checked"}"#).to_string();
+    let (port, server) = serve_at(host, http("200 OK", "", &answer));
+    let address = format!("http://{host}:{port}/v1");
+    assert_eq!(route(&own(&address)).unwrap().0.reach, Reach::Open);
+    let result = ask(&address, "inspect A", Some("synthetic"));
+    assert!(matches!(result, Ok(Turn::Done(done)) if done == "checked"));
+    let seen = server.join().unwrap().unwrap();
+    assert!(seen.starts_with("POST /v1/chat/completions HTTP/1.1"));
+    assert!(seen.contains("authorization: Bearer synthetic"));
 }
 
 #[test]

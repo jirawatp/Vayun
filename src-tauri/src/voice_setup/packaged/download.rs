@@ -59,8 +59,7 @@ fn client() -> Result<Client, String> {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     rustls::crypto::CryptoProvider::get_default().ok_or(NETWORK)?;
-    Client::builder()
-        .no_proxy()
+    crate::proxy::honour(Client::builder())
         .https_only(true)
         .referer(false)
         .redirect(redirect::Policy::custom(|attempt| {
@@ -84,7 +83,13 @@ async fn fetch(client: &Client, asset: &Asset<'_>, write: &mut Sink<'_>) -> Resu
         .get(format!("{RELEASE}{}{suffix}", asset.name))
         .send()
         .await
-        .map_err(|_| NETWORK)?;
+        .map_err(|error| {
+            let proxy = error
+                .url()
+                .and_then(crate::proxy::trouble)
+                .filter(|_| error.is_connect());
+            proxy.unwrap_or(NETWORK)
+        })?;
     if response.status() != StatusCode::OK {
         return Err(NETWORK.into());
     }

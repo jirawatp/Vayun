@@ -1511,16 +1511,20 @@ struct KeyStatus {
     source: Option<keys::KeySource>,
     /// Whether the shell gives an address for a provider without one of its own.
     address_found: bool,
+    /// Whether that address is plain http on another computer, which Settings warns of.
+    address_open: bool,
 }
 
 fn key_status_of(provider: &str, shell: &dyn Fn(&str) -> Option<String>, vault: &dyn KeyVault) -> KeyStatus {
     let variable = key_variable(provider);
     let source = variable.and_then(|name| keys::locate_key(name, shell, vault)).map(|(_, source)| source);
+    let address = (required_variable(provider) == Some(ADDRESS_VARIABLE)).then(|| shell(ADDRESS_VARIABLE)).flatten();
     KeyStatus {
         variable,
         found: variable.is_none() || source.is_some(),
         source,
-        address_found: required_variable(provider) == Some(ADDRESS_VARIABLE) && shell(ADDRESS_VARIABLE).is_some(),
+        address_open: address.as_deref().and_then(crate::decision::task_server) == Some(crate::decision::Reach::Open),
+        address_found: address.is_some(),
     }
 }
 
@@ -3838,7 +3842,8 @@ mod tests {
         };
         let expected = |variable: Option<&str>, found: bool, address_found: bool| {
             let source = (found && variable.is_some()).then_some("keychain");
-            serde_json::json!({ "variable": variable, "found": found, "source": source, "addressFound": address_found })
+            // The address in this shell is plain http on another computer.
+            serde_json::json!({ "variable": variable, "found": found, "source": source, "addressFound": address_found, "addressOpen": address_found })
         };
         let in_shell = |name: &str| (name == "OPENAI_API_KEY").then(|| "test-key".to_string());
         assert_eq!(status("openai", &in_shell)["source"], "environment");
@@ -3847,6 +3852,11 @@ mod tests {
         assert_eq!(status("ollama", &|_| None), expected(None, true, false));
         assert_eq!(status("custom", &address_in_shell), expected(Some("VAYUN_API_KEY"), false, true));
         assert_eq!(status("custom", &|_| None), expected(Some("VAYUN_API_KEY"), false, false));
+        for private in ["https://from-shell/v1", "http://localhost:8000/v1"] {
+            let shell = |name: &str| (name == ADDRESS_VARIABLE).then(|| private.to_owned());
+            let told = status("custom", &shell);
+            assert_eq!((&told["addressFound"], &told["addressOpen"]), (&true.into(), &false.into()), "{private}");
+        }
     }
 
     #[test]

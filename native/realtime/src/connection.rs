@@ -197,6 +197,8 @@ pub enum TransportFault {
     Redirected,
     /// The server refused the upgrade.
     Refused,
+    /// The server closed because it does not take a value it was sent. Gemini says so of a setup (close code 1007).
+    BadValue,
     /// Anything else.
     Failed,
 }
@@ -463,7 +465,16 @@ impl<T: Transport> Link<T> {
             if now >= deadline {
                 return Err(self.fail(ConnFault::SetupTimedOut));
             }
-            let Some(event) = self.recv_event((now + self.limits.poll).min(deadline))? else {
+            let received = self
+                .recv_event((now + self.limits.poll).min(deadline))
+                .map_err(|fault| match fault {
+                    // Nothing but the setup was sent so far, so the value is one of its.
+                    ConnFault::Transport(TransportFault::BadValue) => {
+                        ConnFault::Setup(SetupFault::Refused)
+                    }
+                    other => other,
+                });
+            let Some(event) = received? else {
                 continue;
             };
             // The final receive can finish after cancellation or the setup

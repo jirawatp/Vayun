@@ -125,7 +125,8 @@ pub(super) fn ask(
         window.check()?;
         let socket = realtime_transport::connect(&Endpoint::gemini(), &key, window.until, &|| interrupted(stop));
         window.check()?;
-        return gemini::exchange(body, window, socket.map_err(|_| UNAVAILABLE)?, budget, key.secret());
+        let socket = socket.map_err(|fault| unreached(&Endpoint::gemini(), fault))?;
+        return gemini::exchange(body, window, socket, budget, key.secret());
     }
     let [key_var, region_var, workspace_var] = brain::NEEDS;
     let region = lookup(region_var).as_deref().and_then(Region::parse).ok_or(CONFIGURE)?;
@@ -137,10 +138,20 @@ pub(super) fn ask(
     window.check()?;
     let socket = realtime_transport::connect(&endpoint, &key, window.until, &|| interrupted(stop));
     window.check()?;
-    let socket = socket.map_err(|_| UNAVAILABLE)?;
+    let socket = socket.map_err(|fault| unreached(&endpoint, fault))?;
     let result = exchange(body, window, region, socket, budget, key.secret());
     window.check()?;
     result
+}
+
+/// A connection that never opened, with the proxy named if one stands in between.
+fn unreached(endpoint: &Endpoint, fault: TransportFault) -> &'static str {
+    match fault {
+        TransportFault::Failed | TransportFault::Timeout => {
+            realtime_transport::proxy_trouble(endpoint.host()).unwrap_or(UNAVAILABLE)
+        }
+        _ => UNAVAILABLE,
+    }
 }
 
 fn exchange(
@@ -371,6 +382,16 @@ mod tests {
             Some(STOPPED)
         );
         assert_eq!(sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_task_model_behind_an_unusable_proxy_says_so() {
+        use crate::proxy::{tests::pretend, UNUSABLE};
+        let endpoint = Endpoint::gemini();
+        assert_eq!(unreached(&endpoint, TransportFault::Failed), UNAVAILABLE);
+        let _here = pretend(&[("ALL_PROXY", "socks5://127.0.0.1:9")], Default::default());
+        assert_eq!(unreached(&endpoint, TransportFault::Failed), UNUSABLE);
+        assert_eq!(unreached(&endpoint, TransportFault::Refused), UNAVAILABLE);
     }
 
     #[test]

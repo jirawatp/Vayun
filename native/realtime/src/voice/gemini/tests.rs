@@ -147,6 +147,33 @@ fn the_setup_is_the_measured_one_with_manual_activity_and_audio_only() {
 }
 
 #[test]
+fn the_picked_language_goes_as_a_code_and_never_as_a_description() {
+    let told = |hint: Option<&str>| {
+        let setup = Setup {
+            language_prompt: hint.map(str::to_owned),
+            ..settings()
+        };
+        let (_, first) = Session::open(ON, setup).unwrap();
+        let message: Value = serde_json::from_str(first.as_str()).unwrap();
+        message["setup"]["inputAudioTranscription"].clone()
+    };
+    for code in ["en-US", "th-TH", "cmn-Hans-CN", "ja-JP"] {
+        assert_eq!(told(Some(code)), json!({"languageCodes": [code]}));
+    }
+    assert_eq!(told(None), json!({}), "automatic is set up as before");
+    for other in [
+        "The speaker mostly talks in English.",
+        "",
+        "th",
+        "th-",
+        "th_TH",
+        "ไทย-ไทย",
+    ] {
+        assert_eq!(told(Some(other)), json!({}), "{other}");
+    }
+}
+
+#[test]
 fn no_consent_or_a_shared_screen_without_a_task_opens_nothing() {
     let off = Consent::default();
     let shares = Consent { screen: true, ..ON };

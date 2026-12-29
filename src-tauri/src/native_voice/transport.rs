@@ -5,6 +5,9 @@
 //! * TLS on port 443 with the system's defaults: certificate checks and protocol versions are not touched.
 //! * Redirects are never followed (policy and feature both off), so the key goes only to the known host; a redirect
 //!   answer fails the connect. Cookies and automatic Windows authentication are off, so no local credential is sent.
+//! * A proxy that is set ([`crate::proxy`]) only passes the encrypted connection on (CONNECT). It gets the host's name and
+//!   its own login, never the key: `tunnel` makes sure of that first. One that cannot be used ends the connect: nothing
+//!   goes around it.
 //! * The key is sent only in the upgrade's `Authorization` header, or Gemini's `x-goog-api-key`, never in an address,
 //!   and the header buffer is overwritten after.
 //! * WinHTTP uses per-operation timeouts until the upgrade. After it nothing ends a quiet connection but WinHTTP's own
@@ -17,7 +20,10 @@
 #![cfg(windows)]
 
 #[cfg(test)]
+mod proxied;
+#[cfg(test)]
 mod quiet;
+mod tunnel;
 mod words;
 
 use std::ffi::c_void;
@@ -28,9 +34,11 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose, WinHttpWebSocketCompleteUpgrade,
-    WinHttpWebSocketQueryCloseStatus, WinHttpWebSocketReceive, WinHttpWebSocketSend, WinHttpWebSocketShutdown,
-    WINHTTP_ACCESS_TYPE_NO_PROXY as ACCESS_TYPE_NO_PROXY,
+    WinHttpSendRequest, WinHttpSetCredentials, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose,
+    WinHttpWebSocketCompleteUpgrade, WinHttpWebSocketQueryCloseStatus, WinHttpWebSocketReceive, WinHttpWebSocketSend,
+    WinHttpWebSocketShutdown, WINHTTP_ACCESS_TYPE_NAMED_PROXY as ACCESS_TYPE_NAMED_PROXY,
+    WINHTTP_ACCESS_TYPE_NO_PROXY as ACCESS_TYPE_NO_PROXY, WINHTTP_AUTH_SCHEME_BASIC as AUTH_SCHEME_BASIC,
+    WINHTTP_AUTH_TARGET_PROXY as AUTH_TARGET_PROXY,
     WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH as AUTOLOGON_SECURITY_LEVEL_HIGH,
     WINHTTP_DISABLE_AUTHENTICATION as DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES as DISABLE_COOKIES,
     WINHTTP_DISABLE_REDIRECTS as DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE as FLAG_SECURE,
@@ -45,6 +53,8 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE as UTF8_FRAGMENT,
     WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE as UTF8_MESSAGE,
 };
+
+use crate::proxy::{self, Login, Proxy, Way};
 
 use super::realtime::{
     connection::{
@@ -304,6 +314,20 @@ struct Place<'a> {
     flags: u32,
     /// The longest wait for the answer to the upgrade.
     answer: Duration,
+    /// What passes the connection on, if anything does.
+    proxy: Option<Proxy>,
+}
+
+pub(crate) use tunnel::EXPOSED;
+
+/// Why `host` may have been out of reach, if a proxy stands in between. None without one.
+pub(crate) fn proxy_trouble(host: &str) -> Option<&'static str> {
+    let why = proxy::socket_trouble(host)?;
+    Some(if why == proxy::NOT_THROUGH && tunnel::exposed() {
+        EXPOSED
+    } else {
+        why
+    })
 }
 
 /// Opens the WebSocket to `endpoint` with the key the app authorized for it. Call only after the person's consent
@@ -314,11 +338,17 @@ pub(crate) fn connect(
     deadline: Instant,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<WinHttpSocket, TransportFault> {
+    let proxy = match proxy::way(endpoint.host(), HTTPS_PORT) {
+        Way::Direct => None,
+        Way::Through(proxy) if !proxy.tls() && tunnel::sealed(deadline, cancelled) => Some(proxy),
+        Way::Through(_) | Way::Blocked => return Err(TransportFault::Failed),
+    };
     let place = Place {
         host: endpoint.host(),
         port: HTTPS_PORT,
         flags: FLAG_SECURE,
         answer: Duration::from_secs(8),
+        proxy,
     };
     connect_to(&place, endpoint, credential, deadline, cancelled)
 }
@@ -353,8 +383,18 @@ fn connect_to(
     let path = wide(endpoint.path());
     let verb = wide("GET");
 
-    // SAFETY: the agent string is NUL-terminated and outlives the call. This is a direct connection.
-    let session = Handle::new(unsafe { WinHttpOpen(agent.as_ptr(), ACCESS_TYPE_NO_PROXY, null(), null(), 0) })?;
+    // WinHTTP speaks no TLS to a proxy. Only the proxy that the app's own rule names is used, and for no other host.
+    let through = match &place.proxy {
+        Some(proxy) if proxy.tls() || place.flags & FLAG_SECURE == 0 => return Err(TransportFault::Failed),
+        Some(proxy) => Some(wide(&proxy.place())),
+        None => None,
+    };
+    let (access, through) = match &through {
+        Some(name) => (ACCESS_TYPE_NAMED_PROXY, name.as_ptr()),
+        None => (ACCESS_TYPE_NO_PROXY, null()),
+    };
+    // SAFETY: the agent string and the proxy's name are NUL-terminated and outlive the call. No proxy is a null name.
+    let session = Handle::new(unsafe { WinHttpOpen(agent.as_ptr(), access, through, null(), 0) })?;
     session.set_u32(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)?;
     if !timeouts.set(&session, millis(timeouts.receive)) {
         return Err(TransportFault::Failed);
@@ -375,11 +415,18 @@ fn connect_to(
         )
     })?;
     request.set_u32(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)?;
+    let login = place.proxy.as_ref().and_then(|proxy| proxy.login.as_ref());
+    // Answering a proxy with the login that was set for it is authentication too. The Windows account stays out either
+    // way: that is what the policy below says.
+    let authentication = if login.is_some() { 0 } else { DISABLE_AUTHENTICATION };
     request.set_u32(
         OPTION_DISABLE_FEATURE,
-        DISABLE_COOKIES | DISABLE_REDIRECTS | DISABLE_AUTHENTICATION,
+        DISABLE_COOKIES | DISABLE_REDIRECTS | authentication,
     )?;
     request.set_u32(OPTION_AUTOLOGON_POLICY, AUTOLOGON_SECURITY_LEVEL_HIGH)?;
+    if let Some(login) = login {
+        log_in(&request, login)?;
+    }
     // SAFETY: an open request handle; this option takes no buffer.
     if unsafe { WinHttpSetOption(request.0, OPTION_UPGRADE_TO_WEB_SOCKET, null(), 0) } == 0 {
         return Err(TransportFault::Failed);
@@ -397,30 +444,23 @@ fn connect_to(
         return Err(TransportFault::Failed);
     }
     check()?;
-    // SAFETY: an open request handle whose request was sent; the reserved argument must be null.
-    if unsafe { WinHttpReceiveResponse(request.0, null_mut()) } == 0 {
-        return Err(TransportFault::Failed);
+    let mut status = answered(&request)?;
+    if let (PROXY_ASKS, Some(login)) = (status, login) {
+        // Windows may keep a login back until the proxy asks. Once is enough: a second refusal is final.
+        check()?;
+        log_in(&request, login)?;
+        // SAFETY: an open request handle. It still has its header from the first time, so none is added.
+        if unsafe { WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) } == 0 {
+            return Err(TransportFault::Failed);
+        }
+        check()?;
+        status = answered(&request)?;
     }
     check()?;
-    let mut status: u32 = 0;
-    let mut size: u32 = 4;
-    // SAFETY: an open request handle with a response; the buffer is a live u32 and `size` its length in bytes; a
-    // null name and index select the status code by number.
-    let ok = unsafe {
-        WinHttpQueryHeaders(
-            request.0,
-            QUERY_STATUS_CODE | QUERY_FLAG_NUMBER,
-            null(),
-            (&mut status as *mut u32).cast(),
-            &mut size,
-            null_mut(),
-        )
-    };
-    if ok == 0 {
-        return Err(TransportFault::Failed);
-    }
     match status {
         101 => {}
+        // The service was not reached, so this is no word about its key.
+        PROXY_ASKS => return Err(TransportFault::Failed),
         300..=399 => return Err(TransportFault::Redirected),
         _ => return Err(TransportFault::Refused),
     }
@@ -456,6 +496,55 @@ fn connect_to(
         max_message: MAX_FRAME,
         closed: false,
     })
+}
+
+/// The status with which a proxy asks for a login.
+const PROXY_ASKS: u32 = 407;
+
+/// Gives the proxy, and only the proxy, its own login. The copies made for it are overwritten.
+fn log_in(request: &Handle, login: &Login) -> Result<(), TransportFault> {
+    let (mut user, mut password) = (wide(&login.user), wide(&login.password));
+    // SAFETY: an open request handle; both strings are NUL-terminated and outlive the call; the last argument must be null.
+    let ok = unsafe {
+        WinHttpSetCredentials(
+            request.0,
+            AUTH_TARGET_PROXY,
+            AUTH_SCHEME_BASIC,
+            user.as_ptr(),
+            password.as_ptr(),
+            null_mut(),
+        )
+    };
+    user.fill(0);
+    password.fill(0);
+    std::hint::black_box((&user, &password));
+    (ok != 0).then_some(()).ok_or(TransportFault::Failed)
+}
+
+/// Waits for the answer to a request that was sent, and gives its status.
+fn answered(request: &Handle) -> Result<u32, TransportFault> {
+    // SAFETY: an open request handle whose request was sent; the reserved argument must be null.
+    if unsafe { WinHttpReceiveResponse(request.0, null_mut()) } == 0 {
+        return Err(TransportFault::Failed);
+    }
+    let mut status: u32 = 0;
+    let mut size: u32 = 4;
+    // SAFETY: an open request handle with a response; the buffer is a live u32 and `size` its length in bytes; a
+    // null name and index select the status code by number.
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            QUERY_STATUS_CODE | QUERY_FLAG_NUMBER,
+            null(),
+            (&mut status as *mut u32).cast(),
+            &mut size,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(TransportFault::Failed);
+    }
+    Ok(status)
 }
 
 /// One message as its pieces arrive: bounded, strict UTF-8.
@@ -507,13 +596,17 @@ impl Assembly {
 }
 
 /// How a close is told apart on Gemini, which answers the upgrade first and judges the key and the setup after: a value
-/// it does not take (1007), or a key or model that may not be used (1008).
-fn refuses(status: u16) -> bool {
-    matches!(status, 1007 | 1008)
+/// it does not take (1007), such as a language code, or a key or model that may not be used (1008).
+fn refusal(status: u16) -> Option<TransportFault> {
+    match status {
+        1007 => Some(TransportFault::BadValue),
+        1008 => Some(TransportFault::Refused),
+        _ => None,
+    }
 }
 
-/// Whether the server closed because it refused the session. The reason it gave is overwritten unread.
-fn closed_as_refused(socket: &Socket) -> bool {
+/// Whether the server closed because it refused the session, and what of it. The reason it gave is overwritten unread.
+fn closed_as_refused(socket: &Socket) -> Option<TransportFault> {
     let mut status: u16 = 0;
     let mut reason = [0u8; 123]; // the most a close frame can carry
     let mut length: u32 = 0;
@@ -530,7 +623,7 @@ fn closed_as_refused(socket: &Socket) -> bool {
     };
     reason.fill(0);
     std::hint::black_box(&reason);
-    error == 0 && refuses(status)
+    refusal(status).filter(|_| error == 0)
 }
 
 /// The reader thread: whole, bounded, strict UTF-8 messages to the owner until the first fault or close.
@@ -567,8 +660,8 @@ fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, 
                     }
                     None
                 }
-                Err(TransportFault::Closed) if takes_binary && closed_as_refused(socket) => {
-                    Some(TransportFault::Refused)
+                Err(TransportFault::Closed) if takes_binary => {
+                    Some(closed_as_refused(socket).unwrap_or(TransportFault::Closed))
                 }
                 Err(fault) => Some(fault),
             }
@@ -875,7 +968,9 @@ mod tests {
         let mut other = Assembly::new(8, false);
         assert_eq!(other.take(UTF8_FRAGMENT, b"{"), Ok(None));
         assert_eq!(other.take(UTF8_MESSAGE, b"}"), Ok(Some("{}".into())));
-        assert!(refuses(1007) && refuses(1008) && !refuses(1000) && !refuses(1011));
+        assert_eq!(refusal(1007), Some(TransportFault::BadValue));
+        assert_eq!(refusal(1008), Some(TransportFault::Refused));
+        assert!(refusal(1000).is_none() && refusal(1011).is_none());
     }
 
     #[test]

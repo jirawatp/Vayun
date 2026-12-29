@@ -23,7 +23,8 @@ const VERIFY: &str = "Run --doctor without VAYUN_NATIVE_DOCTOR to check runtime 
 const CLOUD_VOICE: &str = "Cloud voice: keys and speech models were not checked. It needs two models on this computer, the speech detector and the recognizer of spoken commands. Voice setup in Settings downloads both.";
 const INVALID_MODEL: &str = "Choose a valid provider and model in Settings → Models.";
 const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or set VAYUN_API_BASE.";
-const BAD_ADDRESS: &str = "Check the custom model server address. Use HTTPS outside this computer.";
+const BAD_ADDRESS: &str =
+    "Check the custom model server address. It starts with http:// or https:// and has no user name, password, ? or #.";
 
 #[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) fn selected(dir: &Path, value: Option<&OsStr>) -> bool {
@@ -65,8 +66,12 @@ pub(super) fn verify_driver(dir: &Path) -> bool {
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let problem = profile_problem(&input, |key| std::env::var_os(key));
+    let proxy = proxy_line(&input);
+    let open = open_line(&input);
     let evidence = Evidence::Native(package::native_files(dir), problem);
     let mut rows = evaluate(input, evidence, ping::send);
+    rows.extend(open);
+    rows.extend(proxy);
     if let Some(detail) = crate::native_agent::locator::diagnostic() {
         if let Some(local) = rows.iter_mut().find(|row| row.name == "local_model") {
             local.text.push(' ');
@@ -74,6 +79,56 @@ pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
         }
     }
     rows
+}
+
+/// The person's own model server is on another computer and gets everything unencrypted. Its address is not told.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+fn open_line(input: &Inputs<'_>) -> Option<Line> {
+    use crate::decision::{task_server, Reach};
+    let address = input.address.filter(|_| input.model.provider == "custom")?;
+    (task_server(address.trim())? == Reach::Open).then(|| {
+        line(
+            "model_address",
+            Status::Warn,
+            "Model server: its address is plain http on another computer. The key, requests and pictures cross the network unencrypted, and others on it can read and change them.".into(),
+            Some("Use an https:// address, or a server on this PC.".into()),
+        )
+    })
+}
+
+/// A proxy that hosted traffic passes, if one is set. Only where it is set is told, never its address or login.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+fn proxy_line(input: &Inputs<'_>) -> Option<Line> {
+    use crate::proxy::{report, trouble, Report, UNUSABLE};
+    let row = |status, text: String, fix: &str| line("proxy", status, text, (!fix.is_empty()).then(|| fix.into()));
+    Some(match report()? {
+        Report::Through { from, tls: false } => row(
+            Status::Ok,
+            format!("Proxy: hosted models, cloud voice and speech downloads pass the one in {from}. It sees which server they go to, not what is said."),
+            "",
+        ),
+        Report::Through { from, tls: true } => row(
+            Status::Warn,
+            format!("Proxy: hosted models and speech downloads pass the one in {from}. Cloud voice and realtime models cannot use its https:// address."),
+            "Set HTTPS_PROXY to the http:// address of the proxy if you use them.",
+        ),
+        Report::Unusable(from) => {
+            // A model on this PC works all the same.
+            let base = providers::find(&input.model.provider).and_then(|provider| provider.address.as_deref().or(input.address));
+            let url = base.and_then(|base| reqwest::Url::parse(base.trim()).ok());
+            let needed = url.is_some_and(|url| trouble(&url) == Some(UNUSABLE));
+            row(
+                if needed { Status::Missing } else { Status::Warn },
+                format!("Proxy: Vayun cannot use the one in {from}, so it reaches no hosted service."),
+                "Use an address such as http://proxy.example:8080. SOCKS is not supported. Write special characters of a password as percent codes, such as %40 for @.",
+            )
+        }
+        Report::Script => row(
+            Status::Warn,
+            "Proxy: Windows has a setup script for it, which Vayun does not run. Connections go direct.".into(),
+            "If this network needs a proxy, set HTTPS_PROXY to its address before you start Vayun.",
+        ),
+    })
 }
 
 // Check static prerequisites only. Matching a Private window and approving
@@ -331,6 +386,88 @@ pub(super) fn unknown_local() -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_is_named_by_where_it_is_set_and_an_unusable_one_stops_only_hosted_models() {
+        use crate::proxy::{tests::pretend, Manual};
+        let row = |model: &str, address: Option<&str>| {
+            let model = ModelRef::parse(model).unwrap();
+            proxy_line(&Inputs {
+                model: &model,
+                address,
+                key: None,
+                policy: None,
+                ping: false,
+            })
+        };
+        assert_eq!(row("openai/offline", None), None);
+        let here = pretend(
+            &[("HTTPS_PROXY", "http://someone:made-up-password@proxy.test:8080")],
+            Manual::default(),
+        );
+        let told = row("openai/offline", None).unwrap();
+        assert_eq!((told.name, told.status), ("proxy", Status::Ok));
+        assert!(told.text.contains("HTTPS_PROXY"));
+        for private in ["someone", "made-up-password", "proxy.test", "8080"] {
+            assert!(!format!("{told:?}").contains(private));
+        }
+        drop(here);
+        let here = pretend(
+            &[("ALL_PROXY", "socks5://user:made-up-password@proxy.test")],
+            Manual::default(),
+        );
+        for (model, address, status) in [
+            ("openai/offline", None, Status::Missing),
+            ("custom/offline", Some("https://models.test/v1"), Status::Missing),
+            ("custom/offline", Some("http://localhost:8100/v1"), Status::Warn),
+            ("ollama/offline", None, Status::Warn),
+        ] {
+            let told = row(model, address).unwrap();
+            assert_eq!(told.status, status, "{model}");
+            assert!(told.text.contains("ALL_PROXY") && told.fix.is_some());
+            assert!(!format!("{told:?}").contains("made-up"));
+        }
+        drop(here);
+        let script = Manual {
+            script: true,
+            ..Manual::default()
+        };
+        let _here = pretend(&[], script);
+        let told = row("openai/offline", None).unwrap();
+        assert_eq!(told.status, Status::Warn);
+        assert!(told.text.contains("setup script") && told.fix.unwrap().contains("HTTPS_PROXY"));
+    }
+
+    #[test]
+    fn an_unencrypted_model_server_is_named_without_its_address() {
+        let row = |model: &str, address| {
+            open_line(&Inputs {
+                model: &ModelRef::parse(model).unwrap(),
+                address,
+                key: Some(("synthetic-key", KeySource::Keychain)),
+                policy: None,
+                ping: false,
+            })
+        };
+        let told = row("custom/offline", Some(" http://models.test:8000/v1 ")).unwrap();
+        assert_eq!((told.name, told.status), ("model_address", Status::Warn));
+        for part in ["key", "requests", "pictures", "unencrypted"] {
+            assert!(told.text.contains(part), "{part}");
+        }
+        for private in ["models.test", "8000", "synthetic"] {
+            assert!(!format!("{told:?}").contains(private));
+        }
+        for (model, address) in [
+            ("custom/offline", Some("https://models.test/v1")),
+            ("custom/offline", Some("http://127.0.0.1:8000/v1")),
+            ("custom/offline", Some("http://user@models.test/v1")),
+            ("custom/offline", None),
+            // The address belongs to Custom alone.
+            ("openai/offline", Some("http://models.test:8000/v1")),
+        ] {
+            assert_eq!(row(model, address), None, "{model} {address:?}");
+        }
+    }
 
     #[cfg(all(windows, target_arch = "x86_64", not(feature = "native-runtime")))]
     #[test]

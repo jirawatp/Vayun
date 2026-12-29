@@ -88,8 +88,9 @@ $Reference = "$Work\reference"
 ### Phase 2
 
 Both sides are native packages. The original is the commit immediately before the first C# removal, and it stays the
-same through every fix. Build it in its own worktree with the command above (run `npm ci` and stage `native-deps-01`
-there first), and copy its `build\native-runtime-N` to `$Work\reference`. The end build comes from the commit that ends
+same through every fix: `1914c1e5168b2acd054f0b2a4dd48a9870348100`. It has every Phase 1 route in Rust, no Python in its native
+package, and the C# driver. Build it in its own worktree with the command above (run `npm ci` and stage
+`native-deps-01` there first), and copy its `build\native-runtime-N` to `$Work\reference`. The end build comes from the commit that ends
 the phase. If the standard installer uses the native package by then, the folder it is made from is still the right one.
 
 ## 3. Try one block

@@ -230,7 +230,11 @@ impl Recipient {
     pub(super) fn key_note(&self) -> &'static str {
         match self.reach {
             _ if self.metered => "",
-            cloud::Reach::Open => " Vayun sends no key there.",
+            cloud::Reach::Open => {
+                " If you set VAYUN_API_KEY, it goes to this address only. The address is plain http on another \
+                 computer: the key, this request and any picture cross the network unencrypted, and others on it \
+                 can read and change them."
+            }
             _ => " If you set VAYUN_API_KEY, it goes to this address only.",
         }
     }
@@ -400,9 +404,8 @@ fn client(destination: &Destination) -> Result<Client, &'static str> {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
     ];
-    Client::builder()
+    crate::proxy::honour(Client::builder())
         .resolve_to_addrs("localhost", &addresses)
-        .no_proxy()
         .redirect(redirect::Policy::none())
         .retry(retry::never())
         .connect_timeout(connection_budget(destination))
