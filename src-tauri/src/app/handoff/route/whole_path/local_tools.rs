@@ -14,7 +14,7 @@ const CELL: &str = "the lit cell";
 
 /// The word of the form is where it is painted. The block of the game is
 /// wherever its colour is, and otherwise nothing stands out.
-fn eye(pixels: &[u8], size: [u32; 2], what: &str, view: [u32; 4]) -> Option<Located> {
+pub(super) fn eye(pixels: &[u8], size: [u32; 2], what: &str, view: [u32; 4]) -> Option<Located> {
     let [x, y] = if what == CELL {
         let first = pixels.as_chunks().0.iter().position(|pixel| *pixel == LIT);
         let Some(first) = first else {

@@ -234,6 +234,53 @@ fn a_driver_that_nobody_used_ends_with_a_no_and_with_a_stop() {
     }
 }
 
+/// A search has a driver of its own, so the one of the task steps aside. The next one of the task is up before the
+/// person said yes to the picture that it takes.
+#[test]
+fn the_look_after_a_local_tool_waits_for_no_driver() {
+    let Some((mut world, tally)) = open(|_, _| {}) else {
+        return;
+    };
+    EYE.set(Some(local_tools::eye));
+    let answers = [
+        world.act("read", json!({})),
+        json!({"locate":{"app":world.app.app,"description":"Open"}}),
+        json!({"done":"It is there."}),
+    ];
+    let (before, tally) = world.again(|world| {
+        let server = world.model(&answers);
+        world.app.ask("elements 1");
+        tally::take(&tally);
+        world.page(&start("Open my notes"));
+        let until_the_answer = [
+            ("plan", FORM),
+            ("Capture", FORM),
+            ("GUI-Actor", FORM),
+            ("Capture the foreground window", FORM),
+            ("Send this answer", FORM),
+        ];
+        world.agree(&mut None, &until_the_answer)?;
+        let question = world.event(&mut None)?.ok_or("no question")?;
+        let end = Instant::now() + Duration::from_secs(10);
+        while tally.lock().unwrap().lines.last() != Some(&"hello") {
+            assert!(Instant::now() < end, "nobody made a driver ready");
+            sleep(Duration::from_millis(10));
+        }
+        let before = tally.lock().unwrap().lines.clone();
+        world.page(&json!({"dir":"command","type":"answer","task":"t","id":question["id"],"allow":true}).to_string());
+        world.finished(&[])?;
+        server.join().unwrap();
+        Ok((before, tally::take(&tally)))
+    });
+    say("search", &tally);
+    assert!(before.ends_with(&["finish", "start foreground", "hello"]), "{before:?}");
+    assert_eq!(tally.starts(), 3, "{:?}", tally.lines);
+    assert!(tally.lines.starts_with(&before) && tally.all_ended());
+}
+
+/// Short, because the other tests wait for the display meanwhile.
+const LOOK: Duration = Duration::from_secs(1);
+
 #[test]
 fn an_open_question_and_a_pause() {
     let Some((mut world, tally)) = open(|_, _| {}) else {
@@ -248,17 +295,17 @@ fn an_open_question_and_a_pause() {
         world.call(client, "act", &code("read(view=\"image\")"), &[("image", FORM)])?;
         tally::take(&tally);
         // Nothing to do for the task: the other agent thinks.
-        sleep(Duration::from_secs(2));
+        sleep(LOOK);
         let thinking = tally::take(&tally);
         client.as_mut().unwrap().call("act", &code("click(at=(50, 70))"));
         world.event(client)?.ok_or("no question")?;
         tally::take(&tally);
-        sleep(Duration::from_secs(2));
+        sleep(LOOK);
         let asked = tally::take(&tally);
         world.page(r#"{"dir":"command","type":"pause","task":"t"}"#);
         sleep(Duration::from_millis(100));
         tally::take(&tally);
-        sleep(Duration::from_secs(2));
+        sleep(LOOK);
         Ok((asked, tally::take(&tally), thinking))
     });
     let wakes = |name, tally: &Tally| {
@@ -269,5 +316,5 @@ fn an_open_question_and_a_pause() {
     assert_eq!(wakes("open question", &asked), 0);
     assert_eq!(wakes("pause", &paused), 0);
     // Four looks a second at the person's own input. They stay: a touch pauses the task.
-    assert!((1..=9).contains(&wakes("the other agent thinks", &thinking)));
+    assert!((1..=5).contains(&wakes("the other agent thinks", &thinking)));
 }

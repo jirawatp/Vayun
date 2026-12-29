@@ -2318,6 +2318,9 @@ impl<F: Fn(String)> Engine<F> {
             };
             return self.execute(task, op, cancelled);
         }
+        if read && forward.is_none() {
+            self.start_ahead();
+        }
         #[cfg(windows)]
         let screen = match self.screen_question(task, step, &data) {
             Some(Err(reason)) => return self.not_sent(task, id.as_deref(), reason, cancelled),

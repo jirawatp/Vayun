@@ -29,7 +29,15 @@ impl<F: Fn(String)> Engine<F> {
             Route::PlannerConsent(..) => true,
             _ => false,
         };
-        if uses_one && !self.fake {
+        if uses_one {
+            self.start_ahead();
+        }
+    }
+
+    /// Also for a task that looks again after its driver went: one of the local tools took its place, or the person
+    /// waited too long. It is on its way while they read the question about the next look.
+    pub(super) fn start_ahead(&mut self) {
+        if !self.fake {
             let side = self.side();
             (self.warm)(&mut self.desktop, self.door, side);
         }
