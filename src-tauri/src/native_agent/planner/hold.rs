@@ -6,6 +6,9 @@ use super::*;
 
 const UNSURE: &str = "Interrupted. The input may already have been sent. Do not repeat it. Check the window first.";
 const UNREAD: &str = "Interrupted before the result was read. Check the window first.";
+/// For the model, whose answer proposed nothing.
+const NOT_USED: &str =
+    "Not used, and nothing was done. It was not one JSON object as the rules describe. Answer with that object alone.";
 
 #[derive(Default)]
 pub(super) struct Held {
@@ -15,6 +18,8 @@ pub(super) struct Held {
     pub(super) sent: bool,
     // A request was cut since the person last agreed to one.
     cut: bool,
+    /// Its answer proposed nothing at all.
+    pub(super) garbled: bool,
     /// When the last request left and how long it took, until the session has written it down.
     pub(super) call: Option<(Instant, Duration)>,
     // The approved step that began, so it never passes for a proposal.
@@ -53,6 +58,29 @@ impl Planner {
              left. ",
             self.remaining
         ))
+    }
+
+    /// The model answered, but proposed nothing, and nothing was done. The bridge told its models so and went on, so
+    /// this does too: from a new look at the app, or after a new yes if there was none yet. The request counts. None
+    /// for everything else, also for a step that is not allowed: that ends the task.
+    pub(in crate::native_agent) fn answer_again(&mut self) -> Option<Resumed> {
+        if self.dry || !std::mem::take(&mut self.held.garbled) {
+            return None;
+        }
+        let cut = self.held.cut;
+        self.cut_off();
+        self.held.cut = cut;
+        let next = self.resume().ok()?;
+        self.conversation.unused = Some(NOT_USED);
+        Some(next)
+    }
+
+    /// Said before the question that lets the model be asked again after such an answer.
+    pub(in crate::native_agent) fn unused_note(&self) -> String {
+        format!(
+            "Vayun could not use the model's last answer. It counts, so {} of {MAX_TURNS} requests are left. ",
+            self.remaining
+        )
     }
 
     pub(in crate::native_agent) fn ask_agreed(&mut self) {

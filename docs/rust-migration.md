@@ -1816,13 +1816,21 @@ interface and JSON output. See [destinations and data](privacy.md#optional-rust-
 
 One worker owns the request, deadline and action history. The budget is
 40 turns, 90 seconds per turn, 15 minutes of model and driver time per plan and
-4 KiB per answer. A reply with its thinking can have 256 KiB. The numbers in the
+4000 bytes for the words of a final answer. A reply with its thinking can have 256 KiB. The numbers in the
 questions come from [one file](../src-tauri/src/native_agent/planner/limits.rs).
 The connection timeout is 3 seconds for loopback and 15 seconds for
 hosted HTTPS, within the same turn. A denial (403) and missing resource
 (404) produce separate fixed messages. Provider error bodies stay out
 of task events. A text-only task may finish without a desktop action.
-Each reply must contain one proposal or a final answer. The driver requires
+Each reply must contain one proposal or a final answer. A step that is not
+allowed ends the task. An answer that proposes nothing, such as plain words or
+a broken object, does not. Nothing is done, the model is told so with its next
+request, and Vayun asks before it looks at the app again. If nothing was looked
+at yet, it asks before the model is asked again. The fourth such answer or
+refused step in a row ends the task, and each request counts. A guide looks
+again within the yes for its looks. A dry run ends. A text that is too long to
+show in one question goes back to the model with the reason in the same way.
+The driver requires
 a fresh read of the named app for input. A later read is mandatory before
 another input or a final answer. Changing providers or the active task
 key, enabling Private mode or disabling MCP cancels the cloud task. There is no automatic

@@ -170,7 +170,7 @@ pub(super) fn exchange(
     link.close();
     window.check()?;
     // The same parser and key check as for every hosted answer. The engine still asks before each step.
-    cloud::protected_turn(&result?, Some(protected), &expect)
+    cloud::answered(&result?, Some(protected), &expect)
 }
 
 #[cfg(test)]

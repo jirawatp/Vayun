@@ -18,7 +18,12 @@ pub(crate) const RECAP_BYTES: usize = REQUEST_BYTES + 4 * 1024;
 /// Time for the model and the driver to work. A waiting question does not use it, see `Clock`.
 pub(in crate::native_agent) const TASK_TIME: Duration = Duration::from_secs(900);
 pub(super) const TURN_TIME: Duration = Duration::from_secs(90);
-/// A whole reply. Thinking comes with it and is dropped, the answer itself has its own 4096 bytes.
+/// The final answer in UTF-8, where a Thai or Chinese letter takes three bytes. With the room that `RECAP_BYTES` leaves
+/// for a result, a follow-up can always repeat it.
+pub(super) const ANSWER_BYTES: usize = 4000;
+/// One answer as JSON. The longest text of a step fits, so a text that is too long for its question is told as such.
+pub(super) const STEP_BYTES: usize = 16 * 1024;
+/// A whole reply. Thinking comes with it and is dropped, the answer itself has the two limits above.
 pub(super) const MAX_BODY: usize = 256 * 1024;
 /// An error's text is only matched against known phrases.
 pub(super) const MAX_REFUSAL: usize = 16 * 1024;

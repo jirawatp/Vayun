@@ -237,7 +237,7 @@ impl Route {
             super::content(bytes)
         }
         .ok_or(INVALID)?;
-        protected_turn(&content, protected, expect)
+        answered(&content, protected, expect)
     }
 }
 
@@ -249,6 +249,14 @@ fn holds(value: &Value, protected: &str) -> bool {
             .iter()
             .any(|(name, item)| name.contains(protected) || holds(item, protected)),
         _ => false,
+    }
+}
+
+/// An answer as `protected_turn` reads it, or that it proposes nothing at all.
+pub(super) fn answered(content: &str, protected: Option<&str>, expect: &Expect) -> Result<Turn, &'static str> {
+    match protected_turn(content, protected, expect) {
+        Err(INVALID) if protected.is_none_or(|key| !content.contains(key)) => super::nothing(content).ok_or(INVALID),
+        turn => turn,
     }
 }
 
@@ -288,7 +296,7 @@ fn anthropic(bytes: &[u8]) -> Option<String> {
     if blocks.next().is_some() || block["type"] != "text" || !super::text_only(block) {
         return None;
     }
-    block["text"].as_str().map(str::to_owned)
+    block["text"].as_str().map(|text| super::bare(text).to_owned())
 }
 
 #[cfg(all(test, windows, feature = "native-runtime"))]

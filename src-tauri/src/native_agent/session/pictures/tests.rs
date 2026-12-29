@@ -22,6 +22,7 @@ const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 
 pub(in crate::native_agent::session) type Script = Vec<Result<&'static str, &'static str>>;
 
+mod answers;
 pub(in crate::native_agent::session) mod beside;
 mod dry;
 mod label;

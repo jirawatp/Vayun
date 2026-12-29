@@ -57,7 +57,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use limits::{Clock, HISTORY, HISTORY_BYTES, MAX_BODY, MAX_REFUSAL, MAX_TURNS, REPLY_TOKENS, REQUEST_BYTES, TURN_TIME};
+use limits::{
+    Clock, ANSWER_BYTES, HISTORY, HISTORY_BYTES, MAX_BODY, MAX_REFUSAL, MAX_TURNS, REPLY_TOKENS, REQUEST_BYTES,
+    STEP_BYTES, TURN_TIME,
+};
 
 use super::session::interrupted;
 use crate::{
@@ -119,6 +122,8 @@ pub(super) enum Turn {
     Batch(crate::mcp_native::VisualBatch),
     // Local queue state only, never a model response or driver operation.
     Waiting,
+    /// The answer proposed nothing at all, see `garbled`. It never leaves the planner.
+    Garbled,
     Done(String),
 }
 
@@ -723,6 +728,7 @@ impl Planner {
         let remaining = std::mem::take(&mut self.remaining);
         self.titled = None;
         (self.held.before, self.held.sent, self.held.begun) = (remaining, false, None);
+        self.held.garbled = false;
         let now = Instant::now();
         self.clock.release(now);
         let (budget, late) = self.clock.turn(now);
@@ -965,6 +971,10 @@ impl Planner {
         #[cfg(all(windows, feature = "native-runtime"))]
         let remaining = self.settle(remaining);
         let mut turn = match turn? {
+            Turn::Garbled => {
+                self.held.garbled = true;
+                return Err(INVALID);
+            }
             Turn::Titled(action, title) => {
                 self.titled = Some((action.clone(), title));
                 Turn::Action(action)
@@ -1138,7 +1148,36 @@ async fn ask(
         Some(expect) => decode_with(&bytes, |content| expect.read(content)),
         None => decode_local(&bytes, frame),
     }
+    .or_else(|| content(&bytes).and_then(|content| nothing(&content)))
     .ok_or(INVALID)
+}
+
+fn nothing(content: &str) -> Option<Turn> {
+    garbled(content).then_some(Turn::Garbled)
+}
+
+/// Whether an answer proposes nothing at all: words, a broken object, or fields that no answer has here. An answer that
+/// proposes what is not allowed is none of these, and one that can be read in two ways neither. Those end the task.
+fn garbled(content: &str) -> bool {
+    const KNOWN: [&str; 9] = [
+        "action",
+        "app",
+        "done",
+        "locate",
+        "locate_for_plan",
+        "plan",
+        "run_plan",
+        "step",
+        "watch_and_click",
+    ];
+    if content.len() > STEP_BYTES {
+        return false;
+    }
+    match parse_json(content.as_bytes()) {
+        Some(Value::Object(fields)) => fields.is_empty() || fields.keys().any(|name| !KNOWN.contains(&name.as_str())),
+        Some(_) => true,
+        None => serde_json::from_str::<serde::de::IgnoredAny>(content).is_err(),
+    }
 }
 
 async fn local(request: reqwest::RequestBuilder, cancelled: &AtomicBool) -> Result<Vec<u8>, &'static str> {
@@ -1198,7 +1237,7 @@ fn decode(bytes: &[u8]) -> Option<Turn> {
 fn decode_local(bytes: &[u8], frame: Option<visual::Frame>) -> Option<Turn> {
     let Some(frame) = frame else { return decode(bytes) };
     decode_with(bytes, |text| {
-        (text.len() <= 8192)
+        (text.len() <= STEP_BYTES)
             .then(|| parse_json(text.as_bytes()))
             .flatten()
             .and_then(|root| framed(root, text.len(), &frame))
@@ -1247,7 +1286,20 @@ fn content(bytes: &[u8]) -> Option<String> {
     {
         return None;
     }
-    message["content"].as_str().map(str::to_owned)
+    message["content"].as_str().map(|text| bare(text).to_owned())
+}
+
+/// Some models put their one object into a Markdown code block, whatever the rules say. Only the block around the
+/// whole answer is taken off. Words before or after it still make the answer no JSON.
+fn bare(answer: &str) -> &str {
+    let inside = answer
+        .trim()
+        .strip_prefix("```")
+        .and_then(|text| text.strip_suffix("```"));
+    match inside {
+        Some(text) => text.strip_prefix("json").unwrap_or(text).trim(),
+        None => answer,
+    }
 }
 
 fn proposal(content: &str) -> Option<Turn> {
@@ -1255,14 +1307,14 @@ fn proposal(content: &str) -> Option<Turn> {
 }
 
 fn proposal_with(content: &str, allowed: impl FnOnce(&Value) -> bool) -> Option<Turn> {
-    if content.len() > 4096 {
+    if content.len() > STEP_BYTES {
         return None;
     }
     proposal_value(parse_json(content.as_bytes())?, content.len(), allowed)
 }
 
 fn proposal_value(mut step: Value, len: usize, allowed: impl FnOnce(&Value) -> bool) -> Option<Turn> {
-    if len > 4096 {
+    if len > STEP_BYTES {
         return None;
     }
     let map = step.as_object_mut()?;
@@ -1286,7 +1338,7 @@ fn proposal_value(mut step: Value, len: usize, allowed: impl FnOnce(&Value) -> b
         });
     }
     let text = map.get("done")?.as_str()?;
-    plain(text, 1024).then(|| Turn::Done(text.trim().to_owned()))
+    plain(text, ANSWER_BYTES).then(|| Turn::Done(text.trim().to_owned()))
 }
 
 fn plain(text: &str, max: usize) -> bool {
@@ -1399,6 +1451,8 @@ struct Conversation {
     /// They go with each picture instead, if the app names any.
     numbers: bool,
     list: Option<WindowList>,
+    /// What the next request says of an answer that could not be used.
+    unused: Option<&'static str>,
 }
 
 pub(crate) fn preview_goal(goal: &str) -> bool {
@@ -1421,6 +1475,7 @@ impl Conversation {
             lists: false,
             numbers: false,
             list: None,
+            unused: None,
         })
     }
 
@@ -1482,6 +1537,9 @@ impl Conversation {
             json!({"goal":self.goal, "recent_steps":self.recent().into_iter().map(told).collect::<Vec<_>>()});
         if let Some(list) = &self.list {
             input["window"] = json!(list.text());
+        }
+        if let Some(why) = self.unused.take() {
+            input["last_answer"] = json!(why);
         }
         if let Some(app) = &self.private_app {
             input["private_app"] = json!(app);

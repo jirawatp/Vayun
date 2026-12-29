@@ -203,7 +203,7 @@ fn exchange(
     }
     // Run the exact same parser and secret checks as hosted chat. The
     // planner still verifies read-before-input and the engine gates actions.
-    cloud::protected_turn(&reply.text, Some(protected), &expect)
+    cloud::answered(&reply.text, Some(protected), &expect)
 }
 
 #[cfg(test)]

@@ -695,7 +695,8 @@ window was read yet, asks again to send the same data and says how many
 requests are left. If a step could have sent input when it was cut, the model
 is told not to repeat it. If a step was refused before any input, the model
 gets the reason in fixed words and may propose a new read, at most three
-times in a row.
+times in a row. The same goes for an answer of the model that proposes nothing:
+its next request says so in fixed words, and nothing of that answer is kept.
 
 A change you type or say while a bar task runs is shown in full in a new
 question that names the model. It reaches the model only after you allow it,

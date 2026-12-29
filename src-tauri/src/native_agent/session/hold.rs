@@ -385,6 +385,31 @@ impl<F: Fn(String)> Engine<F> {
         true
     }
 
+    /// The model could not go on. If its answer only proposed nothing, it may answer again, a few times in a row. The
+    /// person sees why, and nothing is read or sent without the usual question.
+    pub(super) fn unused_answer(&mut self, task: &mut Task, reason: &'static str, cancelled: &Arc<AtomicBool>) -> bool {
+        let next = match &mut task.route {
+            Route::Model(planner) if task.refusals < REFUSALS => {
+                planner.answer_again().map(|next| (next, planner.unused_note()))
+            }
+            _ => None,
+        };
+        let Some((next, note)) = next else {
+            self.end(task, reason);
+            return false;
+        };
+        self.invalidate(task);
+        task.refusals += 1;
+        match next {
+            Resumed::Read(_) => task.refused = Some(reason),
+            Resumed::Ask => task.cut_note = Some(note),
+        }
+        let keep = self.look_again(task, next, cancelled);
+        // A look that a guide may take without a question has nobody to tell.
+        task.refused = None;
+        keep
+    }
+
     /// A step was cut before the desktop got it. Only a model may choose again.
     pub(super) fn cut_short(
         &mut self,
