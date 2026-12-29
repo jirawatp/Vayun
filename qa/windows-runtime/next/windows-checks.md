@@ -10,6 +10,7 @@
 - [ส่วนที่ 2 ความปลอดภัย](#ส่วนที่-2-ความปลอดภัย)
 - [ส่วนที่ 3 ตรวจทีละเรื่อง](#ส่วนที่-3-ตรวจทีละเรื่อง)
 - [ส่วนที่ 4 การวัด](#ส่วนที่-4-การวัด)
+- [นอก Windows](#นอก-windows)
 
 ## ช่วงแรก 15 ข้อ
 
@@ -138,6 +139,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
   ```
 
 - **ต้องได้** clippy ไม่มีคำเตือน เทสขึ้น `test result: ok` (ชุด `--lib` บน Wine ผ่าน 2,461 ข้าม 24 จำนวนต่างได้เล็กน้อย)
+  `curl_that_cannot_fetch_is_a_network_error_with_its_exit_code` ในชุด `update` ผ่านด้วย ข้อนี้ผ่านบน Wine ไม่ได้เพราะที่นั่นไม่มี `curl.exe`
   เทสของไดรเวอร์เขียนว่า `SKIPPED` และเคอร์เซอร์ไม่ขยับ
 - **ถ้าไม่ได้** เทสที่ผ่านบน Wine แต่ตกที่นี่คือจุดที่ Windows ต่างไป ให้จดชื่อเทส
   ถ้าเคอร์เซอร์ขยับให้หยุดทันที แปลว่าตัวกันไม่ให้เทสใช้จอของคุณเสีย
@@ -146,13 +148,15 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 ขออนุญาต: ไม่ต้อง
 
-- **ทำ** รันสามชุดนี้แยกจากข้อ B2 เพื่อให้เห็นข้อความของเทส
+- **ทำ** รันสี่ชุดนี้แยกจากข้อ B2 เพื่อให้เห็นข้อความของเทส ชุดสุดท้ายรันในหน้าต่างที่เปิดด้วย Run as administrator หรือเปิด Developer Mode ไว้
+  เพราะ Windows ให้บัญชีทั่วไปทำลิงก์ไปที่ไฟล์ไม่ได้
 
   ```powershell
   $Lib = 'test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--lib'
   cargo @Lib native_voice::transport -- --test-threads=1 --nocapture
   cargo @Lib picture::tests -- --test-threads=1 --nocapture
   cargo @Lib voice::windows -- --test-threads=1 --nocapture
+  cargo @Lib valid_contents_through_links -- --nocapture
   ```
 
 - **ต้องได้** ผ่านหมด และไม่มีบรรทัดที่ขึ้นต้นว่า `Not checked`
@@ -161,6 +165,8 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
   - `transport::proxied` หรือ `transport::tunnel` ตก: Windows รุ่นนี้อาจให้พร็อกซีเห็นคีย์ แอปจะไม่ต่อเสียงผ่านพร็อกซีเอง ให้จดรุ่น Windows
   - `picture::tests` ตก: ตัวบีบ JPEG ของ Windows ให้ผลต่างไป ภาพที่ส่งให้โมเดลอาจใหญ่เกินหรือเสีย
   - `voice::windows` ขึ้น `Not checked: this Windows has no Voice Capture DSP.` เครื่องนี้ไม่มีตัวตัดเสียงสะท้อน เสียงบนคลาวด์จะเปิดไม่ได้
+  - `valid_contents_through_links` ตก: แอปอาจยอมรับไฟล์ของแพ็กเกจที่เป็นลิงก์ไปที่อื่น อย่าติดตั้ง
+    ถ้าผ่านแต่ขึ้น `Not checked` หน้าต่างนี้ไม่มีสิทธิ์ทำลิงก์ ให้รันใหม่ด้วยสิทธิ์ข้างบน
 
 ### B4 เทสของสคริปต์แพ็กเกจ
 
@@ -300,6 +306,16 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
   เปิด `vayun.exe` ในนั้นแล้วสั่งงานสมมติหนึ่งครั้ง
 - **ต้องได้** มีป้าย **Offline demo** มีคำถามสองครั้ง ตอบ **Allow** แล้วเล่นสี่ขั้นตอน เมาส์จริงไม่ขยับ
 - **ถ้าไม่ได้** ตัวแจกสำหรับลองเล่นใช้ไม่ได้ แต่ไม่กระทบแอปจริง
+
+### B14 เทสทั้งชุดบนเครื่องของ GitHub
+
+ขออนุญาต: เน็ต (branch ต้องอยู่บน GitHub แล้ว)
+
+- **ทำ** สั่ง `gh workflow run tests.yml --ref <ชื่อ branch>` วิธีนี้ไม่ต้องเปิด PR และรันทุกงานใน `tests.yml`
+  PR ที่ยังเป็น draft จะข้ามงานเหล่านี้
+- **ต้องได้** `core`, `core-windows` และ `package-windows` เขียว สามงานนี้เปลี่ยนไปในรอบ 22 และยังไม่เคยรันบน GitHub
+- **ถ้าไม่ได้** `core` ตก: PR จะรวมเข้า `main` ไม่ได้ `core-windows` ตก: เทียบชื่อเทสกับ B2
+  `package-windows` ตก: เทียบกับ B4 งานนี้รันสคริปต์ใน Windows PowerShell 5.1 ด้วย
 
 ## ส่วนที่ 2 ความปลอดภัย
 
@@ -1126,7 +1142,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: แก้เครื่อง
 
 - **ทำ** ถอนจาก Settings > Apps แล้วดู `%LOCALAPPDATA%\Vayun`, `%APPDATA%\com.jirawatp.vayun` และ Credential Manager
-- **ต้องได้** โฟลเดอร์แอปหาย ที่เหลือคือการตั้งค่าและประวัติใน `%APPDATA%\com.jirawatp.vayun` (หายด้วยถ้าติ๊ก Delete the application data),
+- **ต้องได้** โฟลเดอร์แอปหาย (ถ้าไฟล์ `.py` หรือไดรเวอร์ C# ของรุ่นเก่าถูกล็อกตอนลงทับครั้งสุดท้าย ไฟล์นั้นยังเหลือ ให้ลบโฟลเดอร์เอง) ที่เหลือคือการตั้งค่าและประวัติใน `%APPDATA%\com.jirawatp.vayun` (หายด้วยถ้าติ๊ก Delete the application data),
   คีย์ใน Credential Manager ไฟล์เสียงใน `%USERPROFILE%\.cache\vayun\voice` และไฟล์โมเดลในแคชของ Hugging Face
 - **ถ้าไม่ได้** จดสิ่งที่เหลือ โดยเฉพาะโปรแกรมที่รันได้
 
@@ -1216,9 +1232,10 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 ### X4 วัดเต็ม Phase 2
 
-ขออนุญาต: ไม่ต้อง (ราว 4.3 ชั่วโมง)
+ขออนุญาต: เน็ต (สร้างรุ่นเก่า) การวัดใช้ราว 4.3 ชั่วโมง
 
-- **ทำ** ใช้รุ่นต้น `1914c1e5168b2acd054f0b2a4dd48a9870348100` กับ `build\native-deps-01` ชุดเดิมที่ยังมีไดรเวอร์ C# แล้วทำเหมือน X3 โดยใช้ `$Phase = 2`
+- **ทำ** สร้างรุ่นต้น `1914c1e5168b2acd054f0b2a4dd48a9870348100` ตามหัวข้อ [Phase 2](../phase-bench.md#phase-2) ด้วย `build\native-deps-01` ชุดเดิมที่ยังมีไดรเวอร์ C#
+  แล้วทำเหมือน X3 โดยใช้ `$Phase = 2`
 - **ต้องได้** จบด้วย 0 รวมงาน `driver-pipe`
 - **ถ้าไม่ได้** ดูแถวที่แย่ลง แล้วทำต่อตาม [optimize.md](optimize.md)
 
@@ -1241,6 +1258,16 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 - **ต้องได้** มีตัวเลขครบ
 - **ถ้าไม่ได้** ใส่ `ไม่ได้รัน` อย่าใส่ค่าประมาณ
+
+## นอก Windows
+
+### O1 เทส Rust บน Mac
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** บน Mac จริง รัน `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib`
+- **ต้องได้** คอมไพล์ได้และผ่านหมด ในรอบ 22 ส่วนนี้ตรวจแค่ว่าคอมไพล์ผ่านสำหรับ Mac รุ่น Apple silicon ไม่เคยรัน
+- **ถ้าไม่ได้** ไม่มีงานไหนบน GitHub คอมไพล์เทส Rust ของ Mac จึงไม่มีที่อื่นบอก ให้จดชื่อเทสหรือ error
 
 ## ที่มาของรายการ
 
