@@ -229,7 +229,7 @@ The [session](../src-tauri/src/native_agent/session.rs) compares that name with 
 and once more before the driver gets it. The driver compares it with the window. `private_drive::allowed`, which also
 checks Private Drive, is the one rule for all of them. The planner refuses a plan that has a step for another app.
 Such a task has no saved notes, no saved conversation, no checked plans and no list of apps. Changing the picked app
-or the mode ends it, as with every worker.
+or Private mode ends it, as with every worker.
 
 ### Work without pictures
 
@@ -1153,7 +1153,7 @@ Ollama or LM Studio task model. For a Private task a hosted model works as well.
   Act shares approved pictures with a model that accepts images and the
   [controls as text](#work-without-pictures) with any other. Guide shares one such list and sends no input. A hosted
   model that accepts images gets a picture in Guide too.
-  Dry run looks at no window. Changing the scope, the mode or an input
+  Dry run looks at no window. Changing the scope or an input
   setting retires the task. A change of the request in mid-task keeps the
   same app and asks again. A follow-up in the same mode asks before it shares the previous
   request and summary. No stream, notes, batch or realtime model may enter
@@ -1601,7 +1601,8 @@ The core checks the original task type, goal and mode before admitting the
 reply. It discards queued starts from a previous MCP session. A JSON flag
 from the overlay or model cannot select this worker. An idle `set_mode`
 before a follow-up no longer starts a process. An active task keeps its
-worker. No interrupted request or input is retried.
+worker and its mode. A `set_mode` that comes while it runs is for the next one:
+it takes back no question and cancels no step. No interrupted request or input is retried.
 
 On Windows builds with `native-drive`, leave `VAYUN_NATIVE_AGENT` and
 `VAYUN_TASK_POLICY` unset. MCP must be enabled. Private mode, background
@@ -1667,8 +1668,8 @@ also use the [checked plan subset](#checked-plans-on-the-windows-bar).
 The local model can propose a plan after an approved foreground image.
 Vayun asks locally for each check and input, including when the client
 supports forms. The client receives task status and the summary. The
-approval text, OCR rows and comparison pixels stay local. Changing mode or
-entering Private mode ends the task. A pause or a changed input setting
+approval text, OCR rows and comparison pixels stay local.
+Entering Private mode ends the task. A pause or a changed input setting
 discards the pending plan and waits for Resume. Neither an MCP field nor a planner reply
 can enable this worker or supply an existing approval.
 

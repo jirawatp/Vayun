@@ -94,7 +94,6 @@ fn text_handoff_denies_other_origins_extra_fields_and_replayed_authority() {
     for mut change in [
         json!({"type":"private_mode","on":true}),
         json!({"type":"input_settings","pause_on_input":false}),
-        json!({"type":"set_mode","mode":"act"}),
         json!({"type":"follow_up","steer":true,"task":"t","text":"change"}),
         json!({"type":"set_live_voice","on":true}),
         json!({"type":"answer","task":"t","allow":true,"edit":"changed"}),
@@ -102,6 +101,8 @@ fn text_handoff_denies_other_origins_extra_fields_and_replayed_authority() {
         let mut e = worker(&events);
         e.accept(start("guide"), &flag);
         let prompt = events.take().pop().unwrap();
+        e.accept(json!({"dir":"command","type":"set_mode","mode":"act"}), &flag);
+        assert!(events.take().is_empty() && e.task.is_some());
         change["dir"] = json!("command");
         if change["type"] == "answer" {
             change["id"] = prompt["id"].clone();

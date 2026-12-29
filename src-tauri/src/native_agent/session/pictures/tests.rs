@@ -24,6 +24,7 @@ type Script = Vec<Result<&'static str, &'static str>>;
 
 mod beside;
 mod lists;
+mod modes;
 mod scoped;
 mod tools;
 

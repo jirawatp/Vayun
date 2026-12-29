@@ -330,10 +330,9 @@ fn a_control_in_the_mailbox_stops_the_looking_and_going_on_asks_again() {
 }
 
 #[test]
-fn private_mode_a_new_mode_and_a_change_end_the_looking() {
+fn private_mode_and_a_change_end_the_looking_and_a_mode_does_not() {
     for (command, last) in [
         (json!({"dir":"command","type":"private_mode","on":true}), "failed"),
-        (json!({"dir":"command","type":"set_mode","mode":"act"}), "failed"),
         (
             json!({"dir":"command","type":"input_settings","pause_on_input":true,"confirm_risky":true,"confirm_all":true}),
             "paused",
@@ -346,6 +345,8 @@ fn private_mode_a_new_mode_and_a_change_end_the_looking() {
         let events = Events::default();
         let mut e = engine(&events);
         circled(&mut e, &events);
+        e.accept(json!({"dir":"command","type":"set_mode","mode":"act"}), &token());
+        assert!(e.walking() && events.take().is_empty());
         e.accept(command, &token());
         let trace = events.take();
         assert_eq!(trace.last().unwrap()["type"], last);

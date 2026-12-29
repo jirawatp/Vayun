@@ -275,7 +275,6 @@ fn a_hold_that_starts_and_ends_around_the_first_question_does_not_lose_it() {
 fn private_mode_or_a_setting_while_the_task_waits_asks_nothing() {
     for (command, end) in [
         (json!({"type":"private_mode","on":true}), "failed"),
-        (json!({"type":"set_mode","mode":"dry"}), "failed"),
         (json!({"type":"input_settings","pause_on_input":true}), "paused"),
     ] {
         let (mut check, heard) = begun();

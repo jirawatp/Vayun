@@ -21,7 +21,7 @@ fn busy(case: &mut Case) {
     });
 }
 
-fn start(case: &mut Case, background: Option<bool>) -> Vec<Value> {
+pub(super) fn start(case: &mut Case, background: Option<bool>) -> Vec<Value> {
     let mut start = json!({"type":"start","text":"Save the note","mode":"act","ui":["confirm_picture"]});
     if let Some(on) = background {
         start["background"] = json!(on);
@@ -30,7 +30,7 @@ fn start(case: &mut Case, background: Option<bool>) -> Vec<Value> {
 }
 
 /// Says yes until there is no question. Every event, in order.
-fn agree(case: &mut Case, mut events: Vec<Value>) -> Vec<Value> {
+pub(super) fn agree(case: &mut Case, mut events: Vec<Value>) -> Vec<Value> {
     let mut all = Vec::new();
     loop {
         assert!(all.len() < 200);

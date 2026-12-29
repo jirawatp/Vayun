@@ -70,7 +70,7 @@ const PLAIN: [(&str, &str); 2] = [("--local-preview", "guide"), ("--local-act", 
 #[test]
 fn a_confined_text_task_names_its_app_and_ends_on_any_change_of_scope() {
     for (flag, mode) in PLAIN {
-        for control in ["set_mode", "private_mode", "input_settings"] {
+        for control in ["private_mode", "input_settings"] {
             let launch = worker(flag);
             assert!(launch.args[1].starts_with("--private-") && launch.args[2] == APP);
             let events = Events::default();
@@ -92,6 +92,7 @@ fn a_confined_text_task_names_its_app_and_ends_on_any_change_of_scope() {
             assert!(question.starts_with("The task now also says: “Open Mail”."));
             assert!(question.contains(&format!("Private mode: only the selected app “{APP}” is used, and its name goes along.")));
             assert!(question.contains(if mode == "act" { "No screenshots" } else { "No input" }));
+            assert!(send(&mut e, &events, json!({"dir":"command","type":"set_mode","mode":"dry"})).is_empty());
             assert!(e.within_scope(&json!({"version":1,"kind":"read","app":APP,"view":"image"})));
             assert!(!e.within_scope(&json!({"version":1,"kind":"read","app":"Mail","view":"image"})));
             // Notes never reach this worker, and take the change with them.
@@ -374,11 +375,11 @@ fn a_task_of_another_agent_keeps_to_the_picked_app_and_ends_on_any_change() {
         for control in [
             json!({"type":"private_mode","on":false}),
             json!({"type":"private_mode","on":true}),
-            json!({"type":"set_mode","mode":mode}),
             json!({"type":"input_settings","pause_on_input":true,"background":true}),
         ] {
             let mut e = engine(&handed_over(), &events);
             let ask = asked(&mut e);
+            assert!(send(&mut e, &events, json!({"dir":"command","type":"set_mode","mode":mode})).is_empty());
             let mut control = control;
             control["dir"] = json!("command");
             assert_eq!(send(&mut e, &events, control).last().unwrap()["type"], "failed");

@@ -424,7 +424,6 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
     let start =
         json!({"dir":"command","type":"start","task":"p","mode":"act","text":"inspect Notes","ui":["confirm_picture"]});
     for revoke in [
-        json!({"type":"set_mode","dir":"command","mode":"guide"}),
         json!({"type":"private_mode","dir":"command","on":false}),
         json!({"type":"input_settings","dir":"command","pause_on_input":true}),
     ] {
@@ -455,6 +454,9 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
         assert!(f
             .engine
             .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"image"})));
+        assert!(f
+            .send(json!({"type":"set_mode","dir":"command","mode":"guide"}))
+            .is_empty());
         let kept = revoke["type"] == "input_settings";
         let trace = f.send(revoke);
         assert_eq!(trace.last().unwrap()["type"], if kept { "thinking" } else { "failed" });
@@ -499,7 +501,12 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
     assert!(!f
         .engine
         .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"tree","full":true})));
-    let trace = f.send(json!({"type":"set_mode","dir":"command","mode":"act","background":false}));
+    // Act is for the next task. This one stays in the background.
+    assert!(f
+        .send(json!({"type":"set_mode","dir":"command","mode":"act","background":false}))
+        .is_empty());
+    assert!(f.engine.hands_free() && f.engine.task.as_ref().unwrap().waiting.is_some());
+    let trace = f.send(json!({"type":"private_mode","dir":"command","on":false}));
     assert_eq!(trace.last().unwrap()["type"], "failed");
     assert!(f.send(deny(&event["id"])).is_empty());
 }

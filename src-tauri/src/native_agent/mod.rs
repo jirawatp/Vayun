@@ -679,7 +679,7 @@ impl AgentBackend for Backend {
         if interrupts_plan {
             self.token.revoke_for_change();
         } else if (matches!(kind, Some("stop" | "pause")) && !stale)
-            || matches!(kind, Some("private_mode" | "set_mode" | "input_settings"))
+            || matches!(kind, Some("private_mode" | "input_settings"))
         {
             self.token.revoke();
         }
@@ -789,6 +789,39 @@ fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
             assert_eq!(active.cancelled.load(Ordering::Acquire), task == "current");
             assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_mode_for_the_next_task_cancels_nothing_and_private_mode_does() {
+    let (tx, rx) = mpsc::sync_channel(4);
+    let mut backend = Backend {
+        tx: Some(tx),
+        planning_task: None,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        locating: false,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        planner_locator: false,
+        token: Arc::default(),
+        closed: Arc::default(),
+        aside: Default::default(),
+    };
+    for kind in ["start", "drive"] {
+        backend
+            .send(&serde_json::json!({"dir":"command","type":kind,"task":"t"}).to_string())
+            .unwrap();
+        let active = rx.recv().unwrap();
+        backend
+            .send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#)
+            .unwrap();
+        assert_eq!(rx.recv().unwrap().command["mode"], "dry");
+        assert!(!active.cancelled.load(Ordering::Acquire));
+        backend
+            .send(r#"{"dir":"command","type":"private_mode","on":true}"#)
+            .unwrap();
+        rx.recv().unwrap();
+        assert!(active.cancelled.load(Ordering::Acquire));
     }
 }
 

@@ -141,7 +141,7 @@ fn each_mode_says_what_it_sends_where_and_to_whom() {
 }
 
 #[test]
-fn a_worker_serves_only_its_own_mode_and_a_change_revokes_the_question() {
+fn a_worker_serves_only_its_own_mode_and_keeps_it_for_the_task_that_runs() {
     for (marker, mode) in workers() {
         for other in [Mode::Act, Mode::Guide, Mode::Dry] {
             let events = Events::default();
@@ -154,17 +154,18 @@ fn a_worker_serves_only_its_own_mode_and_a_change_revokes_the_question() {
                 continue;
             }
             let ask = asked(&events);
-            e.accept(json!({"dir":"command","type":"set_mode","mode":"act"}), &cancelled);
-            let revoked = e.task.is_none();
-            assert_eq!(revoked, mode != Mode::Act);
-            if revoked {
-                assert_eq!(events.take().last().unwrap()["type"], "failed");
-                e.accept(
-                    json!({"dir":"command","type":"answer","task":"t","allow":true,"id":ask["id"]}),
-                    &cancelled,
-                );
-                assert!(events.take().is_empty() && e.task.is_none() && !e.has_driver());
+            for next in ["act", "guide", "dry"] {
+                e.accept(json!({"dir":"command","type":"set_mode","mode":next}), &cancelled);
+                let task = e.task.as_ref().unwrap();
+                assert!(events.take().is_empty() && task.waiting.is_some());
+                assert_eq!(task.mode, mode.name());
             }
+            e.accept(
+                json!({"dir":"command","type":"answer","task":"t","allow":false,"id":ask["id"]}),
+                &cancelled,
+            );
+            assert_eq!(events.take().last().unwrap()["type"], "stopped");
+            assert!(e.task.is_none() && !e.has_driver());
         }
     }
 }

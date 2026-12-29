@@ -16,6 +16,7 @@ mod hosted;
 mod lists;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
+mod mode;
 mod pictures;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod policy_read;
@@ -1062,6 +1063,9 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn command(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
+        if self.mode_for_the_next(&msg) {
+            return;
+        }
         if self.text_handoff && self.revoke_text_command(&msg) {
             return;
         }
@@ -1132,7 +1136,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             return;
         };
-        let global = matches!(kind, "private_mode" | "input_settings" | "set_mode");
+        let global = matches!(kind, "private_mode" | "input_settings");
         if !global && msg["task"] != task.id {
             // The backend rotates the cancellation token before checking
             // ownership. A stale stop must not strand a different UI demo.
@@ -1186,7 +1190,7 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let keep = match kind {
-            "set_mode" | "private_mode"
+            "private_mode"
                 if self.background_planner()
                     || self.private_bar()
                     || self.one_app.is_some()
@@ -1217,19 +1221,11 @@ impl<F: Fn(String)> Engine<F> {
             }
             "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, msg, cancelled),
             "resume" => self.resume(&mut task, cancelled),
-            "private_mode" | "set_mode"
-                if task.planning()
-                    && !self.private
-                    && msg["background"] != true
-                    && (kind != "set_mode" || (self.mode == "act" && !self.preview_only())) =>
-            {
+            "private_mode" if task.planning() && !self.private && msg["background"] != true => {
                 self.pause_for_review(&mut task, "Settings changed. Resume to review the next step.")
             }
-            "set_mode" | "private_mode" | "input_settings" => {
+            "private_mode" | "input_settings" => {
                 self.clear(&mut task, "not_run", INTERRUPTED);
-                if kind == "set_mode" {
-                    task.mode = self.mode.clone();
-                }
                 if (self.private && kind != "input_settings")
                     || !task.drive()
                     || !supported_mode(&task.mode)
@@ -2777,6 +2773,9 @@ mod preview_tests {
             assert_eq!(question["type"], "confirm");
             assert!(e.watching_input(true));
             e.accept(json!({"type":"set_mode", "mode":"act"}), &c);
+            assert!(events.take().is_empty());
+            assert_eq!(e.task.as_ref().unwrap().mode, mode);
+            e.accept(json!({"type":"private_mode", "on":true}), &c);
             assert_eq!(events.take().last().unwrap()["type"], "failed");
             e.accept(json!({"type":"answer","task":"t","allow":true,"id":question["id"]}), &c);
             assert!(events.take().is_empty());

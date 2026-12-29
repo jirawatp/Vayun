@@ -1079,7 +1079,7 @@ fn native_scroll_drag_and_ocr_targets_require_observation_before_consent() {
 
 #[test]
 fn stop_pause_settings_and_private_mode_revoke_approval() {
-    for control in ["stop", "pause", "input_settings", "private_mode", "set_mode"] {
+    for control in ["stop", "pause", "input_settings", "private_mode"] {
         let (mut engine, out) = harness(&[]);
         let t = token();
         engine.accept(drive(), &t);
@@ -1386,8 +1386,7 @@ fn local_handoff_pause_revokes_consent_and_resume_needs_a_new_answer() {
 fn local_handoff_restricted_changes_end_the_task_and_revoke_all_consent() {
     for control in [
         json!({"type":"private_mode","on":true}),
-        json!({"type":"set_mode","mode":"dry"}),
-        json!({"type":"set_mode","mode":"act","background":true}),
+        json!({"type":"input_settings","background":true}),
     ] {
         let (mut engine, out) = harness(&[]);
         let mut start = drive();
