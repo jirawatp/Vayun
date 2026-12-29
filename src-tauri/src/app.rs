@@ -1234,11 +1234,16 @@ fn clear_history(core: tauri::State<'_, Core>) -> Result<(), String> {
     core.history.clear().map_err(|e| e.to_string())
 }
 
-/// Whether this provider's key was found, chosen in Settings or not. Async, so a slow login shell never holds up the
-/// main thread.
+/// Runs work that waits, for a login shell, a key store, a helper or a window, off the main thread and off the few
+/// async threads (`ASYNC_THREADS`).
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|error| error.to_string())
+}
+
+/// Whether this provider's key was found, chosen in Settings or not.
 #[tauri::command]
-async fn key_status(provider: String) -> KeyStatus {
-    key_status_of(&provider, &login_env::lookup, &SystemVault)
+async fn key_status(provider: String) -> Result<KeyStatus, String> {
+    off_thread(move || key_status_of(&provider, &login_env::lookup, &SystemVault)).await
 }
 
 /// Names only, never a value.
@@ -1289,11 +1294,11 @@ async fn recheck_keys(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether each brain can be picked, and its spending cap, for Settings. Names only, never a value. Async, so a slow
-/// login shell never holds up the main thread; its answers are kept for `save_settings`'s own check.
+/// Whether each brain can be picked, and its spending cap, for Settings. Names only, never a value. The login shell's
+/// answers are kept for `save_settings`'s own check.
 #[tauri::command]
-async fn brain_status() -> BTreeMap<&'static str, crate::brain::Status> {
-    crate::brain::statuses(cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))
+async fn brain_status() -> Result<BTreeMap<&'static str, crate::brain::Status>, String> {
+    off_thread(|| crate::brain::statuses(cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))).await
 }
 
 #[tauri::command]
@@ -1366,20 +1371,23 @@ async fn store_decision_key(
         .map_err(|_| "Could not save the decision model key.".to_string())?
 }
 
-/// Whether cloud voice can use this provider's key. Async, so a slow login shell never holds up the main thread.
+/// Whether cloud voice can use this provider's key.
 #[tauri::command]
 async fn voice_key(app: AppHandle, source: VoiceSource) -> Result<voice_setup::VoiceKey, String> {
     if cfg!(windows) && demo_from_env() {
         return Err("Cloud voice is off in Demo mode.".into());
     }
-    let settings = app.state::<Core>().store.load();
-    voice_setup::provider_key(source, &settings, &login_env::lookup, &SystemVault)
+    off_thread(move || {
+        let settings = app.state::<Core>().store.load();
+        voice_setup::provider_key(source, &settings, &login_env::lookup, &SystemVault)
+    })
+    .await?
 }
 
 /// The voice selected by the person. Keys never select a voice.
 #[tauri::command]
-async fn voice_in_use(app: AppHandle) -> VoiceSource {
-    voice_setup::in_use(&app.state::<Core>().store.load())
+async fn voice_in_use(app: AppHandle) -> Result<VoiceSource, String> {
+    off_thread(move || voice_setup::in_use(&app.state::<Core>().store.load())).await
 }
 
 /// The cloud voice to turn on as the person opens the bar, if any. Check local speech model status outside the async runtime.
@@ -1545,20 +1553,20 @@ async fn list_running_apps(app: AppHandle) -> Result<Vec<String>, String> {
         .map_err(|_| "Could not query running applications.".to_owned())?
 }
 
-/// Async: the check starts the helper, which takes a moment.
+/// The check starts the helper, which takes a moment.
 #[tauri::command]
 async fn permission_status(app: AppHandle) -> Result<Permissions, String> {
-    permissions::check(&bridge_dir(app.path().resource_dir().ok()))
+    off_thread(move || permissions::check(&bridge_dir(app.path().resource_dir().ok()))).await?
 }
 
 #[tauri::command]
 async fn open_permission_guide(app: AppHandle) -> Result<(), String> {
-    permissions::request(&bridge_dir(app.path().resource_dir().ok()))
+    off_thread(move || permissions::request(&bridge_dir(app.path().resource_dir().ok()))).await?
 }
 
 #[tauri::command]
 async fn reset_permission(permission: permissions::Permission) -> Result<(), String> {
-    permissions::reset(permission)
+    off_thread(move || permissions::reset(permission)).await?
 }
 
 #[tauri::command]
@@ -1623,8 +1631,8 @@ fn show_welcome(app: &AppHandle) {
 
 /// Async: building a window from a sync command can deadlock on Windows.
 #[tauri::command]
-async fn open_settings(app: AppHandle, pane: Option<String>) {
-    show_settings(&app, pane.as_deref().unwrap_or("start"));
+async fn open_settings(app: AppHandle, pane: Option<String>) -> Result<(), String> {
+    off_thread(move || show_settings(&app, pane.as_deref().unwrap_or("start"))).await
 }
 
 // ---- windows, tray, shortcuts ---------------------------------------------
@@ -2797,6 +2805,26 @@ fn shortcut_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
+/// What runs on the async threads only waits for the network or hands work to `off_thread`, so two do for any number
+/// of processors: Tokio starts one per processor by itself, and all of them stay for as long as the app runs.
+#[cfg(any(windows, test))]
+const ASYNC_THREADS: usize = 2;
+
+#[cfg(any(windows, test))]
+fn few_async_threads() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(ASYNC_THREADS).enable_all().build()
+}
+
+/// Before anything else uses Tauri's runtime. Without one of ours Tauri starts its own.
+#[cfg(windows)]
+fn start_async_threads() {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    match few_async_threads() {
+        Ok(runtime) => tauri::async_runtime::set(RUNTIME.get_or_init(|| runtime).handle().clone()),
+        Err(error) => diagnostic!("Vayun: could not start its async threads: {error}"),
+    }
+}
+
 pub fn run() {
     // A stdio client never needs a WebView, the desktop resources or a worker.
     let line: Vec<_> = std::env::args_os().skip(1).collect();
@@ -2806,6 +2834,8 @@ pub fn run() {
     if let Some(code) = crate::mcp_mode::launch(&line) {
         std::process::exit(code);
     }
+    #[cfg(windows)]
+    start_async_threads();
     let context = tauri::generate_context!();
     check_setup_if_asked(&context);
     tauri::Builder::default()
@@ -3056,6 +3086,27 @@ pub fn run() {
 
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
+    #[test]
+    fn the_app_keeps_two_async_threads_on_any_computer() {
+        let runtime = few_async_threads().unwrap();
+        assert_eq!(runtime.metrics().num_workers(), 2);
+        // Both busy with waiting still leave room for work that blocks: that has threads of its own.
+        let answer = runtime.block_on(async { tokio::task::spawn_blocking(|| 7).await.unwrap() });
+        assert_eq!(answer, 7);
+    }
+
+    #[test]
+    fn no_command_waits_on_an_async_thread() {
+        let source = include_str!("app.rs");
+        let commands: Vec<_> = source.split("#[tauri::command]\nasync fn ").skip(1).collect();
+        assert!(commands.len() >= 16, "{} async commands found", commands.len());
+        for command in commands {
+            let body = command.split("\n}\n").next().unwrap();
+            let name = body.split('(').next().unwrap();
+            assert!(body.contains("off_thread(") || body.contains("spawn_blocking("), "{name} blocks an async thread");
+        }
+    }
+
     #[test]
     fn only_its_own_menu_choice_hides_the_mascot() {
         assert!(hides_mascot(HIDE_MASCOT));

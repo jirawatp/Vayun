@@ -137,6 +137,13 @@ mascot waits until the user enables it, and the full-screen guide waits
 until its first mark. Both replay the latest bar state after loading.
 This saves idle WebViews at the cost of first-use initialization.
 
+At rest nothing polls. The bar's page has no timer unless a task runs or
+has just ended, and draws nothing while its window is hidden. The mascot
+is the one page that draws all the time, at the screen's rate; it rests
+while its window is hidden. The app keeps two async threads, however many
+processors the computer has, and work that blocks gets a thread for as
+long as it takes.
+
 The [paired Windows probes](../qa/cold-cloud/README.md) distinguish
 process creation, connection file publication, first task and repeated
 tasks. Compare a first execution against another first execution.
