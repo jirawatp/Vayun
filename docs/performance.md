@@ -285,6 +285,41 @@ The unmodified handoff comparator passed against both the frozen release and the
 default sample. The guarded build peaked at 1,428.8 MiB. Full GUI, desktop, safety and
 installer gates remain open. Earlier failed runs are retained below.
 
+### Size of the Windows programs
+
+The scripts for Windows build both programs with [`native-release.toml`](../src-tauri/native-release.toml).
+These sizes come from cross builds for `x86_64-pc-windows-gnu` in a Linux container, each source with its own
+official options and the pages in the program, stripped of symbols. They compare the sources with each other.
+They are not the sizes of the Windows release, which another linker makes.
+
+| Bytes | 70aabdfa | 1914c1e5 | 609ebea | 609ebea with the steps below |
+| --- | ---: | ---: | ---: | ---: |
+| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,280,960 |
+| `vayun-mcp.exe` | none | 18,328,064 | 21,370,880 | 2,275,328 |
+| Largest compiler process, MiB | 2,622 | 2,712 | 3,124 | 3,014 |
+
+70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
+The linker for Windows drops unused functions by itself, so the difference is smaller there. A build that
+imitates this with another linker (one section per function, unused and equal ones dropped) gave 11,573,248,
+14,402,048, 15,590,912 and 10,118,144 bytes, the last one with one unit for the app as well.
+
+| Step | `vayun.exe` after it |
+| --- | ---: |
+| Link the whole program in one step (`lto = "fat"`) | 12,485,632 |
+| Leave out Tauri's permission lists for rules made at run time | 12,292,608 |
+| Allow the pages only the Tauri commands they call and leave out the others | 10,635,776 |
+| Hold the code of the agent's engine once | 10,456,576 |
+| Compile the libraries in one unit each | 10,280,960 |
+
+Tried and left out: `lto = "thin"` (15,073,280 bytes after the first step, and more processor time), one unit for the
+app as well (10,117,632, but slower JSON), level 2 for the app (about 2.7 MB more) and level `s` for every
+library without a hot loop (0.1 MB less).
+
+Loops that the compiler turns into vector instructions by itself lose this when the whole program is linked in one
+step, because the app is compiled for size. In a test program with the same options `vayun_vision::difference`
+over two full HD pictures took 7.1 instead of 3.2 ms when it was inlined into code of the app, and 3.4 ms when it
+was not. The grid of a picture took 2.7 instead of 2.0 ms. Measure a hot loop in a build with `native-release.toml`.
+
 ### Windows x64 results on 25 December 2026
 
 The [frozen release](../qa/handoff/70aabdfa.json) and [repeat](../qa/handoff/70aabdfa-repeat.json)
