@@ -479,6 +479,8 @@ fn only_the_driver_of_an_ordinary_task_is_made_ready() {
 }
 
 /// Background mode is known from the first words on, also for one that goes on from the last request.
+/// Only this build has the mode.
+#[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn a_background_task_that_starts_early_is_free_of_the_persons_hands_at_once() {
     const BAR: &str = crate::native_agent::background_drive::BAR;
