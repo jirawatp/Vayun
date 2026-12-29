@@ -433,7 +433,8 @@ fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
         e.begin(start(), &token());
         let initial = events.take().pop().unwrap();
         assert_eq!(initial["type"], "confirm");
-        assert!(initial["id"].as_str().unwrap().starts_with("native-private-"));
+        // The client's form may ask this one. Every check of a plan names what was read, and stays here.
+        assert!(initial["id"].as_str().unwrap().starts_with("native-visual-"));
         let mut task = e.task.take().unwrap();
         assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
         assert!(e.bar_plans(&task));
@@ -457,7 +458,7 @@ fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
             assert!(!e.task.as_ref().unwrap().checking_plan());
             e.accept(json!({"type":"resume","task":"v"}), &token());
             let fresh = events.take().pop().unwrap();
-            assert!(fresh["id"].as_str().unwrap().starts_with("native-private-"));
+            assert!(fresh["id"].as_str().unwrap().starts_with("native-visual-"));
             assert_ne!(check["id"], fresh["id"]);
             e.accept(deny(&fresh["id"]), &token());
         }

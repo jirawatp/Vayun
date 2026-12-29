@@ -45,7 +45,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use limits::{Clock, HISTORY, HISTORY_BYTES, MAX_BODY, MAX_REFUSAL, MAX_TURNS, REPLY_TOKENS, TURN_TIME};
+use limits::{Clock, HISTORY, HISTORY_BYTES, MAX_BODY, MAX_REFUSAL, MAX_TURNS, REPLY_TOKENS, REQUEST_BYTES, TURN_TIME};
 
 use super::session::interrupted;
 use crate::{
@@ -116,7 +116,7 @@ pub(super) struct Planner {
     /// The running app that the request names, for the first proposal. The list it came from is not kept.
     #[cfg(all(windows, feature = "native-runtime"))]
     first_app: Option<Box<str>>,
-    /// An MCP task with a hosted model. The person's notes never go with it.
+    /// An MCP task with a hosted model or in a background window. The person's notes never go with it.
     remote: bool,
     hosted_recap: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -492,7 +492,8 @@ impl Planner {
             guide: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             first_app: None,
-            remote: hosted.is_some_and(|worker| worker.origin.remote()),
+            remote: super::background_drive::valid_handoff(invocation)
+                || hosted.is_some_and(|worker| worker.origin.remote()),
             hosted_recap: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             lookup: false,
@@ -611,11 +612,9 @@ impl Planner {
     // Called only after the full-panel sharing question has been approved.
     // A later revision replaces this selection, including an empty one.
     pub(super) fn set_notes(&mut self, notes: Option<Box<Value>>) {
-        self.conversation.notes = if self.background || self.conversation.private_app.is_some() {
-            None
-        } else {
-            notes
-        };
+        // In Private mode only those of the picked app, whoever chose them.
+        let only = self.conversation.private_app.as_deref();
+        self.conversation.notes = notes.filter(|notes| only.is_none_or(|app| super::app_notes::only_of(notes, app)));
     }
 
     /// A queued approval cannot freeze an earlier sharing policy.
@@ -719,9 +718,8 @@ impl Planner {
             }
             return Err(STOPPED);
         }
-        let restricted = self.background || self.conversation.private_app.is_some();
         let hosted = !matches!(self.destination, Destination::Local(_));
-        if ((restricted || self.remote) && self.conversation.notes.is_some())
+        if (self.remote && self.conversation.notes.is_some())
             || ((hosted && !self.hosted_recap) && self.conversation.previous.is_some())
         {
             return Err(UNSAFE_TEXT);
@@ -845,15 +843,13 @@ impl Planner {
             let previous = previous.map(|h| &h["action"]);
             let only = self.conversation.private_app.as_deref();
             let (wire, frame) = if let Some(app) = only.filter(|_| !self.background) {
-                let recap = self.conversation.previous.is_some();
-                visual::prepare_private(body, app, previous, image, recap, self.conversation.answer_in())?
+                visual::prepare_private(body, app, previous, image, &self.conversation)?
             } else if self.background {
                 let (wire, frame) = visual::prepare_background(
                     body,
                     previous,
                     image,
-                    self.conversation.previous.is_some(),
-                    self.conversation.answer_in(),
+                    &self.conversation,
                     visual::background_rules(self.background_gestures, &self.background_editor)?,
                     only,
                 )?;
@@ -894,6 +890,7 @@ impl Planner {
             body
         };
         self.held.sent = true;
+        let sent = Instant::now();
         let turn = match &self.destination {
             #[cfg(all(test, windows, feature = "native-runtime"))]
             to @ Destination::Realtime(_) if self.scripted => {
@@ -908,6 +905,7 @@ impl Planner {
                     .map_err(|_| late)?
             }),
         };
+        self.held.call = Some((sent, sent.elapsed()));
         // A second request for the same turn counts too, whatever came of it.
         #[cfg(all(windows, feature = "native-runtime"))]
         let remaining = self.settle(remaining);
@@ -1303,7 +1301,7 @@ struct Conversation {
 }
 
 pub(crate) fn preview_goal(goal: &str) -> bool {
-    plain(goal, 4096)
+    plain(goal, REQUEST_BYTES)
 }
 
 impl Conversation {

@@ -3,6 +3,7 @@
 mod batch;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod cautions;
+mod client_form;
 pub(super) mod cloud_bar;
 mod controls;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -36,6 +37,7 @@ mod scrubbed;
 mod sentence;
 mod steering;
 mod text_handoff;
+mod timings;
 mod unanswered;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
@@ -66,7 +68,7 @@ fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
     assert!(wake <= Duration::from_secs(600) && !wake.is_zero());
 }
 
-use super::planner::limits::{HISTORY, MAX_TURNS};
+use super::planner::limits::{HISTORY, MAX_TURNS, REQUEST_BYTES};
 use super::{
     background_drive,
     conversation::Earlier,
@@ -197,6 +199,8 @@ struct Task {
     deferred: Option<Box<hold::Deferred>>,
     /// The turns before this one, for the model that the next question names.
     earlier: Option<Box<Earlier>>,
+    /// The request without a change that the model has not been asked with yet, while there is one.
+    asked: Option<String>,
     /// The steps that ran, for a later request in the same conversation.
     did: Vec<String>,
     /// The list of a guide that may follow along.
@@ -208,6 +212,7 @@ struct Task {
     refusals: u8,
     waiting: Option<Prompt>,
     observation: Option<(String, Instant)>,
+    log: super::run_log::RunLog,
 }
 
 impl Task {
@@ -229,6 +234,7 @@ impl Task {
             epoch: 0,
             deferred: None,
             earlier: None,
+            asked: None,
             did: Vec::new(),
             walk: None,
             cut_note: None,
@@ -236,6 +242,7 @@ impl Task {
             refusals: 0,
             waiting: None,
             observation: None,
+            log: Default::default(),
         }
     }
 
@@ -335,6 +342,8 @@ pub(super) struct Engine<F> {
     pub(super) lists: bool,
     /// Closed with **Visible pixels only**, for as long as this worker lives.
     pub(super) door: Door,
+    /// Where the timing log of each task goes, if the person named a folder.
+    run_logs: Option<std::path::PathBuf>,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -427,6 +436,8 @@ impl<F: Fn(String)> Engine<F> {
             #[cfg(all(windows, feature = "native-runtime"))]
             running_apps: super::desktop::apps_at_start,
             demo_policy: demo_drive::Policy::new(&invocation),
+            // No test writes to the folder of whoever runs it.
+            run_logs: super::run_log::folder(|name| std::env::var_os(name)).filter(|_| !cfg!(test)),
             invocation,
             fake,
             ui_demo_confirm_all,
@@ -630,14 +641,12 @@ impl<F: Fn(String)> Engine<F> {
             || self.local_bar.is_none()
             || self.classic
             || self.private
-            || self.one_app.is_some()
-            || self.background_planner()
             || self.fake
-            || (super::follow_up_model(&self.invocation).is_none() && !self.cloud_bar())
+            || (steering::model(&self.invocation).is_none() && !self.cloud_bar())
         {
             return Err(RESTRICTED);
         }
-        let selected = super::app_notes::select_local(msg).map_err(|()| RESTRICTED)?;
+        let selected = super::app_notes::select(msg, self.private_scope()).map_err(|()| RESTRICTED)?;
         // The app in front only chose among the notes. It goes no further.
         let fields = msg.as_object_mut().ok_or(RESTRICTED)?;
         fields.remove("notes");
@@ -783,7 +792,7 @@ impl<F: Fn(String)> Engine<F> {
                 };
                 format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to {turns} requests can include the goal, app name, {steps} recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
-                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. {client} Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
+                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. {client}{} Each image, local text check and input needs separate approval. Local checks keep recognized text and comparison pixels on this PC.", self.forms_note(task))
             } else if self.background_handoff {
                 if !self.background_origin() {
                     self.end(task, RESTRICTED);
@@ -836,7 +845,7 @@ impl<F: Fn(String)> Engine<F> {
             "Send this task and short text results to the configured local model? Each desktop action will require approval.".into()
         };
         let question = if let Some(notes) = task.notes.as_ref().filter(|_| self.cloud.is_none()) {
-            let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
+            let Some((provider, model)) = steering::model(&self.invocation) else {
                 self.end(task, RESTRICTED);
                 return false;
             };
@@ -844,8 +853,8 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            let count = hosted::note_count(notes);
-            format!("Include {count} saved app note(s) for apps named in this request or in front with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
+            let (count, whose) = (hosted::note_count(notes), self.whose_notes());
+            format!("Include {count} saved app note(s) for {whose} with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
         } else {
             question
         };
@@ -898,6 +907,7 @@ impl<F: Fn(String)> Engine<F> {
         if let ("step", Some(title)) = (kind, fields["title"].as_str()) {
             self.follow_step(task, title);
         }
+        task.log_event(kind);
         (self.emit)(scrub::line(fields));
     }
 
@@ -940,16 +950,14 @@ impl<F: Fn(String)> Engine<F> {
         self.clear(task, "stopped", reason);
         // The overlay requires both strings. A driver failure can occur
         // after input, so never infer that nothing changed.
+        let reason = self.scrubber.text(reason);
+        self.remember(task, &reason);
         self.event(task, "failed", json!({"reason":reason, "detail":""}));
     }
 
     fn done(&mut self, task: &mut Task, summary: &str) {
         self.invalidate(task);
         let clean = self.scrubber.text(summary);
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if self.cloud_bar() {
-            self.completed = self.completed_turn(task, &clean);
-        }
         self.remember(task, &clean);
         self.event(task, "done", json!({"summary":clean,"steps":task.steps}));
     }
@@ -982,16 +990,14 @@ impl<F: Fn(String)> Engine<F> {
         let current = matches!(kind, Approval::Current(_) | Approval::Locator(_));
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let current = false;
+        let sees = self.model_sees(task);
         let prefix = if current
             || self.scoped_drive
             || task.locating()
             || background_drive::editor(&self.invocation)
             || self.policy_image()
-            || self.visual_handoff
             || self.cloud_bar()
-            || self.hosted_pictures(task)
-            || self.gives_lists()
-            || self.background_planner()
+            || (sees && !self.form_may_ask(task, &kind))
             || self.private_bar()
             || self.one_app.is_some()
             // The person's own words are in it. No client form shows them.
@@ -1005,7 +1011,11 @@ impl<F: Fn(String)> Engine<F> {
         {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
-        } else if self.background_read || self.visual() || matches!(kind, Approval::Walk) || question.contains(CAUTION)
+        } else if sees
+            || self.background_read
+            || self.visual()
+            || matches!(kind, Approval::Walk)
+            || question.contains(CAUTION)
         {
             // For local approval, read the full action below the warning
             // before a shortcut or the panel can grant permission.
@@ -1076,8 +1086,11 @@ impl<F: Fn(String)> Engine<F> {
         if kind == "answer" && !cancelled.load(Ordering::Acquire) {
             self.expire_approval(Instant::now());
         }
-        if (kind == "stop" && self.local_bar.is_some()) || (kind == "private_mode" && msg["on"] != false) {
+        if kind == "private_mode" && msg["on"] != false {
             self.seat.forget();
+        } else if kind == "stop" && self.local_bar.is_some() && self.task.is_none() {
+            // A task that is open says itself how it ended. One that waits for its sentence goes on from the turn kept here.
+            self.seat.stopped_late(&msg["task"]);
         }
         if kind != "follow_up" {
             self.follow_mode = false;
@@ -1205,8 +1218,9 @@ impl<F: Fn(String)> Engine<F> {
                 self.pause_for_review(&mut task, "Settings changed. Resume to review the next step.")
             }
             "stop" => {
+                self.keep_words(&mut task);
                 self.clear(&mut task, "stopped", "Stopped.");
-                self.simple(&task, "stopped");
+                self.stopped(&mut task);
                 false
             }
             "pause" => self.pause(&mut task, "Holding…"),
@@ -1345,7 +1359,7 @@ impl<F: Fn(String)> Engine<F> {
                     Approval::Operation(_) if self.fake => self.script(&mut task, cancelled),
                     _ => {
                         self.invalidate(&mut task);
-                        self.simple(&task, "stopped");
+                        self.stopped(&mut task);
                         false
                     }
                 }
@@ -1484,7 +1498,6 @@ impl<F: Fn(String)> Engine<F> {
                     || !self.confined_origin()
                     || self.captures.is_some()
                     || (self.dry_handoff && mode != "dry")
-                    || task.notes.is_some()
                     || self.private_scope().is_none_or(|app| self.scrubber.text(app) != app)))
             || (self.private_bar()
                 && (!(msg["type"] == "start" || continuing)
@@ -1554,8 +1567,20 @@ impl<F: Fn(String)> Engine<F> {
         } else if task.mode != "act" && !self.preview_only() && !self.local_guide(&task) {
             self.end(&mut task, RESTRICTED);
             false
-        } else if let Some(goal) = msg["text"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 8192) {
+        } else if let Some(goal) = msg["text"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= REQUEST_BYTES)
+        {
             let clean = self.scrubber.text(goal);
+            if clean == goal {
+                // However the task ends from here on, the next request can go on from it.
+                task.route = Route::PlannerConsent(clean.clone(), None);
+                task.earlier = earlier
+                    .filter(|earlier| continuing && earlier.clean(|text| self.scrubber.text(text) == text))
+                    .map(Box::new);
+                self.hold_place(&task);
+                self.log_task(&mut task, goal);
+            }
             if clean != goal {
                 self.end(&mut task, "Remove sensitive data from the task before planning.");
                 false
@@ -1567,11 +1592,12 @@ impl<F: Fn(String)> Engine<F> {
                 // It is next in the mailbox. A request in two breaths gets here within milliseconds.
                 && (input_monitor::interrupted() || !self.controls.cut_for_change())
             {
-                self.simple(&task, "stopped");
+                self.stopped(&mut task);
                 false
             } else {
                 let recap = if continuing {
                     let Some(recap) = follow_up::parse(msg, &self.scrubber) else {
+                        task.earlier = None;
                         self.end(
                             &mut task,
                             "This follow-up cannot be shared. Start a new request without earlier context.",
@@ -1590,7 +1616,6 @@ impl<F: Fn(String)> Engine<F> {
                     let brain = self.hosted_worker().is_some_and(|worker| worker.origin.realtime());
                     self.event(&task, "task_model", json!({"model":model,"brain":brain}));
                 }
-                task.earlier = earlier.filter(|_| recap.is_some()).map(Box::new);
                 task.route = Route::PlannerConsent(clean, recap);
                 self.first_question(&mut task)
             }
@@ -1805,6 +1830,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn planned(&mut self, task: &mut Task, next: Result<Turn, &'static str>, cancelled: &Arc<AtomicBool>) -> bool {
+        task.log_model_call();
         if interrupted(cancelled) {
             return self.cut_off(task);
         }
@@ -2427,6 +2453,7 @@ impl<F: Fn(String)> Engine<F> {
             "step",
             json!({"title":op.title,"n":task.steps,"dry":!read && task.mode!="act"}),
         );
+        task.log_step(&op.data);
         if matches!(task.route, Route::DemoDrive(_)) {
             return self.simulate(task, op, cancelled);
         }

@@ -149,9 +149,16 @@ fn asked(events: &[Value]) -> (Value, String) {
     let ask = events.last().unwrap().clone();
     assert_eq!(ask["type"], "confirm", "{events:?}");
     assert_eq!(events.iter().filter(|event| event["type"] == "confirm").count(), 1);
-    // The page shows the whole question in the panel for these ids.
-    assert!(ask["id"].as_str().unwrap().starts_with("native-private-"), "{ask}");
     let question = ask["question"].as_str().unwrap().to_owned();
+    // The page shows the whole question in the panel for these ids. The form of a client may have the second kind only.
+    let id = ask["id"].as_str().unwrap();
+    let words = ["type_text(", "paste into", ".element(", "recognized as"]
+        .iter()
+        .any(|part| question.contains(part));
+    assert!(
+        id.starts_with("native-private-") || (!words && id.starts_with("native-visual-")),
+        "{ask}"
+    );
     (ask, question)
 }
 

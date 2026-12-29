@@ -2,6 +2,8 @@
 //! from a field on a command. A follow-up must match this worker's last
 //! completed turn. The proof carries no prior permission or observation.
 use super::{Engine, Invocation, Value};
+#[cfg(all(windows, feature = "native-runtime"))]
+use crate::native_agent::conversation::STOPPED;
 use crate::native_agent::{self, hosted};
 
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -26,13 +28,18 @@ impl Completion {
     }
 
     fn matches(&self, launch: &Invocation, command: &Value) -> Option<bool> {
-        let proof = Self::new(
-            launch,
-            command["task"].as_str()?,
+        let (request, summary) = (
             command["previous_request"].as_str()?,
             command["previous_summary"].as_str()?,
-        )?;
-        Some(self.0 == proof.0)
+        );
+        // The page goes on from a stopped task under a new id. The Agent has
+        // checked that it named the stopped one.
+        let task = if summary == STOPPED {
+            ""
+        } else {
+            command["task"].as_str()?
+        };
+        Some(self.0 == Self::new(launch, task, request, summary)?.0)
     }
 }
 
@@ -117,21 +124,20 @@ impl<F: Fn(String)> Engine<F> {
 
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn completed_turn(&self, task: &super::Task, summary: &str) -> Option<Completion> {
-        let super::Route::Model(planner) = &task.route else {
-            return None;
-        };
+        let request = task.asked()?;
         let same = self
             .hosted_worker()
             .is_some_and(|worker| worker.mode.name() == task.mode);
-        if !same || task.paused || task.waiting.is_some() || !self.direct_hosted() {
+        if !same || task.waiting.is_some() || !self.direct_hosted() {
             return None;
         }
-        Completion::new(&self.invocation, &task.id, planner.completed_request(), summary)
+        let task = if summary == STOPPED { "" } else { &task.id };
+        Completion::new(&self.invocation, task, request, summary)
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn awaiting_hosted_follow_up(&self, msg: &Value) -> bool {
-        // The only allowed sequence is done -> set_mode(this worker's) -> follow_up.
+        // The only allowed sequence is the end -> set_mode(this worker's) -> follow_up.
         // Settings, a stop, another mode or an intervening command revoke it.
         let Some(worker) = self.hosted_worker() else {
             return false;

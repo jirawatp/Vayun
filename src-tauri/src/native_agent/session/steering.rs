@@ -54,7 +54,7 @@ impl Changes {
 }
 
 // Every bar worker with a model of its own. Classic has a fixed set of steps.
-fn model(launch: &Invocation) -> Option<(&str, &str)> {
+pub(super) fn model(launch: &Invocation) -> Option<(&str, &str)> {
     follow_up_model(launch)
         .or_else(|| hosted_follow_up_model(launch))
         .or_else(|| visual_model(launch))
@@ -149,19 +149,20 @@ impl<F: Fn(String)> Engine<F> {
             return None;
         }
         let (text, selected) = self.checked(&mut msg)?;
-        let (goal, recap) = match &mut task.route {
-            Route::PlannerConsent(goal, recap) => (goal, recap.as_deref()),
-            Route::Model(planner) => planner.editable()?,
+        let goal = match &mut task.route {
+            Route::PlannerConsent(goal, _) => goal,
+            Route::Model(planner) => planner.editable()?.0,
             _ => return None,
         };
         // Match adoptedRequest in overlayState.ts. User text stays in the
         // JSON goal, never in a system instruction, approval or event.
         let revised = format!("{goal}\n\nChanged while it ran: {text}");
-        let previous = recap.map_or(0, |r| r.request.len() + r.summary.len());
-        if previous + revised.len() > 4096 || !preview_goal(&revised) || self.scrubber.text(&revised) != revised {
+        if !preview_goal(&revised) || self.scrubber.text(&revised) != revised {
             return None;
         }
-        *goal = revised;
+        // Until the model is asked with them, these words are no part of the request.
+        let before = std::mem::replace(goal, revised);
+        task.asked.get_or_insert(before);
         task.notes = selected;
         if !task.changes.words.is_empty() {
             task.changes.words.push('\n');
@@ -260,6 +261,7 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn read_changes(&self, task: &mut Task) {
         if task.changes.unread && !task.changes.consent {
             task.changes.unread = false;
+            task.asked = None;
             self.event(task, "steer", json!({"state":"read"}));
         }
     }
@@ -479,6 +481,23 @@ mod tests {
     }
 
     #[test]
+    fn a_long_change_is_shown_whole() {
+        let events = Events::default();
+        let mut e = local(&events, "dry");
+        e.accept(start("dry"), &token());
+        prompt(&events);
+        let mut change = edit();
+        // The task, the words between and this change fill the 16 KiB.
+        let words = "x".repeat(REQUEST_BYTES - "Draft A\n\nChanged while it ran: ".len());
+        change["text"] = json!(words);
+        e.accept(change, &token());
+        let trace = events.take();
+        assert_eq!(trace[0]["state"], "taken");
+        let question = trace.last().unwrap()["question"].as_str().unwrap();
+        assert!(question.contains(&format!("“{words}”")), "{}", question.len());
+    }
+
+    #[test]
     fn only_the_current_local_bar_can_change_a_plain_goal() {
         for (key, bad) in [
             ("dir", json!("event")),
@@ -490,7 +509,8 @@ mod tests {
             ("ui", json!([])),
             ("text", json!(" ")),
             ("text", json!("data:image/not-a-picture")),
-            ("text", json!("x".repeat(4080))),
+            // With the task and the words between them it is one byte too long.
+            ("text", json!("x".repeat(REQUEST_BYTES))),
             ("app_notes", json!({})),
         ] {
             let events = Events::default();

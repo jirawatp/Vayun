@@ -228,7 +228,8 @@ The worker takes the name out of its arguments before it reads the rest, and kee
 The [session](../src-tauri/src/native_agent/session.rs) compares that name with each proposed step before a question,
 and once more before the driver gets it. The driver compares it with the window. `private_drive::allowed`, which also
 checks Private Drive, is the one rule for all of them. The planner refuses a plan that has a step for another app.
-Such a task has no saved notes, no saved conversation, no checked plans and no list of apps. Changing the picked app
+Such a task has no saved conversation, no checked plans and no list of apps, and of the saved notes only those of the
+picked app. Changing the picked app
 or the mode ends it, as with every worker.
 
 ### Work without pictures
@@ -253,7 +254,7 @@ yet, which is usual for the first read of Chrome, Edge and apps made with them. 
 | The check | Vayun proposes a new read after each input. If a background window then gives nothing, the task ends. |
 
 A list goes with one request and is not kept. The record of a step names the control and its place, not its number.
-Guide reads one list and shows up to 16 suggestions. Notes, checked plans and drags are not part of this.
+Guide reads one list and shows up to 16 suggestions. Checked plans and drags are not part of this.
 
 - `VAYUN_LOCAL_VISUAL_AGENT=0`, `VAYUN_NATIVE_HANDOFF_VISUAL=0` and `VAYUN_HOSTED_PICTURES=0` keep the model to short
   captions, as before. In the background, where a caption is not enough, such a task does not start.
@@ -820,7 +821,8 @@ a foreground profile with the microphone
 off or [Dictation](#windows-dictation) as described above. Exclude active
 voice, realtime brain, early start, Private mode and external policy. The
 same native build and rollback switches as scripted overlay tasks apply.
-The native planner accepts up to 4,096 UTF-8 bytes of plain text.
+The native planner accepts up to 16 KiB of plain text in UTF-8. The bar says so
+before it sends a longer one, and keeps the words.
 
 The worker requests consent before the first provider call and each
 read. It can reason about short window captions. It ends at the first
@@ -955,8 +957,10 @@ The workers of the bar, with a local, hosted or custom model, use the
 [app notes selector](../src-tauri/src/native_agent/app_notes.rs).
 Core supplies the notes from local storage and the name of the app that
 was in front. The page cannot supply either. The app in front and
-apps named in the current request qualify. A prior request, summary
-or image cannot select an app. A revision replaces the old
+apps named in the current request qualify. In Private mode only the notes of
+the picked app do, whatever the request names, as in
+[`OneApp.notes_for`](../bridge/openskydive_bridge/scope.py). A Background task follows the first
+rule. A prior request, summary or image cannot select an app. A revision replaces the old
 selection even when the new set is empty.
 
 The Windows path compares names in any script without regard to case. It
@@ -964,7 +968,7 @@ checks the immediate character on each
 side of the name with Python 3.12 word boundary rules. It does not infer
 word breaks within a sentence or normalize a name. A letter that only looks
 like an ASCII one, such as a dotless i, does not match it. A damaged entry
-or more than 16 KiB of selected JSON makes the request ineligible. The app in
+makes the request ineligible. The limits of Settings bound the size. The app in
 front of a Store window has no name here, so its notes need the name in the request.
 A new ineligible task keeps its existing route.
 A live native worker cannot switch to Python to accept a revision.
@@ -991,8 +995,8 @@ any recap and the recent actions. After you allow it, a visual or text Act
 needs a separately approved fresh window read before the next step. Old
 answers cannot approve it.
 
-The original request plus up to eight corrections and any prior recap
-must fit in 4,096 UTF-8 bytes. A running planner keeps its original
+The original request plus up to eight corrections must fit in 16 KiB of
+UTF-8. A prior recap is counted apart. A running planner keeps its original
 deadline, remaining calls and action history. The bar reports the change
 as read only after a successful model reply. A late or unsupported
 change cannot start another worker. An MCP client cannot send one.
@@ -1018,7 +1022,7 @@ step is dropped. Pause, Stop and Esc do not depend on the switch.
 
 After a local overlay task, the next typed request can stay in Rust.
 The bar sends `set_mode` immediately before `follow_up`. It must be
-the same task ID and the same running local worker, including response
+the same task and the same running local worker, including response
 language, model and provider. Eligible typed Act and Guide use the
 [local text worker](#local-text-on-windows) by default. Sharing
 images in Act requires the visual opt-in. The single-suggestion
@@ -1027,10 +1031,12 @@ input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.
 
 Each turn asks again before using the previous request and summary.
-These two fields and the new goal hold up to 4,096 UTF-8 bytes in total.
+The new goal holds up to 16 KiB of UTF-8, and the request and summary before
+it up to 20 KiB together, counted apart.
 The [worker's own record](../src-tauri/src/native_agent/conversation.rs)
 adds the earlier turns of the conversation and the title and app of each
-step that ran, up to eight turns and 6 KiB. It is used only when the task
+step that ran, up to eight turns, of which those before the last hold up to
+6 KiB. It is used only when the task
 ID, request and summary in the command match its last turn, so the page
 cannot supply it. The question says when it goes along. The
 prior turns are untrusted text. There is no
@@ -1039,9 +1045,21 @@ never a successful verification. The new planner starts with empty
 action history and a fresh budget. An unsafe or malformed recap on
 this route ends the request. The program never retries it in Python.
 
-After a text-only Act, Guide or Dry run, a worker change, a new task ID
-after Stop or a different profile blocks replay of the recap. Start a fresh request.
-Other profiles retain their prior handling, which can require Python. An instruction sent
+A request that was stopped, declined or failed is a turn like any other. Its
+summary is `Stopped`, or the reason that the bar showed. After a stop the bar
+gives the next request a new task ID, so nothing the stopped task still says can
+reach it, and names the stopped one in `previous_task`. The
+[Agent](../src-tauri/src/agent/go_on.rs) gives the conversation the new ID and
+passes the name on to nobody. A change that the model had not read is no part of
+the turn. If the worker of a task is lost, or a bar request gets no worker, for
+example because no model can take it, the next request can go on from it too
+once that is settled. The record of the
+turn notes who had it: the question says nothing of a model that got no yes.
+
+Without that name, another task ID, another profile or a changed worker that has no
+such record blocks replay of the recap. Start a fresh request. Classic and an
+image search with `/locate` have no follow-ups.
+An instruction sent
 while work is in progress is distinct from a subsequent request.
 A missing or invalid mode after a local turn fails before routing.
 If a mid-task instruction arrives late, the desktop reports it as not taken
@@ -1078,6 +1096,38 @@ an OCR label can authorize input. The [comparison](../qa/windows-runtime/commitm
 covers synthetic text, independent of real capture and model latency.
 The interpreter's remaining input, scope and selective approval paths
 still need separate coverage.
+
+### Timing logs on Windows
+
+`VAYUN_RUN_LOGS` works in the native build as in the Python bridge. Set it to a folder before
+Vayun starts, for example a user variable `VAYUN_RUN_LOGS` with the value `D:\vayun-runs`.
+Each task of the bar, of Private mode, of a background window and each MCP `run_task` then
+leaves one file there, named by its local start time. Without the variable, or with `off`, `0`,
+`false` or `no`, nothing is written. With `VAYUN_TASK_POLICY` nothing is written either.
+
+`uv run scripts/run-times.py FOLDER` prints a table of the latest tasks, for example:
+
+```text
+run                          result    preparing  model  driver  steps  total  model calls  plan steps
+20261229-090000-4711-000003  answered       1.50   2.00    0.90   0.60   9.00            1           1
+```
+
+The [writer](../src-tauri/src/native_agent/run_log.rs) takes no text, only lengths and kinds:
+
+| Line | What it holds |
+|---|---|
+| `task_received` | Length of the request, the model's name |
+| `model_call_started`, `model_call_ended` | Number of the call, its time. Written when the call is over |
+| `tool_call` | Kind of the step (`read`, `click`, `type`, `locate`, …), its time in the driver |
+| `plan` | For each step of a checked plan: kind, time of the step, time of its check, length of typed text |
+| `steered` | Length of a change that was taken |
+| `paused`, `resumed` | Who did it: `pause_button`, `user_input`, `voice`, `voice_soft` or `resume_button` |
+| `run_ended` | `answered`, `stopped` or `failed` |
+
+Every step asks here, so the time that a question waits for you is in `preparing` and `total`.
+Compare the columns `model` and `driver` with other runs. Token counts, generation IDs and the
+events of cloud voice, which the bridge logs, are not in these files. Classic, `/locate`, Drive
+and the Demo have no log. A log that cannot be written is given up, and the task goes on.
 
 ### Windows background reads
 
@@ -1120,7 +1170,8 @@ Ollama or LM Studio task model. For a Private task a hosted model works as well.
   Dry run looks at no window. Changing the scope, the mode or an input
   setting retires the task. A change of the request in mid-task keeps the
   same app and asks again. A follow-up in the same mode asks before it shares the previous
-  request and summary. No stream, notes, batch or realtime model may enter
+  request and summary. The saved notes of the picked app go along, counted in
+  the first question. No stream, batch or realtime model may enter
   this route. An MCP `run_task` gets a worker of its own for the same app. With a local
   model it shares the controls as text. It takes no follow-up. The one-image launcher policy remains
   separate and read-only. `VAYUN_PRIVATE_VISUAL_AGENT=0` turns Private Act off,
@@ -1308,7 +1359,8 @@ a generic status in the recent step history. The input value, key and
 driver receipt are removed there. Both the task and images can contain
 sensitive text. Only the model named in the first question
 receives them. A follow-up from the bar can add the previous request and
-summary after its own question. No notes, stream,
+summary after its own question. Saved notes go along by the
+[usual rule](#app-notes-on-the-windows-bar). No stream,
 remote caller, voice or checked batch can join this
 profile. Disable the bar editor by setting its variable to `0` and
 restarting the isolated desktop.
@@ -1628,8 +1680,9 @@ visual workflow uses the same checks and turn budget as the local bar.
 In the isolated Windows package, a claimed local visual Handoff may
 also use the [checked plan subset](#checked-plans-on-the-windows-bar).
 The local model can propose a plan after an approved foreground image.
-Vayun asks locally for each check and input, including when the client
-supports forms. The client receives task status and the summary. The
+Vayun asks locally for each check and input of the plan, including when the client
+supports forms. Outside a plan the form gets
+[the questions without words of a window](mcp.md#where-to-answer-a-permission-question). The client receives task status and the summary. The
 approval text, OCR rows and comparison pixels stay local. Changing mode or
 entering Private mode ends the task. A pause or a changed input setting
 discards the pending plan and waits for Resume. Neither an MCP field nor a planner reply

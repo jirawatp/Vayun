@@ -237,8 +237,10 @@ launcher variable. Each question names the model and what it gets:
 Act asks before each read and each input. After an input Vayun asks to read the same app again to check the result.
 Guide shows suggestions and sends no input. Start a new request for another task. Saved bar notes and previous turns
 stay out. Cloud voice can [pause or stop the task](live-voice.md). The client gets step titles and a summary, never a
-picture or a list. Questions about a hosted model, a picture, a background window or the picked app of Private mode
-appear in Vayun only. Use Drive if the calling agent should see the screen and plan the task itself.
+picture or a list. With **Ask in my MCP client first** on, its form gets
+[only some of the questions](#where-to-answer-a-permission-question). Every question about a background window or the
+picked app of Private mode appears in Vayun only. Use Drive if the calling agent should see the screen and plan the
+task itself.
 
 These variables of the desktop process only turn something off there. Any other value than `1` does it:
 `VAYUN_NATIVE_HANDOFF` all tasks from other agents, `VAYUN_NATIVE_CLOUD_HANDOFF` those with a hosted model,
@@ -313,7 +315,7 @@ To take edits out, start the desktop with `VAYUN_NATIVE_BACKGROUND_EDITOR=0`. Us
 
 The experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
 can also propose a checked foreground plan inside `run_task`. The local
-planner chooses the steps. Vayun displays the questions for this route
+planner chooses the steps. Vayun displays the questions of the plan
 even when the MCP client supports forms.
 
 ## Sending several checked steps with run_plan
@@ -587,9 +589,25 @@ open returns that question to Vayun. Changing the route never grants consent.
 
 The client must support MCP form elicitation and have an active tool request. Only the client
 that started the task can receive its form. Drive associates it with the exact step in progress.
-For a handoff, use `run_task` with `wait=true`. A direct model API, a background handoff,
-Private mode, a question requiring a picture, or a client without form support uses Vayun. In the Windows build
-without Python a handoff to a hosted model or to one that gets pictures does too.
+For a handoff, use `run_task` with `wait=true`. A direct model API, a handoff in a background window,
+Private mode, a question requiring a picture, or a client without form support uses Vayun.
+
+In the Windows build without Python, a handoff whose model gets pictures or the text of a window asks in Vayun
+whenever the question can hold words of that window. In doubt it asks in Vayun.
+
+| Question of such a handoff | Where |
+| --- | --- |
+| May this model plan the task | Your client's form, if the switch is on |
+| May it read a window, list the running apps, open an app or bring it forward | Your client's form |
+| A click, drag or scroll at a place, a key or shortcut | Your client's form |
+| Text to type or paste. The model can have copied it from a window | Vayun |
+| A control by its number. The question gives the name of the control | Vayun |
+| The checks and steps of a checked plan. They give the text that was found | Vayun |
+| All questions once you changed the task in Vayun | Vayun |
+
+A handoff whose model gets only short captions has read no window. There the form can show proposed text too.
+The first question of each handoff says which of the two applies.
+
 If the form cannot be shown or times out, review the question in Vayun. Click the question
 next to the mascot to open the panel. A decline, cancellation or unchecked answer skips the
 step without asking again. No tool lets the model supply an approval as an argument.

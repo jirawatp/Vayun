@@ -77,7 +77,8 @@ on Windows.
 **If something fails**
 
 - The switch says what is missing.
-- Timing logs are off unless `VAYUN_RUN_LOGS` names a folder. The patched driver disables its session journal.
+- Timing logs are off unless `VAYUN_RUN_LOGS` names a folder. In the native Windows build they cover tasks, not the
+  voice connection. The patched driver disables its session journal.
 - See also [Check your setup](setup-check.md).
 
 ## Cloud voice: the two local speech models

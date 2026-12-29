@@ -9,6 +9,8 @@ use crate::native_agent::{
     Backend, KEEP_ON, LISTS, TEXT_HANDOFF,
 };
 
+mod timings;
+
 const LOCAL: &str = "ollama/llama3.2";
 const CHAT: &str = "openai/offline-check";
 const FORM: &str = "Controls\n1 button \"Save\" [20,20,80,30]\n2 text field \"Title\" [20,60,150,24], focused\n3 button \"Delete all\" [20,90,80,30]";
@@ -115,8 +117,14 @@ fn every_worker_asks_before_the_text_of_a_window_goes_to_its_model() {
                 "{question}"
             );
             assert!(case.calls().is_empty() && case.engine.scripted.as_ref().unwrap().sent.is_empty());
+            // In front and without Private mode the client's form may ask, up to the question that names a control.
+            let form = case.engine.local_bar.is_none() && only.is_none() && !covered(args);
+            let stays = |ask: &Value| ask["id"].as_str().unwrap().starts_with("native-private-");
+            assert_eq!(stays(&ask), !form, "{args:?}");
+            assert_eq!(question.contains("Client forms"), form, "{args:?}");
 
             let (ask, question) = asked(&case.yes(&ask));
+            assert_eq!(stays(&ask), !form, "{args:?}");
             assert!(
                 question.starts_with("Read the ") && question.contains(NAMED),
                 "{question}"
@@ -133,6 +141,7 @@ fn every_worker_asks_before_the_text_of_a_window_goes_to_its_model() {
 
             // The question about an input names the control that the number stands for.
             let (ask, question) = asked(&case.yes(&ask));
+            assert!(stays(&ask), "{args:?}");
             assert!(
                 question.contains("button \"Save\" [20,20,80,30]"),
                 "{args:?} {question}"

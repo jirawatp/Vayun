@@ -56,9 +56,8 @@ pub(crate) fn allowed(line: &str) -> bool {
     if kind == Some("set_mode") {
         return only(&["mode", "background"]) && mode();
     }
-    if !string("task")
-        .is_some_and(|s| !s.is_empty() && s.len() <= 256 && s.trim() == s && !s.chars().any(char::is_control))
-    {
+    let named = |s: &str| !s.is_empty() && s.len() <= 256 && s.trim() == s && !s.chars().any(char::is_control);
+    if !string("task").is_some_and(named) {
         return false;
     }
     let request = || {
@@ -72,8 +71,17 @@ pub(crate) fn allowed(line: &str) -> bool {
     match kind {
         Some("start") => only(&["task", "text", "mode", "ui", "background"]) && mode() && request(),
         Some("follow_up") => {
-            only(&["task", "text", "ui", "previous_request", "previous_summary"])
-                && request()
+            only(&[
+                "task",
+                "text",
+                "ui",
+                "previous_task",
+                "previous_request",
+                "previous_summary",
+            ]) && request()
+                && obj
+                    .get("previous_task")
+                    .is_none_or(|value| value.as_str().is_some_and(named))
                 && match (obj.get("previous_request"), obj.get("previous_summary")) {
                     (None, None) => true,
                     (Some(Value::String(a)), Some(Value::String(b))) => words(a) && words(b),
@@ -249,6 +257,11 @@ mod tests {
             "previous_request":"First","previous_summary":"Finished all 4 steps","ui":["confirm_picture"]})
             .to_string()
         ));
+        for (before, ok) in [(json!("t"), true), (json!(""), false), (json!(1), false)] {
+            let line = json!({"dir":"command","type":"follow_up","task":"u","text":"Again","previous_task":before,
+                "previous_request":"First","previous_summary":"Stopped","ui":["confirm_picture"]});
+            assert_eq!(allowed(&line.to_string()), ok);
+        }
         for allow in [false, true] {
             assert!(allowed(
                 &json!({"dir":"command","type":"answer","task":"t",

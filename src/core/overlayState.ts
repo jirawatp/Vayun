@@ -53,6 +53,8 @@ export type View = "pill" | "panel";
 
 /** An earlier request in the same conversation, and how it ended. */
 export interface Turn {
+  /** The id it ran under. */
+  task: string;
   request: string;
   summary: string;
 }
@@ -145,11 +147,14 @@ export function partsToSee(confirm: ConfirmRequest): AskPart[] {
   return parts;
 }
 
-/** Both the answer button and keyboard shortcut wait for the same review. */
-export function canAllow(state: OverlayState): boolean {
+/**
+ * Both the answer button and keyboard shortcut wait for the same review. The form of the MCP client shows a question
+ * whole, so a yes there needs none here. No form shows a picture.
+ */
+export function canAllow(state: OverlayState, readInClient = false): boolean {
   const confirm = state.phase === "confirm" ? state.confirm : null;
   if (confirm === null) return false;
-  if (!needsPanelReview(confirm)) return true;
+  if (!needsPanelReview(confirm) || (readInClient && confirm.picture === "none")) return true;
   return (
     readyForReview(confirm) && state.view === "panel" && partsToSee(confirm).every((part) => confirm.seen.includes(part))
   );
@@ -186,6 +191,8 @@ export interface OverlayState {
   instructions: Steering[];
   /** What is in the input: typed, heard so far, or given back. */
   draft: string;
+  /** The most bytes a request may have here (`tooLong`), or `null` where the agent sets no limit. */
+  requestLimit: number | null;
   step: StepRecord | null;
   steps: StepRecord[];
   /** The pointer shown now; `guides` holds the whole sequence. */
@@ -300,7 +307,7 @@ export type UiAction =
   | { type: "ui/toggleDrawer"; drawer: Drawer }
   /** A past request put in the box as a new one, never as a follow-up of the task on screen. */
   | { type: "ui/reuse"; text: string }
-  | { type: "ui/answer"; allow: boolean }
+  | { type: "ui/answer"; allow: boolean; readInClient?: boolean }
   /** Voice said yes to a question that must be read first: the panel shows it. */
   | { type: "ui/review" }
   /** The panel drew the question's picture, or could not. */
@@ -322,7 +329,7 @@ const RUNNING: readonly Phase[] = ["thinking", "working", "guiding", "paused", "
 
 export const isRunning = (phase: Phase): boolean => RUNNING.includes(phase);
 
-export type Preferences = Partial<Pick<OverlayState, "micOn" | "mode" | "defaultView" | "sharing" | "voiceApprovals" | "voiceSound" | "voicePictures">>;
+export type Preferences = Partial<Pick<OverlayState, "micOn" | "mode" | "defaultView" | "sharing" | "voiceApprovals" | "voiceSound" | "voicePictures" | "requestLimit">>;
 
 export function initialState(preferences: Preferences = {}): OverlayState {
   const defaultView = preferences.defaultView ?? "pill";
@@ -341,6 +348,7 @@ export function initialState(preferences: Preferences = {}): OverlayState {
     steering: null,
     instructions: [],
     draft: "",
+    requestLimit: null,
     step: null,
     steps: [],
     guide: null,
@@ -385,6 +393,7 @@ const toIdle = (state: OverlayState): OverlayState => ({
     voiceApprovals: state.voiceApprovals,
     voiceSound: state.voiceSound,
     voicePictures: state.voicePictures,
+    requestLimit: state.requestLimit,
   }),
   micTaken: state.micTaken,
   liveVoice: { ...state.liveVoice, listening: false },
@@ -406,7 +415,7 @@ const stopped = (state: OverlayState): OverlayState =>
   isRunning(state.phase)
     ? {
         ...toIdle(state), phase: "stopped", message: state.liveVoice.on ? STOPPED_WITH_VOICE : STOPPED, view: "pill", fresh: true,
-        turns: state.fromAgent ? [] : [...state.turns, { request: adoptedRequest(state), summary: STOPPED }],
+        turns: state.fromAgent ? [] : [...state.turns, turnOf(state, STOPPED)],
       }
     : toIdle(state);
 
@@ -452,7 +461,7 @@ function submit(state: OverlayState, action: Extract<UiAction, { type: "ui/submi
   }
   // After a stop the task is gone but its turns are kept: the follow-up runs as a new task, so nothing the stopped one
   // still says can reach it.
-  const turns = state.task === null ? state.turns : [...state.turns, { request: adoptedRequest(state), summary: state.message }];
+  const turns = state.task === null ? state.turns : [...state.turns, turnOf(state, state.message)];
   return {
     ...toIdle(state),
     // The microphone session survives a typed task and follow-ups. Its first frame is reported only once.
@@ -487,6 +496,10 @@ export function adoptedRequest(state: OverlayState): string {
   const read = state.instructions.filter((given) => given.state === "read").map((given) => given.text);
   return [state.request, ...read.map((text) => `Changed while it ran: ${text}`)].join("\n\n");
 }
+
+/** The task shown, as the next request tells of it. */
+const turnOf = (state: OverlayState, summary: string): Turn =>
+  ({ task: state.task ?? "", request: adoptedRequest(state), summary });
 
 /** A finished dry run of a request that makes sense alone; one that follows up on others would lose what it is about. */
 export const canRunForReal = (state: OverlayState): boolean =>
@@ -679,7 +692,7 @@ function reduceUi(state: OverlayState, action: UiAction): OverlayState {
     case "ui/reuse":
       return reuse(state, action.text);
     case "ui/answer":
-      if (state.phase !== "confirm" || (action.allow && !canAllow(state))) return state;
+      if (state.phase !== "confirm" || (action.allow && !canAllow(state, action.readInClient))) return state;
       return { ...state, phase: "thinking", confirm: null, view: state.confirm?.returnTo ?? state.view };
     case "ui/review":
       return review(state);

@@ -726,9 +726,8 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     } else {
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
-            && (admission.private_mode || std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"))
-                || handoff::background_request(&admission, &command.line));
-        // Exclude saved notes and front-window context from Classic, Private and background tasks.
+            && std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"));
+        // The worker leaves out what is not for the apps of the request or, in Private mode, for the picked app.
         let body = if skip_notes { command.line } else { with_app_notes(&core, command.line) };
         crate::language::with_language(body, language)
     };
@@ -1886,6 +1885,12 @@ async fn open_settings(app: AppHandle, pane: Option<String>) {
 
 // ---- windows, tray, shortcuts ---------------------------------------------
 
+/// The address of a page that has to know whether the agent is part of this program (`isNative` in native.ts).
+fn page_url(view: &str) -> String {
+    let native = cfg!(all(windows, feature = "native-runtime"));
+    format!("index.html?view={view}{}", if native { "&native=1" } else { "" })
+}
+
 fn show_settings(app: &AppHandle, pane: &str) {
     if let Some(existing) = window(app, SETTINGS) {
         let _ = existing.emit("show-pane", pane);
@@ -1893,7 +1898,7 @@ fn show_settings(app: &AppHandle, pane: &str) {
         let _ = existing.set_focus();
         return;
     }
-    let url = WebviewUrl::App(format!("index.html?view=settings&pane={pane}").into());
+    let url = WebviewUrl::App(page_url(&format!("settings&pane={pane}")).into());
     let _ = WebviewWindowBuilder::new(app, SETTINGS, url)
         .title("Vayun Settings")
         .inner_size(860.0, 620.0)
@@ -2048,9 +2053,9 @@ fn cold_start_only_preloads_visible_windows_on_windows() {
 
 fn build_overlay_windows(app: &AppHandle, show_mascot: bool) -> tauri::Result<()> {
     let page = if app.state::<Core>().store.0.is_none() {
-        "index.html?view=bar&portable=1"
+        "index.html?view=bar&portable=1".into()
     } else {
-        "index.html?view=bar"
+        page_url("bar")
     };
     let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App(page.into()))
         .on_page_load(|bar, page| {

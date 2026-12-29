@@ -123,6 +123,24 @@ describe("Controller", () => {
       expect(shown.some((s) => s.phase === "confirm")).toBe(false);
     });
 
+    it.each(["native-visual-1", "native-recap-1"])("takes the yes to %s, which the panel would show whole first", (id) => {
+      ask();
+      transport.deliver({ ...question, id });
+      result("allow", "t1", id);
+      expect(answers()).toEqual([{ type: "answer", id, task: "t1", allow: true }]);
+      expect(shown.some((s) => s.phase === "confirm")).toBe(false);
+      expect(last().phase).toBe("thinking");
+    });
+
+    it("asks for the review here once such a question is back", () => {
+      ask();
+      transport.deliver({ ...question, id: "native-visual-1" });
+      result("local", "t1", "native-visual-1");
+      controller.handle({ type: "answer", allow: true });
+      expect(last().phase).toBe("confirm");
+      expect(answers()).toHaveLength(0);
+    });
+
     it("falls back to the same local question and drops a late client answer", () => {
       ask();
       result("local");
@@ -490,12 +508,22 @@ describe("Controller", () => {
     controller.handle({ type: "open" });
     controller.handle({ type: "submit", text: "Try the File menu" });
     expect(transport.sent.at(-1)).toMatchObject({
-      type: "follow_up", task: "t2", text: "Try the File menu", previous_request: "Export this report", previous_summary: "Stopped",
+      type: "follow_up", task: "t2", text: "Try the File menu", previous_task: "t1", previous_request: "Export this report",
+      previous_summary: "Stopped",
     });
     controller.handle({ type: "stop" });
     controller.handle({ type: "open" });
     controller.handle({ type: "submit", text: "Leave it open" });
-    expect(transport.sent.at(-1)).toMatchObject({ type: "follow_up", task: "t3", previous_request: "Try the File menu" });
+    expect(transport.sent.at(-1)).toMatchObject({ type: "follow_up", task: "t3", previous_task: "t2", previous_request: "Try the File menu" });
+  });
+
+  it("goes on from a failed task under its own id, so it names no other", () => {
+    start();
+    transport.deliver({ type: "failed", task: "t1", reason: "Timed out", detail: "" });
+    controller.handle({ type: "submit", text: "Try again" });
+    const sent = transport.sent.at(-1);
+    expect(sent).toMatchObject({ type: "follow_up", task: "t1", previous_request: "Export this report", previous_summary: "Timed out" });
+    expect(sent).not.toHaveProperty("previous_task");
   });
 
   it("stops the task, says so for a few seconds, then goes idle", () => {

@@ -34,7 +34,8 @@ Vayun checks the app in each of them against your pick, letter for letter. This 
 can save, on this PC or elsewhere, for tasks from the bar and from another agent through MCP:
 
 - **The first question names the app** and says that its name goes to the model. For a hosted model it also names
-  the provider and the model. No list of apps and no saved notes go along. A task from the bar that goes on from
+  the provider and the model. No list of apps goes along, and of your [saved notes](using.md#notes-for-one-app) only
+  those for the picked app, whatever else the request names. The question says how many. A task from the bar that goes on from
   the one just finished sends the previous request and its summary, and the question says so.
 - **Each look asks again.** It takes the picked app only. If another app is in front, the look fails. A hosted
   model that accepts images gets that window as a picture, and so does a local one in Act from the bar or in

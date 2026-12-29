@@ -72,7 +72,7 @@ texts! {
 
     // The request.
     NOTES = "Your saved notes for apps cannot go with this request. Shorten or remove them in Settings → Notes for one app, or write the request without the name of the app.";
-    REQUEST = "This request has text or options that no worker here takes. Write it again as plain text of up to 4 KB.";
+    REQUEST = "This request has text or options that no worker here takes. Write it again as plain text of up to 16 KB.";
     SCRIPT = "The Demo plays its script only in Act, Guide or Dry run mode. Choose one of them.";
     LOCATE = "/locate, /locate-click and /watch_and_click need a new Act request typed with the microphone off (/locate App | target) and a local model. Set VAYUN_NATIVE_LOCATOR=1, for clicks also VAYUN_NATIVE_LOCATOR_CLICK=1 or VAYUN_NATIVE_WATCH_AND_CLICK=1. Turn off Private mode, Background and Send input directly to controls.";
     LOCATE_REMOTE = "/locate, /locate-click and /watch_and_click run only from the bar on this computer.";

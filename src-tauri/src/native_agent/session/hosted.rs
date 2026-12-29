@@ -44,6 +44,14 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    /// Which apps' notes a question counts.
+    pub(super) fn whose_notes(&self) -> String {
+        match self.private_scope() {
+            Some(app) => format!("the selected app “{app}”"),
+            None => "apps named in this request or in front".into(),
+        }
+    }
+
     pub(super) fn hosted_question(&self, task: &Task) -> Option<String> {
         let worker = self.hosted_worker()?;
         let to = self.recipient()?;
@@ -116,16 +124,14 @@ impl<F: Fn(String)> Engine<F> {
         };
         let notes = match &task.notes {
             Some(notes) => {
-                let count = note_count(notes);
-                format!(
-                    "Include {count} saved app note(s) for apps named in this request or in front in each request to {name}. "
-                )
+                let (count, whose) = (note_count(notes), self.whose_notes());
+                format!("Include {count} saved app note(s) for {whose} in each request to {name}. ")
             }
             None => String::new(),
         };
         let client = if remote {
             let receives = "The requesting MCP client receives step titles and the answer or summary.";
-            format!(" {}", task.changes.client(receives))
+            format!(" {}{}", task.changes.client(receives), self.forms_note(task))
         } else {
             String::new()
         };

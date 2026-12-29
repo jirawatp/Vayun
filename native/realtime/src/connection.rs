@@ -40,6 +40,8 @@ const MAX_REPLY_EVENTS: usize = 65_536;
 pub const MAX_SAID: usize = 4 * 1024;
 /// Text a context or note may carry.
 const MAX_NOTE: usize = 64 * 1024;
+/// One request to the task model: its goal and what came before, the steps so far and what a window shows.
+const MAX_REQUEST: usize = 256 * 1024;
 
 // --- endpoints and credentials -------------------------------------------------------------------------------------
 
@@ -1177,7 +1179,7 @@ impl<T: Transport> BrainConnection<T> {
     /// The request, a change to it, or a note of this computer's.
     pub fn text(&mut self, text: &str) -> Result<(), ConnFault> {
         self.link.check()?;
-        if text.len() > MAX_NOTE {
+        if text.len() > MAX_REQUEST {
             return Err(ConnFault::TooLarge);
         }
         let wire = self.wire.text(text).map(|w| vec![w]);

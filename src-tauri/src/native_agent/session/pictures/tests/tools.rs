@@ -16,6 +16,8 @@ use crate::native_agent::{
 };
 use std::cell::Cell;
 
+mod timings;
+
 const LOCAL: &str = "ollama/offline-check";
 const CHAT: &str = "openai/sees-all";
 const REALTIME: &str = "qwen-omni";

@@ -141,6 +141,8 @@ export interface SettingsApi extends NotesApi {
   save(settings: Settings): Promise<void>;
   bindings(): Promise<Record<string, string>>;
   platform(): Platform;
+  /** Whether the agent is part of this program, as in the Windows app. It asks before every step. */
+  native(): boolean;
   history(): Promise<HistoryItem[]>;
   clearHistory(): Promise<void>;
   keyStatus(provider: string): Promise<KeyStatus>;

@@ -209,14 +209,14 @@ pub(super) fn prepare_private(
     app: &str,
     previous: Option<&Value>,
     image: Option<WindowImage>,
-    recap: bool,
-    reply: Option<&'static str>,
+    c: &super::Conversation,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     if previous.is_some_and(|p| !named(p) || p["kind"] != "read" || p["app"] != app) {
         return Err(READ_FIRST);
     }
     let rules = format!("{RULES}{}", super::PRIVATE);
-    body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
+    body["messages"][0]["content"] =
+        super::instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
     prepare_image(body, previous, image, Extra::default())
 }
 
@@ -224,8 +224,7 @@ pub(super) fn prepare_background(
     mut body: Value,
     previous: Option<&Value>,
     image: Option<WindowImage>,
-    recap: bool,
-    reply: Option<&'static str>,
+    c: &super::Conversation,
     mut rules: std::borrow::Cow<'static, str>,
     only: Option<&str>,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
@@ -237,7 +236,8 @@ pub(super) fn prepare_background(
     if only.is_some() {
         rules.to_mut().push_str(super::PRIVATE);
     }
-    body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
+    body["messages"][0]["content"] =
+        super::instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
     prepare_image(body, previous, image, Extra::default())
 }
 

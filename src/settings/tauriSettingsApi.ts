@@ -17,12 +17,13 @@ function notesCall(command: string, args: Record<string, unknown>): Promise<AppN
   return readable(invoke<AppNotes>(command, args));
 }
 
-export function tauriSettingsApi(platform: Platform): SettingsApi {
+export function tauriSettingsApi(platform: Platform, native = false): SettingsApi {
   return {
     load: () => invoke<Settings>("get_settings"),
     save: (settings) => readable(invoke<void>("save_settings", { settings })),
     bindings: () => invoke<Record<string, string>>("get_bindings"),
     platform: () => platform,
+    native: () => native,
     history: () => invoke<HistoryItem[]>("list_history"),
     clearHistory: () => invoke<void>("clear_history"),
     keyStatus: (provider) => invoke<KeyStatus>("key_status", { provider }),

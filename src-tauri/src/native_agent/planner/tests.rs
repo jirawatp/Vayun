@@ -438,7 +438,12 @@ fn both_sides_of_every_input_need_a_read_of_that_app() {
 
 #[test]
 fn only_bounded_text_and_recent_history_reach_the_request() {
-    assert!(Conversation::new(&"a".repeat(4097)).is_err());
+    assert!(Conversation::new(&"a".repeat(REQUEST_BYTES + 1)).is_err());
+    // 16 KiB in any script, whole.
+    let long = "ก".repeat(REQUEST_BYTES / 3);
+    let body = Conversation::new(&long).unwrap().request("local", None).unwrap();
+    let input: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["goal"], long);
     let mut chat = Conversation::new("inspect").unwrap();
     assert!(chat.request("local", Some("unexpected")).is_err());
     assert!(chat.request("local", None).is_ok());

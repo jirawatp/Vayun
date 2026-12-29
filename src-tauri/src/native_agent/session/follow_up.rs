@@ -1,7 +1,7 @@
 //! Parse a single completed turn as plain context, never as a proposal.
 //! The caller and worker both require an explicit mode for this new turn.
 use super::{Recap, Scrubber, Value};
-use crate::native_agent::preview_goal;
+use crate::native_agent::{planner::limits::RECAP_BYTES, preview_goal};
 
 // Shared with the bar selector. This checks the wire shape only. No
 // credential, profile or previous task lookup belongs in the selector.
@@ -32,7 +32,8 @@ pub(super) fn fields(command: &Value) -> Option<[&str; 3]> {
     let request = command["previous_request"].as_str()?;
     let summary = command["previous_summary"].as_str()?;
     let fields = [goal, request, summary];
-    (goal.len() + request.len() + summary.len() <= 4096 && fields.iter().copied().all(preview_goal)).then_some(fields)
+    // What came before is counted apart, so a long answer leaves the new words all their room.
+    (request.len() + summary.len() <= RECAP_BYTES && fields.iter().copied().all(preview_goal)).then_some(fields)
 }
 
 pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> {
@@ -49,6 +50,8 @@ pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> 
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::RECAP_BYTES;
+    use crate::native_agent::planner::limits::REQUEST_BYTES;
     use std::cell::RefCell;
     fn command() -> Value {
         json!({"dir":"command","type":"follow_up","task":"t","text":"What changed?",
@@ -122,6 +125,19 @@ mod tests {
     }
 
     #[test]
+    fn a_long_answer_leaves_the_new_words_all_their_room() {
+        let scrubber = Scrubber::new();
+        let mut message = command();
+        message["text"] = json!("ก".repeat(REQUEST_BYTES / 3));
+        message["previous_request"] = json!("a".repeat(REQUEST_BYTES));
+        let left = RECAP_BYTES - REQUEST_BYTES;
+        message["previous_summary"] = json!("b".repeat(left));
+        assert_eq!(super::parse(&message, &scrubber).unwrap().summary.len(), left);
+        message["previous_summary"] = json!("b".repeat(left + 1));
+        assert!(super::parse(&message, &scrubber).is_none());
+    }
+
+    #[test]
     fn recap_refuses_overrides_large_data_pictures_and_profile_paths() {
         let scrubber = Scrubber::new();
         let parsed = super::parse(&command(), &scrubber).unwrap();
@@ -137,7 +153,8 @@ mod tests {
             ("ui", json!([])),
             ("remote", json!("s")),
             ("previous_request", json!("  ")),
-            ("previous_request", json!("a".repeat(4096))),
+            ("text", json!("a".repeat(REQUEST_BYTES + 1))),
+            ("previous_request", json!("a".repeat(REQUEST_BYTES + 1))),
             ("previous_summary", json!({"action":"type"})),
             ("previous_summary", json!("data:image/png;base64,")),
             ("previous_summary", json!(r"C:\Users\Example\Desktop\draft.txt")),

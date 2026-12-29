@@ -187,6 +187,55 @@ fn a_stop_is_the_persons_and_no_withdrawal() {
     }
 }
 
+/// The bar shows the words that were heard as a stopped request, so the next one can go on from them.
+#[test]
+fn the_next_request_goes_on_from_the_words_that_a_stop_cut_off() {
+    let follow = |request: &str, summary: &str| {
+        json!({"type":"follow_up","task":"one","text":"And now?","ui":["confirm_picture"],
+            "previous_request":request,"previous_summary":summary})
+    };
+    for (spoken, complete) in [(false, false), (true, false), (false, true)] {
+        let mut check = Check::new(&["--local-preview"]);
+        let _heard = check.listen(true, true);
+        check.engine.seat.keep(
+            &Vec::new(),
+            "one",
+            Vec::new(),
+            crate::native_agent::conversation::Exchange::new("guide", "Earlier task", "One line", &[]),
+        );
+        check.send(json!({"type":"set_mode","mode":"guide"}));
+        let mut first = follow("Earlier task", "One line");
+        (first["text"], first["early"]) = (json!(FIRST), json!(true));
+        check.send(first);
+        assert_eq!(kinds(&check.take()), ["thinking"]);
+        if complete {
+            // Paused, so the whole sentence is there and has not begun.
+            check.send(json!({"type":"pause","task":"one"}));
+            assert_eq!(kinds(&check.take()), ["paused"]);
+            pass_on(&mut check);
+        }
+        if spoken {
+            assert!(check.voice.stop());
+        } else {
+            check.send(json!({"type":"stop","task":"one"}));
+        }
+        assert_eq!(kinds(&check.wake()), ["stopped"]);
+        let words = if complete { WHOLE } else { FIRST };
+        check.send(json!({"type":"set_mode","mode":"guide"}));
+        check.send(follow(words, "Stopped"));
+        assert_eq!(kinds(&check.take()), ["thinking"]);
+        let turns = &check.engine.task.as_ref().unwrap().earlier.as_ref().unwrap().turns;
+        assert_eq!(turns.len(), 2, "{spoken} {complete}: and what came before them");
+    }
+    // A sentence that was no request is no turn.
+    let (mut check, _heard) = said();
+    assert!(check.voice.withdraw());
+    taken_back(&check.wake());
+    check.send(json!({"type":"set_mode","mode":"act"}));
+    check.send(follow(FIRST, "Stopped"));
+    assert!(check.engine.task.as_ref().is_none_or(|task| task.earlier.is_none()));
+}
+
 #[test]
 fn once_voice_said_the_whole_of_it_the_task_goes_on_without_voice() {
     for clean in [true, false] {

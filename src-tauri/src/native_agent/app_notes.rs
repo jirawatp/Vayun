@@ -1,14 +1,13 @@
 //! The saved notes that go with an instruction from the bar, by the rules of
 //! app_notes.py: those of an app the instruction names, and of the app in
-//! front. The caller authenticates the source and validates the stripped
+//! front. In Private mode only those of the picked app go along, whatever the
+//! instruction names (`scope.notes_for`). The caller authenticates the source and validates the stripped
 //! command. A name is only compared here. It never leaves this PC by itself.
 use super::commitment::word_char;
 use crate::notes::{MAX_APPS, MAX_CHARS, MAX_NOTES};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-/// Room for the notes of several apps in any script. More than this refuses the command.
-const MAX_SELECTED_BYTES: usize = 16 * 1024;
 const MAX_NAME: usize = 256;
 
 fn plain(text: &str) -> bool {
@@ -43,9 +42,23 @@ fn names(text: &[char], app: &[char]) -> bool {
     })
 }
 
+/// Whether these are the notes of this one app.
+pub(super) fn only_of(notes: &Value, app: &str) -> bool {
+    let app = folded(app);
+    notes
+        .as_object()
+        .is_some_and(|notes| notes.keys().all(|name| folded(name) == app))
+}
+
+/// The limits of Settings bound the size too, at some 45 KB for every app and every note in any script.
 /// Err means the command cannot use this profile. Ok(None) means every
 /// entry was checked and no notes belong to this particular instruction.
 pub(crate) fn select_local(command: &Value) -> Result<Option<Value>, ()> {
+    select(command, None)
+}
+
+/// As `select_local`. With `only`, the app picked in Private mode, nothing else chooses a note.
+pub(super) fn select(command: &Value, only: Option<&str>) -> Result<Option<Value>, ()> {
     let start = match command["type"].as_str() {
         Some("start") => true,
         Some("follow_up") => false,
@@ -74,6 +87,7 @@ pub(crate) fn select_local(command: &Value) -> Result<Option<Value>, ()> {
         )),
     };
     let text = folded(text);
+    let only = only.map(folded);
     let notes = command["notes"].as_object().ok_or(())?;
     if !(1..=MAX_APPS).contains(&notes.len()) {
         return Err(());
@@ -95,16 +109,17 @@ pub(crate) fn select_local(command: &Value) -> Result<Option<Value>, ()> {
         {
             return Err(());
         }
-        if names(&text, &name) || front.as_ref() == Some(&name) {
+        let wanted = match &only {
+            Some(app) => *app == name,
+            None => names(&text, &name) || front.as_ref() == Some(&name),
+        };
+        if wanted {
             selected.insert(app.clone(), entries.clone());
         }
         seen.insert(name);
     }
     if selected.is_empty() {
         return Ok(None);
-    }
-    if serde_json::to_vec(&selected).map_err(|_| ())?.len() > MAX_SELECTED_BYTES {
-        return Err(());
     }
     Ok(Some(Value::Object(selected)))
 }
@@ -142,6 +157,37 @@ mod tests {
         assert!(matches!(select_local(&command), Ok(Some(notes)) if notes == json!({"Mail":["One","Two"]})));
     }
 
+    // test_app_notes.py: in_private_mode_only_the_shared_apps_notes_reach_the_agent and
+    // in_private_mode_the_shared_apps_notes_apply_without_naming_it.
+    #[test]
+    fn in_private_mode_only_the_notes_of_the_picked_app_are_chosen() {
+        let mut command = start("Compare C++ with x-x");
+        command["front_app"] = json!("x-x");
+        let mail = json!({"Mail":["One","Two"]});
+        for picked in ["Mail", "mail"] {
+            assert_eq!(select(&command, Some(picked)), Ok(Some(mail.clone())));
+        }
+        assert_eq!(select(&command, Some("Safari")), Ok(None));
+        assert!(only_of(&mail, "MAIL") && !only_of(&mail, "Mai") && !only_of(&command["notes"], "Mail"));
+        // The rest has to be readable all the same.
+        command["notes"]["C++"] = json!(["two\nlines"]);
+        assert_eq!(select(&command, Some("Mail")), Err(()));
+    }
+
+    #[test]
+    fn every_note_that_settings_can_store_fits() {
+        let mut command = start("");
+        let names: Vec<_> = (0..MAX_APPS).map(|n| format!("{n}{}", "ก".repeat(85))).collect();
+        command["text"] = json!(names.join(" "));
+        let full = vec!["🦉".repeat(MAX_CHARS); MAX_NOTES];
+        command["notes"] = names
+            .iter()
+            .map(|name| (name.clone(), json!(full)))
+            .collect::<Map<_, _>>()
+            .into();
+        assert_eq!(select_local(&command), Ok(Some(command["notes"].clone())));
+    }
+
     #[test]
     fn only_the_current_text_can_nominate_an_app() {
         let mut command = json!({"dir":"command","type":"follow_up","task":"t","text":"ลองใหม่",
@@ -171,7 +217,7 @@ mod tests {
             ("front_app", json!("Mail\n")),
             ("front_app", json!("x".repeat(MAX_NAME + 1))),
             ("app_notes", json!({})),
-            ("text", json!("x".repeat(4097))),
+            ("text", json!("x".repeat(16 * 1024 + 1))),
         ] {
             let mut command = start("Mail");
             command[field] = value;
@@ -231,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn size_limit_applies_to_serialized_selected_notes_only() {
+    fn only_the_apps_that_the_request_names_are_taken_from_a_full_file() {
         let mut command = start("App0");
         for n in 0..MAX_APPS {
             command["notes"][format!("App{n}")] = json!(vec!["ก".repeat(MAX_CHARS); MAX_NOTES]);
@@ -242,8 +288,6 @@ mod tests {
         assert!(matches!(select_local(&command), Ok(Some(notes)) if notes.as_object().unwrap().len() == 1));
         command["text"] = json!("App0 App1 App2 App3");
         assert!(matches!(select_local(&command), Ok(Some(notes)) if notes.as_object().unwrap().len() == 4));
-        command["text"] = json!("App0 App1 App2 App3 App4 App5");
-        assert!(select_local(&command).is_err());
     }
 
     #[test]

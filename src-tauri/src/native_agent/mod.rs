@@ -54,6 +54,7 @@ pub(crate) mod policy_image;
 pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
+mod run_log;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) use planner::{language, takes_no_pictures};
 pub(crate) use planner::{preview_goal, visual_model};

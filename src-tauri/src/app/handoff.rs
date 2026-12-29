@@ -820,7 +820,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 .is_some_and(|core| core.notes.load().is_ok_and(|saved| saved.permits(approved)))
         })
         .with_overlay_route(move |command, pending| {
-            let launch = choose(&bar, command, pending, route::bar)?;
+            let launch = choose(&bar, command, pending, route::bar_or_refusal)?;
             // A task policy covers one task for as long as the app runs.
             if route::single_use(&launch) && used.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 return Err(refusal::POLICY_USED);
@@ -829,17 +829,6 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         })
         .with_handoff_route(move |command| choose(&remote, command, None, route::handoff))
         .with_drive_route(move |call| choose(&steps, &Value::Null, None, |ask| route::drive(ask, call)))
-}
-
-/// Whether the background worker gets this bar request. It takes no saved
-/// notes, so none may be added.
-pub(super) fn background_request(saved: &Settings, line: &str) -> bool {
-    use crate::settings::OverlayMode;
-    let command = serde_json::from_str::<Value>(line).unwrap_or_default();
-    command["type"] == "start"
-        && (command["background"] == true
-            || saved.mode == OverlayMode::Background
-            || (saved.background_input && command["mode"] == "act"))
 }
 
 /// Why a picture search cannot run, before the request gets anything else.
@@ -1852,7 +1841,7 @@ mod tests {
                 ("background", json!(true)),
                 ("recap", json!({})),
                 ("steer", json!(true)),
-                ("text", json!("ก".repeat(1366))),
+                ("text", json!("ก".repeat(5462))),
                 ("text", json!(" ")),
                 ("text", json!("data:image/png")),
                 ("text", json!("bad\u{0}text")),
@@ -2011,7 +2000,7 @@ mod tests {
             ("task", json!("a\nb")),
             ("task", json!("x".repeat(257))),
             ("text", json!(" ")),
-            ("text", json!("ก".repeat(1366))),
+            ("text", json!("ก".repeat(5462))),
             ("text", json!("data:image/png")),
             ("background", json!(true)),
             ("background", json!(0)),

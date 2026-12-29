@@ -126,3 +126,9 @@ def test_the_words_of_a_refusal_do_not_turn_voice_off():
     for why in ("look", "busy", "gone", "off"):
         line = json.dumps(dict(dir="command", type="set_live_voice", on=False, why=why))
         assert protocol.parse_command(line) is None
+
+
+def test_a_follow_up_may_name_the_stopped_task_it_goes_on_from():
+    line = {"dir": "command", "type": "follow_up", "task": "t2", "text": "Now?", "previous_task": "t1"}
+    assert protocol.parse_command(json.dumps(line)).previous_task == "t1"
+    assert protocol.parse_command(json.dumps({**line, "previous_task": 1})) is None

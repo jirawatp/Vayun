@@ -30,11 +30,18 @@ off in Settings → Privacy and safety.
 
 Keep short notes the agent follows in one app, for example Mail: *Sign emails with 'Best, Sam'*. Add and remove
 them in Settings → Notes for one app. A task gets an app's notes when its request names the app, or when that app
-was in front as you last opened the bar (on macOS and Windows). Other tasks never see them. You can keep notes for 10 apps, 5 notes per
+was in front as you last opened the bar (on macOS and Windows). In Private mode it gets those of the app you picked and
+no others. Other tasks never see them. You can keep notes for 10 apps, 5 notes per
 app, 200 characters per note. The check before risky steps never reads notes, and the agent is told that
 notes change no confirmation. *Never send notes* keeps them stored and sends none.
 
 ### How sure is "asks first"?
+
+**In the Windows app** (the build without Python) every step asks: each look at a window, and each click, keystroke
+or text. No setting turns that off, so Settings → Privacy shows the two confirmation switches on and fixed. A yes
+covers one step. Only an agreement for repeated clicks covers more, and it names its area and limits. In the Demo,
+which sends no input, you can change both switches. What follows about them is for the other builds.
+“Pause when I use the mouse or keyboard” works in all of them.
 
 In Settings → Privacy, the two confirmation switches and “Pause when I use the mouse or keyboard”
 take effect in the running task, including a task driven over MCP. Each new step uses the saved settings.
@@ -132,8 +139,8 @@ Settings → Appearance has three choices, each independent of the others:
 - **While a task runs**: what the bar shows, from the next task you send:
   - **Current step** (default), the pill: one steady line. It never changes width or jumps.
   - **All steps**, the panel: every step with a tick, the full answer, earlier turns, and a box to follow up. When the
-    task ends, open the panel or click the mic to say the follow-up. A line under the box says whether dictation is
-    listening.
+    task ends, also after a stop or a failure, open the panel or click the mic to say the follow-up. A line under the box
+    says whether dictation is listening.
 
 <table>
   <tr>
@@ -150,6 +157,8 @@ Press **⌥Space** to open the panel and type there, and again to go back to the
 instead, choose **All steps** under "While a task runs".
 
 The box grows with your request. **Enter** runs it and **Shift+Enter** starts a new line.
+On Windows a request can hold 16 KB of text, together with what you change while it runs. A line under the box says
+how much to take out when it is longer, and nothing is sent.
 
 **History** opens your finished tasks inside the panel. Click one to see its whole request and its result. **Edit and
 run again** puts the request back in the box and turns dictation off, so that it does not replace the request. Turn it

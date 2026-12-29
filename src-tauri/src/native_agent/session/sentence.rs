@@ -119,6 +119,21 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    /// A stop in the middle of the sentence. The bar shows the words it had as a stopped request, and the next one can
+    /// go on from them as from any other.
+    pub(super) fn keep_words(&mut self, task: &mut Task) {
+        let Some(hold::Deferred::Sentence(sentence)) = task.keep_sentence().map(|work| *work) else {
+            return;
+        };
+        let earlier = self.seat.take(&self.invocation, &sentence.message);
+        let words = sentence.message["text"].as_str().unwrap_or_default().trim();
+        let same = |text: &str| self.scrubber.text(text) == text;
+        if same(words) {
+            task.route = Route::PlannerConsent(words.to_owned(), None);
+            task.earlier = earlier.filter(|earlier| earlier.clean(same)).map(Box::new);
+        }
+    }
+
     fn no_request(&mut self, task: &mut Task) -> bool {
         self.clear(task, "stopped", "Stopped.");
         self.take_back(task);
@@ -225,6 +240,7 @@ impl<F: Fn(String)> Engine<F> {
                 self.steered(task, &words, false);
                 return self.pause_for_review(task, steering::NOT_APPLIED);
             }
+            task.log.steered(words.as_str().unwrap_or_default());
         }
         self.consent(task)
     }
