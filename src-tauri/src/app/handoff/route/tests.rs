@@ -321,6 +321,17 @@ fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task
                 ..settings.clone()
             };
             assert_eq!(args(pick(bar, &voice, &command, pending, &[ON])), plain);
+            // Or said to a conversation.
+            let said = Ask {
+                dir: Path::new("app"),
+                saved: &settings,
+                command: &command,
+                pending,
+                fake: false,
+                voiced: true,
+                var: &|name| (name == ON.0).then(|| ON.1.into()),
+            };
+            assert_eq!(args(bar(&said)), plain);
         }
         for mode in ["guide", "dry"] {
             assert!(!marked(&args(pick(bar, &settings, &start(mode), None, &[ON]))));
@@ -1376,6 +1387,56 @@ fn a_picture_search_that_cannot_run_says_so() {
         ("VAYUN_TASK_POLICY", "{}", why::POLICY_REQUEST),
     ] {
         assert_eq!(reason(&sees, &[(name, value)]), Some(expected));
+    }
+}
+
+/// A conversation has a model that chooses the words, so its request is not a
+/// typed one. The reason names every switch and setting in the way.
+#[test]
+fn only_typed_words_start_a_picture_search() {
+    let _on = locator::eye::Switches::on();
+    let sees = saved("ollama/qwen3-vl:4b");
+    let dictated = Settings {
+        mic_on: true,
+        ..sees.clone()
+    };
+    for (text, kind) in [
+        ("/locate Notes | Save", None),
+        ("/locate-click Notes | Save", Some(locator::CLICK)),
+        (
+            r#"/watch_and_click {"app":"Notes","target":"Save"}"#,
+            Some(locator::WATCH),
+        ),
+    ] {
+        let mut search = start("act");
+        search["text"] = json!(text);
+        let ask = |saved, voiced| {
+            bar(&Ask {
+                dir: Path::new("app"),
+                saved,
+                command: &search,
+                pending: None,
+                fake: false,
+                voiced,
+                var: &|_| None,
+            })
+        };
+        let typed: Vec<_> = ["--local-visual"].into_iter().chain(kind).collect();
+        assert_eq!(args(ask(&sees, false)), typed);
+        assert_eq!(ask(&sees, true).err(), Some(why::LOCATE));
+        assert_eq!(ask(&dictated, false).err(), Some(why::LOCATE));
+        assert!(why::LOCATE.contains(text.split(' ').next().unwrap()));
+    }
+    for part in [
+        "VAYUN_NATIVE_LOCATOR=1",
+        "VAYUN_NATIVE_LOCATOR_CLICK",
+        "VAYUN_NATIVE_WATCH_AND_CLICK",
+        "microphone",
+        "Private mode",
+        "Background",
+        "Send input directly to controls",
+    ] {
+        assert!(why::LOCATE.contains(part), "{part}");
     }
 }
 

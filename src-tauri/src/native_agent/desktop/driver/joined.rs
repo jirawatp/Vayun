@@ -11,7 +11,7 @@
 use super::super::{
     super::input_monitor,
     protocol::{Dispatch, Input},
-    Desktop, DirectedProfile, WindowImage,
+    Desktop, DirectedProfile, WindowImage, RESTARTING,
 };
 use super::*;
 use crate::desktop_driver::testbed::{on_the_way, pixel, real_input, wine, Alone, Program, AT, SIZE};
@@ -328,9 +328,15 @@ fn the_window_in_front_gets_every_kind_of_approved_input() {
     assert_eq!(pointer(), [AT[0] + 33, AT[1] + 44]);
     assert!(!button_down());
 
+    // After a driver that worked the next one may start at once.
+    let driver = scene.driver();
+    scene.desktop.step_aside();
+    assert!(driver != 0 && ended(driver));
+    assert!(scene.desktop.connect(&scene.cancel).is_ok());
     let driver = scene.driver();
     scene.desktop.retire();
     assert!(driver != 0 && ended(driver));
+    assert_eq!(scene.desktop.connect(&scene.cancel).err(), Some(RESTARTING));
 }
 
 #[test]
@@ -574,7 +580,10 @@ fn the_driver_ends_with_an_app_that_is_killed() {
 fn text_with_a_new_line_long_text_and_rare_keys_arrive_complete() {
     let Some(mut scene) = Scene::open(false) else { return };
     let characters = |lines: Vec<String>| -> Vec<String> {
-        lines.iter().filter_map(|line| line.strip_prefix("0x102 ").map(str::to_owned)).collect()
+        lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("0x102 ").map(str::to_owned))
+            .collect()
     };
     let text = scene.action("type", json!({"text": "a\nb"}));
     assert_eq!(characters(scene.send(&text)), ["0x61", "0xd", "0x62"]);
@@ -595,5 +604,8 @@ fn a_window_with_a_twin_of_another_program_still_gets_its_own_click() {
     assert_eq!(scene.send(&click), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"]);
     let cancel = scene.cancel.clone();
     let mut driver = Driver::start(&std::env::current_exe().unwrap(), &cancel).unwrap();
-    assert_eq!(driver.captions(&scene.app.app, &cancel).unwrap(), [scene.app.title.clone()]);
+    assert_eq!(
+        driver.captions(&scene.app.app, &cancel).unwrap(),
+        [scene.app.title.clone()]
+    );
 }

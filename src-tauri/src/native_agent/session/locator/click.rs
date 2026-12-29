@@ -6,7 +6,7 @@ use crate::native_agent::desktop::{Candidate, Verified};
 pub(in crate::native_agent::session) enum Step {
     Process(Request),
     Capture(Request),
-    Verify(Box<Candidate>),
+    Verify(Request, Box<Candidate>),
     Click(Box<Verified>),
 }
 
@@ -71,27 +71,30 @@ impl<F: Fn(String)> Engine<F> {
         Ok(Some(match step {
             Step::Process(request) => {
                 let question = format!(
-                    "Start a mouse-enabled driver and capture one foreground window of {} for the local search? \
-                     No input now. The driver will close when this task ends.",
+                    "Start a mouse-enabled driver and capture one foreground window of {} for the local search \
+                     and the text at the match? No input now. The driver will close when this task ends.",
                     request.app
                 );
                 (Step::Capture(request), question, deadline)
             }
             Step::Capture(request) => {
                 let candidate = self.click_target(&request, cancelled, deadline)?;
+                let (_, there) = place(&request.description, self.unkeyed(candidate.text()).as_deref());
                 let question = format!(
-                    "Possible match in {}. Capture the same window again locally to verify the image and position? \
-                     No input yet.",
+                    "Possible match in {}. {there} Capture the same window again locally to verify the image and \
+                     position? No input yet.",
                     candidate.label()
                 );
                 let limit = deadline.min(Instant::now() + std::time::Duration::from_secs(60));
-                (Step::Verify(Box::new(candidate)), question, limit)
+                (Step::Verify(request, Box::new(candidate)), question, limit)
             }
-            Step::Verify(candidate) => {
+            Step::Verify(request, candidate) => {
                 let verified = candidate.verify(cancelled, deadline)?;
+                let (warning, there) = place(&request.description, self.unkeyed(verified.text()).as_deref());
                 let question = format!(
-                    "Send one left click in {}? The match may be wrong. Vayun will capture once more locally \
-                     and move the pointer and click only if unchanged. No typing or retry.",
+                    "{warning}Send one left click for “{}” in {}? {there} The match may be wrong. Vayun will capture \
+                     once more locally and move the pointer and click only if unchanged. No typing or retry.",
+                    request.description,
                     verified.label()
                 );
                 let limit = deadline.min(verified.expires());

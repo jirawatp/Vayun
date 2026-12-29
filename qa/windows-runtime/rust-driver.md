@@ -22,7 +22,7 @@ with [Vayun's patch 0002](../../scripts/computer-use-patches/). It is
 Apache-2.0. Every ported file says so at the top and is listed in
 [`adapted-code.json`](../../scripts/adapted-code.json). The region stream
 is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
-has about 13,000 lines without its tests. The C# folder has 41,335.
+has about 14,000 lines without its tests. The C# folder has 41,335.
 
 The build without `native-runtime` still uses the C# driver.
 
@@ -45,7 +45,7 @@ The build without `native-runtime` still uses the C# driver.
 
 | Method | What it does |
 |---|---|
-| `hello`, `begin`, `finish`, cancel | As in C# |
+| `hello`, `begin`, `finish`, cancel | As in C#. With `"pixelsOnly":true` in `hello` the session offers and takes no `elements` and no input in a covered window, see [Visible pixels only](visible-pixels.md) |
 | `inspect` | Running apps, windows with one exact title, the windows of one app, a point in a covered window |
 | `capture` | One window, as a PNG |
 | `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
@@ -66,7 +66,8 @@ restart each other.
 - A window that hides itself from captures gets no picture and no pointer
   input. A cloaked window gives no picture.
 - A window that moved or changed its size during a gesture stops it. C#
-  followed the window.
+  followed the window. A window with another scale than in its picture gets no
+  pointer input either.
 - Every point of a drag must be on a display, and the pointer must not be
   confined by another program.
 - A native password field gets no text and no paste. Password fields that a
@@ -95,6 +96,9 @@ restart each other.
   press first, about 0.1 seconds at most if the program answers. If it never
   shows, the reply says that the clean-up failed. By reading, C# called that
   complete.
+- An app has one second to answer a press on one of its controls. C# set no
+  limit. Then the result is unknown, the step fails, and the task goes on
+  after a new approved read. In a covered window it ends the task.
 - After a panic in a gesture, or if Windows does not confirm that the driver
   left the window's input queue, the clean-up counts as failed too, and only a
   new driver process gets more work.
@@ -144,8 +148,9 @@ while the pipe stays open, and each kind of permission the app asks for.
 window therefore has a painted picture, and everything before and after the
 pixels is the code that ships. Wine also does not say whether a window is
 cloaked. The tests take that as no, the released code refuses. OCR does not
-work in Wine, so reads with text and the loop around a watched button did
-not run as a whole.
+work in Wine either. [Whole tasks](visible-pixels.md#the-whole-path-with-a-failing-adapter),
+with reads of text and the loops around a watched button and in an area, get
+fixed lines for painted patterns, and a function in place of the local model.
 
 A `vayun.exe` built for the test answered the offline driver benchmark
 (`--native-bridge --probe-driver`) with its own second process. Wine lacks
@@ -171,11 +176,14 @@ in Wine:
 - the two picture tests that are ignored elsewhere;
 - the region stream of a visible window, with a picture that changes and a
   window that moves away;
-- the controls of `charmap.exe` or `winver.exe`, read through UI Automation.
+- the controls of `charmap.exe` or `winver.exe`, read through UI Automation;
+- the app's own list of the covered `charmap.exe`, for a model without pictures,
+  and its checkbox switched by the number in that list. In Wine the same test
+  runs on the planted tree.
 
 `scripts/test-windows-desktop.ps1` gives each test its own process and at
 most four minutes, ends only what it started, and lists every test with its
-time. Only the last test above may skip itself, on a Windows without these
+time. Only the last two may skip themselves, on a Windows without these
 programs. **The job has not run yet.** It is written from the documentation
 and its script was tested with a stand-in for the test program.
 
@@ -195,13 +203,14 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target with `native-runtime` | Passed |
 | Clippy, Windows GNU target without it, and Linux | Passed |
-| Application library under Wine | 1,535 passed, 24 ignored |
-| Application library on Linux | 1,162 passed, 7 ignored |
-| The end-to-end tests above, six more runs in two loops at once | All passed |
-| Script tests | 361 run, 7 skipped, none failed |
+| Application library under Wine | 2,224 passed, 26 ignored |
+| Application library on Linux | 1,421 passed, 7 ignored |
+| Script tests | 426 run, 7 skipped, none failed |
 
-Every test name of [round 17](migration-17.md) remains with the same
-result under Wine; 314 names are new since then, not all of them for the driver.
+The numbers are of the build that has the driver, the lists of controls, the
+local tools and visible pixels only together. The tests share one display, so a
+full run takes several minutes and a loaded PC can need a second try for tests
+that ran out of time.
 
 ## What needs real Windows
 

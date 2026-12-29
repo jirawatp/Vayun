@@ -457,6 +457,25 @@ fn a_failure_before_any_input_leaves_the_task_and_an_uncertain_one_ends_it() {
 }
 
 #[test]
+fn an_app_that_gives_no_answer_costs_the_step_and_not_the_task() {
+    let input = r#"computer.app("Notes").press_key("enter")"#;
+    let silent = desktop::UNANSWERED;
+    let mut case = Case::drive("act", vec![], vec![Ok("ok"), Err(silent), Ok("Notes text")]);
+    let (read, _) = asked(&case.step("r", READ_NOTES));
+    case.answer(&read, true);
+    let (ask, _) = asked(&case.step("w", input));
+    let events = case.answer(&ask, true);
+    let reply = events.iter().find(|event| event["id"] == "w").unwrap();
+    assert_eq!((&reply["outcome"], &reply["note"]), (&json!("failed"), &json!(silent)));
+    assert!(events.iter().all(|event| event["type"] != "failed"), "{events:?}");
+    // The old read is used up, so the same press cannot be sent again.
+    assert_eq!(case.step("again", input).last().unwrap()["outcome"], "not_run");
+    let (look, _) = asked(&case.step("look", READ_NOTES));
+    assert_eq!(case.answer(&look, true).last().unwrap()["outcome"], "ran");
+    assert_eq!(case.calls().iter().filter(|call| *call == "key").count(), 1);
+}
+
+#[test]
 fn a_client_can_wait_for_the_driver_to_start_again() {
     let restarting = crate::native_agent::desktop::RESTARTING;
     let mut case = Case::drive("act", vec![], vec![Err(restarting), Ok("Notes text")]);

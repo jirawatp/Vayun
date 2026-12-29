@@ -43,6 +43,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 const CHECK_DEADLINE: Duration = Duration::from_secs(1);
 /// A look again before a click that Windows would join to the last one.
 const APART: Duration = ms(100);
+/// How often it is asked whether the person has finished speaking.
+const HELD: Duration = ms(20);
 /// Under this score the model found nothing.
 const MIN_SCORE: f64 = 0.15;
 
@@ -289,6 +291,8 @@ pub(super) trait World {
     fn sleep(&mut self, time: Duration);
     /// A pause, a stop, or the person's own mouse and keyboard.
     fn stopped(&self) -> Option<End>;
+    /// The person is speaking, and may be saying "stop". Nothing new starts.
+    fn held(&self) -> bool;
     /// The driver's own picture of the same window, with its text.
     fn read(&mut self) -> Result<Picture, End>;
     /// The same window, title, place and size, in front, with nothing over it.
@@ -671,6 +675,12 @@ impl<W: World> Run<'_, W> {
         }
         self.in_time()?;
         self.stop()?;
+        if self.world.held() {
+            // The time limit goes on, and what comes next is a new look.
+            self.world.sleep(HELD);
+            self.seen = self.world.now();
+            return Ok(());
+        }
         self.check()?;
         let picture = self.look()?;
         let now = picture.grid()?;
@@ -738,6 +748,9 @@ impl<W: World> Run<'_, W> {
         }
         self.stop()?;
         self.in_time()?;
+        if self.world.held() {
+            return Ok(());
+        }
         self.stale = 0;
         self.last_click = Some(self.world.now());
         if let Err(end) = self.world.click(at, (self.begun + time).min(picture.at + MAX_AGE)) {

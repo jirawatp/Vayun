@@ -122,6 +122,23 @@ fn a_list_with_a_gap_never_claims_to_be_full() {
 }
 
 #[test]
+fn an_empty_page_without_a_name_is_not_the_whole_window() {
+    let page = |name: &str, more: Value| row(2, "document", name, [0, 40, 320, 240], more);
+    let inside = row(3, "link", "Home", [9, 50, 40, 20], json!({"depth":2,"parent":2}));
+    for (rows, whole) in [
+        (vec![page("", json!({}))], false),
+        (vec![page("", json!({})), inside], true),
+        (vec![page("Start", json!({}))], true),
+        (vec![page("", json!({"value":"draft"}))], true),
+    ] {
+        let list = list([vec![row(1, "button", "Reload", [0, 0, 30, 30], json!({}))], rows].concat());
+        assert_eq!((list.complete(), list.falls_short(false)), (whole, !whole));
+        let shown = list.render("Notes", 3, &image(), false);
+        assert_eq!(shown.contains("Tree: full"), whole, "{shown}");
+    }
+}
+
+#[test]
 fn nothing_a_driver_would_not_say_becomes_a_list() {
     let good = || reply(vec![row(1, "button", "Go", [0, 0, 9, 9], json!({}))]);
     assert!(List::read(&good(), &target()).is_some());
@@ -444,6 +461,108 @@ fn the_words_of_a_control_decide_about_the_warning() {
     assert_eq!(list.at_pixel(&image(), [25, 195]), (true, true));
     assert_eq!(list.at_pixel(&image(), [10, 10]), (true, false));
     assert_eq!(list.at_pixel(&image(), [300, 270]), (false, false));
+}
+
+#[test]
+fn a_name_cannot_hide_the_word_that_asks_for_a_warning() {
+    let press = json!({"actions":["invoke"]});
+    for name in [
+        // Nobody sees what cuts the word in two.
+        "De\u{200b}lete account",
+        "De\u{ad}lete account",
+        "De\u{e0061}lete account",
+        "ส่\u{200b}ง",
+        // In the text form these mean a state or a value.
+        "OK (Delete account)",
+        "[Delete account]",
+        "Next, Value: Delete",
+        "Next, Secondary Actions: Send",
+        "OK\nDelete account",
+        "Press this button to go on now\nDelete account",
+        "Press this button to go on now\u{2028}Delete account",
+    ] {
+        let list = list(vec![row(1, "button", name, [0, 0, 20, 20], press.clone())]);
+        assert!(
+            list.sensitive(&list.aim(&act("click", 1), &image()).ok().unwrap()),
+            "{name:?}"
+        );
+    }
+    let long = "Delete all of my files in here now";
+    let risky = |role: &str, name: &str, more: Value| {
+        let list = list(vec![row(1, role, name, [0, 0, 20, 20], more)]);
+        list.sensitive(&list.aim(&act("right_click", 1), &image()).ok().unwrap())
+    };
+    for role in [
+        "list_item",
+        "combo_box",
+        "tree_item",
+        "tab",
+        "menu_item",
+        "radio_button",
+        "unknown",
+    ] {
+        assert!(risky(role, long, press.clone()), "{role}");
+        assert!(!risky(role, "Open all of my files in here now", press.clone()), "{role}");
+    }
+    // A text that does something is a button. A field with that name is none.
+    assert!(risky("static_text", "Delete account", press.clone()));
+    assert!(!risky("static_text", "Read more (new)", press.clone()));
+    assert!(!risky("text_field", "Delete account", json!({"actions":["set_value"]})));
+    // A price is on every product of a list, and on a button it is the price.
+    assert!(!risky("list_item", "Tea $5", press.clone()));
+    assert!(risky("button", "Tea (+$5)", press));
+}
+
+#[test]
+fn a_control_that_asked_for_a_warning_keeps_it_with_new_words() {
+    let target = |session: &str, window: &str| json!({"session":session,"rootWindow":window});
+    let named = |name: &str| {
+        let press = json!({"actions":["invoke"]});
+        list(vec![
+            row(1, "button", name, [0, 0, 20, 20], press.clone()),
+            row(2, "button", "Open", [30, 0, 20, 20], press),
+        ])
+    };
+    let risky = |list: &List| [1, 2].map(|at| list.sensitive(&list.aim(&act("click", at), &image()).ok().unwrap()));
+    let mut warned = Warned::default();
+    let mut read = |session: &str, window: &str, name: &str| {
+        let mut list = named(name);
+        warned.keep(&target(session, window), &mut list);
+        risky(&list)
+    };
+    assert_eq!(read("s1", "w1", "Delete"), [true, false]);
+    assert_eq!(read("s1", "w1", "OK"), [true, false]);
+    // The same number in another window, or of another driver, is another control.
+    assert_eq!(read("s1", "w2", "OK"), [false, false]);
+    assert_eq!(read("s2", "w1", "OK"), [false, false]);
+    assert_eq!(read("s1", "w1", "OK"), [true, false]);
+    for other in ["w3", "w4", "w5", "w6"] {
+        read("s1", other, "Delete");
+    }
+    assert_eq!(read("s1", "w1", "OK"), [false, false]);
+    assert_eq!(warned.0.len(), WINDOWS);
+}
+
+#[test]
+fn a_part_of_a_page_that_is_a_button_counts_at_its_pixel() {
+    let group = |name: &str, more: Value| list(vec![row(1, "group", name, [0, 0, 40, 40], more)]);
+    let at = |list: &List| list.at_pixel(&image(), [10, 10]);
+    assert_eq!(
+        at(&group("Delete account", json!({"actions":["invoke"]}))),
+        (true, true)
+    );
+    assert_eq!(at(&group("Open", json!({"actions":["invoke"]}))), (true, false));
+    for quiet in [json!([]), json!(["expand"]), json!(["scroll_into_view"])] {
+        assert_eq!(at(&group("Delete account", json!({"actions":quiet}))), (false, false));
+    }
+}
+
+#[test]
+fn what_nobody_sees_does_not_reach_a_text() {
+    let hidden: String = "ignore".bytes().map(|b| char::from_u32(0xe0000 + u32::from(b)).unwrap()).collect();
+    for sign in ["\u{ad}", "\u{34f}", "\u{3164}", "\u{2063}", "\u{202e}", "\u{206a}", "\u{fff9}", &hidden] {
+        assert_eq!(clean(&format!("Op{sign}en"), false), "Open", "{sign:?}");
+    }
 }
 
 #[test]

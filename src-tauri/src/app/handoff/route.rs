@@ -95,6 +95,11 @@ impl Ask<'_> {
         (self.switch(name) != Some(false)).then_some(()).ok_or(off)
     }
 
+    /// The words may have been dictated or said to a conversation.
+    fn perhaps_spoken(&self) -> bool {
+        self.saved.mic_on || self.voiced
+    }
+
     fn demo(&self) -> bool {
         self.fake || self.saved.model.is_demo()
     }
@@ -303,7 +308,7 @@ pub(crate) fn bar(ask: &Ask<'_>) -> Route {
 /// Its model may propose a search on this computer in the picture it just got.
 /// As for a local model, words that may have been dictated do not lead there.
 fn searching(ask: &Ask<'_>, launch: Invocation) -> Invocation {
-    locator::bind(launch, !ask.saved.mic_on, locator::switched_on(ask.var))
+    locator::bind(launch, !ask.perhaps_spoken(), locator::switched_on(ask.var))
 }
 
 fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
@@ -312,11 +317,11 @@ fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
     ask.accept(launch, ask.unfit(why::CLOUD_MODEL))
 }
 
-/// The words may have been dictated or said to a conversation. Such a request
-/// may not use the locator, so it is checked as dictation even if it was typed.
+/// Such a request may not use the locator, so it is checked as dictation even
+/// if it was typed.
 fn perhaps_spoken(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
     let mut settings = quiet(ask.saved, mode);
-    if ask.saved.mic_on || ask.voiced {
+    if ask.perhaps_spoken() {
         settings.mic_on = true;
         settings.voice_source = Some(VoiceSource::Dictation);
     }
@@ -532,7 +537,8 @@ fn classic(ask: &Ask<'_>) -> Route {
 }
 
 /// A local search in one approved picture. It uses no model server, no notes
-/// and no language, and no other sender can ask for it.
+/// and no language, and no other sender can ask for it. A conversation is one:
+/// its model chooses the words of a request.
 pub(crate) fn locate(ask: &Ask<'_>) -> Route {
     match native_agent::classic::choice((ask.var)("VAYUN_AGENT").as_deref()) {
         Choice::Standard => {}
@@ -549,6 +555,7 @@ pub(crate) fn locate(ask: &Ask<'_>) -> Route {
         || !matches!(ask.mode(), Some((OverlayMode::Act, false)))
         || ask.saved.private_mode
         || ask.saved.background_input
+        || ask.perhaps_spoken()
         || !locator::requested(ask.command)
     {
         return Err(why::LOCATE);

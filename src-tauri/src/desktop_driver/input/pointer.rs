@@ -158,6 +158,7 @@ impl Click {
             place: Place {
                 front: Front::new(window, image.window),
                 layout: image.layout.clone(),
+                dpi: image.dpi,
             },
             point,
             right,
@@ -251,10 +252,7 @@ impl Scroll {
         }
         let scroll = Self {
             point: [coordinate(parameters, "x")?, coordinate(parameters, "y")?],
-            place: Place {
-                front: eyes.front(&cx.windows)?,
-                layout: eyes.desktop.layout()?,
-            },
+            place: eyes.place(cx)?,
             sideways,
             steps: wheel(pages, sign),
         };
@@ -356,10 +354,7 @@ impl Drag {
             return Err(Failure::invalid("a drag needs two different points"));
         }
         let drag = Self {
-            place: Place {
-                front: eyes.front(&cx.windows)?,
-                layout: eyes.desktop.layout()?,
-            },
+            place: eyes.place(cx)?,
             path: path(from, to),
         };
         apart(cx, eyes, &mut drag.next(eyes, request)?, request)?;

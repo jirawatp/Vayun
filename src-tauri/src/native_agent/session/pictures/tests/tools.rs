@@ -5,6 +5,7 @@ use crate::native_agent::{
     area::{End, Report, Why},
     background_drive::BAR,
     desktop::Refused,
+    holds::Holder,
     hosted::{self, REALTIME_HANDOFF},
     locator::{Found, Request},
     planner::{
@@ -396,6 +397,110 @@ fn a_run_that_was_cut_is_told_after_resume_and_not_repeated() {
     let sent = ends(&mut case, &ask);
     assert_eq!(RUNS.get(), 1);
     assert!(sent[2].contains("Clicked “the lit cell” 3 times") && sent[2].contains("the run was paused"));
+}
+
+/// What the app hears for a command and for all that voice said meanwhile.
+fn heard(case: &mut Case, mailbox: &Receiver<Message>, command: Option<Value>) -> Vec<Value> {
+    if let Some(mut command) = command {
+        (command["dir"], command["task"]) = (json!("command"), json!("t"));
+        let cancelled = case.engine.controls.token().clone();
+        case.monitor.accept(&mut case.engine, Message { command, cancelled });
+    }
+    while let Ok(message) = mailbox.try_recv() {
+        case.monitor.accept(&mut case.engine, message);
+    }
+    case.events.take()
+}
+
+/// A run is one step. So speaking puts off what follows it, or its next click where the clicks are far apart, and a
+/// spoken pause ends it as the button does.
+#[test]
+fn speaking_during_a_run_only_puts_off_what_follows_and_a_spoken_pause_ends_it() {
+    thread_local! {
+        static SAID: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+    const WAIT: Duration = Duration::from_millis(600);
+    let area: fn(&Request, &Arc<AtomicBool>) -> Result<Agreement, Refused> = |_, _| {
+        Ok(agreement(|cancel| {
+            SAID.take().unwrap()();
+            let cut = cancel.load(Ordering::Acquire);
+            Report {
+                clicks: if cut { 3 } else { 7 },
+                time: Duration::from_secs(1),
+                end: End::new(if cut { Why::Paused } else { Why::Absent }, "nothing stood out"),
+            }
+        }))
+    };
+    for (proposal, clicks, cut) in [(cells(), 7, 3), (watch(), 2, 0)] {
+        for pause in [false, true] {
+            let mut case = case(WORKERS[0].0, LOCAL, vec![read(), proposal.clone(), finish()], 2);
+            case.engine.tool_fixture = Some(ToolFixture { area, ..TOOLS });
+            let (mut ask, _) = proposed(&mut case);
+            for _ in 0..2 {
+                (ask, _) = asked(&case.yes(&ask));
+            }
+            let (voice, (_notes, mailbox)) = case.listen();
+            let speaker = voice.clone();
+            SAID.set(Some(Box::new(move || {
+                if pause {
+                    assert!(speaker.pause(Holder::Voice));
+                    return;
+                }
+                assert!(speaker.soft_hold());
+                std::thread::spawn(move || {
+                    std::thread::sleep(WAIT);
+                    assert!(speaker.release_soft_hold());
+                });
+            })));
+            let emit = std::mem::replace(&mut case.engine.emit, Box::new(|_| ()));
+            case.engine.emit = Box::new(move |line| {
+                if line.contains("repeatedly") {
+                    SAID.take().unwrap()();
+                }
+                emit(line);
+            });
+            let began = Instant::now();
+            let yes = json!({"type":"answer","id":ask["id"],"allow":true});
+            let trace = heard(&mut case, &mailbox, Some(yes));
+            // While the person speaks the task only holds.
+            let reasons = trace.iter().filter(|event| event["type"] == "paused");
+            let held: Vec<bool> = reasons.map(|event| event["reason"] == "Holding…").collect();
+            assert!(
+                held.iter().all(|held| *held != pause) && held.len() >= usize::from(pause),
+                "{trace:?}"
+            );
+            if proposal == cells() {
+                assert!(trace.iter().all(|event| event["type"] != "confirm"), "{trace:?}");
+            } else if !pause {
+                assert!(began.elapsed() >= WAIT, "the second click waited");
+            }
+            if pause {
+                assert!(voice.resume(Holder::Voice, Instant::now()));
+            }
+            let mut trace = trace;
+            while trace.last().is_none_or(|event| event["type"] != "confirm") {
+                assert!(began.elapsed() < Duration::from_secs(20), "{trace:?}");
+                std::thread::sleep(Duration::from_millis(10));
+                trace.extend(heard(&mut case, &mailbox, None));
+            }
+            let (ask, question) = asked(&trace);
+            assert!(
+                question.contains("Capture") && !question.contains("again and again"),
+                "{question}"
+            );
+            let sent = ends(&mut case, &ask);
+            let (times, why) = if pause {
+                (cut, "the run was paused")
+            } else {
+                (clicks, "stopped: ")
+            };
+            assert!(
+                sent[2].contains(&format!(" {times} times in ")) && sent[2].contains(why),
+                "{}",
+                sent[2]
+            );
+        }
+    }
 }
 
 #[test]

@@ -20,7 +20,11 @@ use crate::{
     native_agent::commitment::label::{risky_element, risky_visual},
 };
 use serde_json::{json, Value};
-use std::{collections::HashSet, fmt::Write, sync::LazyLock};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt::Write,
+    sync::LazyLock,
+};
 
 const UNKNOWN: &str = "That read has no control with this number. Read the window again. No input was sent.";
 const NOT_ONE: &str = "This number is the window or a part of its frame. Choose a control in it. No input was sent.";
@@ -41,6 +45,10 @@ const TEXT: usize = 100_000;
 const NAME: usize = 300;
 /// Characters of a name in a question.
 const TITLE: usize = 120;
+/// Windows whose controls are remembered, as many as the driver numbers.
+const WINDOWS: usize = 4;
+/// Remembered controls of one window. The oldest numbers go first.
+const REMEMBERED: usize = 10_000;
 const REASONS: [&str; 5] = ["elements", "depth", "text", "time", "unreadable"];
 
 /// The roles the driver knows, with the words the text form uses for them.
@@ -161,6 +169,8 @@ pub(super) struct List {
     /// Controls that are scrolled out of view.
     hidden: u64,
     stops: Vec<&'static str>,
+    /// Numbers whose control asked for a warning now or in an earlier list.
+    warned: BTreeSet<u32>,
 }
 
 /// What the driver compares directly before an input.
@@ -191,6 +201,57 @@ pub(super) struct Aim {
     row: usize,
 }
 
+/// Nobody sees these, but a model could read them, and they can cut a word in
+/// two for a rule that looks for it.
+fn unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether these words on a control ask for a warning. The role and the name
+/// are known apart here. In the text form that the rule was made for, brackets,
+/// ", Value:" and a new line mean something else, and a name could hide a word
+/// behind them.
+fn commits(role: &str, name: &str) -> bool {
+    let role = match role {
+        "list item" => "row",
+        "text field" | "toggle button" | "menu item" | "radio button" | "menu button" => role,
+        // The rule would take the second word for the start of the name.
+        role if role.contains(' ') => "control",
+        role => role,
+    };
+    let end = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let words = |name: &str| risky_element(&format!("{role} {name}"));
+    let plain = |text: &str| words(&text.replace(['(', ')', '[', ']', ','], " ").replace(end, " "));
+    let seen: String = name.chars().filter(|c| !unseen(*c)).collect();
+    words(name) || plain(&seen) || (seen.contains(end) && seen.split(end).any(plain))
+}
+
+/// The controls of the last few windows whose words asked for a warning. A
+/// number stays with its control, so new words on it take no warning away.
+#[derive(Default)]
+pub(super) struct Warned(Vec<(Value, BTreeSet<u32>)>);
+
+impl Warned {
+    pub(super) fn keep(&mut self, binding: &Value, list: &mut List) {
+        // A new driver counts from the start again.
+        let window = json!([binding["session"], binding["rootWindow"]]);
+        let known = self.0.iter().position(|(known, _)| *known == window);
+        let mut numbers = known.map_or_else(BTreeSet::new, |at| self.0.remove(at).1);
+        numbers.extend(&list.warned);
+        while numbers.len() > REMEMBERED {
+            numbers.pop_first();
+        }
+        list.warned.clone_from(&numbers);
+        if self.0.len() == WINDOWS {
+            self.0.remove(0);
+        }
+        self.0.push((window, numbers));
+    }
+}
+
 /// One line without anything that means something in the text form, and
 /// without a secret.
 pub(super) fn clean(text: &str, cut: bool) -> String {
@@ -198,7 +259,7 @@ pub(super) fn clean(text: &str, cut: bool) -> String {
     let mut line = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{61c}' | '\u{feff}' => {}
+            c if unseen(c) => {}
             // It separates two controls.
             '|' => line.push('\u{a6}'),
             '\u{85}' | '\u{2028}' | '\u{2029}' => line.push(' '),
@@ -348,6 +409,13 @@ impl Row {
         line
     }
 
+    /// Whether its own words ask for a warning.
+    fn warns(&self) -> bool {
+        // A press on a text that does something is a press on a button.
+        let role = if self.active && self.role == "text" { "control" } else { self.words() };
+        commits(role, &self.name)
+    }
+
     /// What a click on this control means. See the note at the top.
     fn press(&self) -> Option<Act> {
         let offers = |act| self.acts.contains(&act);
@@ -403,6 +471,7 @@ impl List {
                 .filter(|number| known.contains(number)),
             hidden: reply["offscreen"].as_u64()?,
             stops: stops.collect::<Option<_>>()?,
+            warned: rows.iter().filter(|row| row.warns()).map(|row| row.number).collect(),
             rows,
         })
     }
@@ -432,7 +501,22 @@ impl List {
 
     /// Nothing that is in view was left out.
     pub(super) fn complete(&self) -> bool {
-        self.stops.is_empty()
+        self.stops.is_empty() && !self.unread_page()
+    }
+
+    /// The text in the picture says more than this list, to somebody who does
+    /// not see the picture. `whole`: any gap counts.
+    pub(super) fn falls_short(&self, whole: bool) -> bool {
+        self.unread_page() || (whole && !self.complete())
+    }
+
+    /// Chrome, Edge and apps made with them give an empty page without a name
+    /// until they have prepared theirs for the first reader that asks.
+    fn unread_page(&self) -> bool {
+        self.rows.iter().enumerate().any(|(at, row)| {
+            let bare = row.role == "document" && row.shown.is_empty() && row.value.is_none();
+            bare && !self.rows.iter().any(|below| below.parent == Some(at))
+        })
     }
 
     pub(super) fn out_of_view(&self) -> u64 {
@@ -504,7 +588,7 @@ impl List {
         if self.hidden > 0 {
             let _ = write!(text, " {} more are scrolled out of view.", self.hidden);
         }
-        text.push_str(" A menu or list in a window of its own is not included.");
+        text.push_str(" A menu or list that opens as a window of its own can be missing.");
         if let Some(number) = self.focused {
             let _ = write!(text, "\nKeyboard focus: control {number}.");
         }
@@ -645,8 +729,8 @@ impl List {
 
     fn risky(&self, at: usize) -> bool {
         let row = &self.rows[at];
-        let words = |row: &Row| risky_element(&format!("{} {}", row.words(), row.name));
-        let press = |row: &Row| words(row) || risky_visual(&row.name);
+        let words = |row: &Row| self.warned.contains(&row.number);
+        let press = |row: &Row| words(row) || commits("control", &row.name) || risky_visual(&row.name);
         if words(row) || (!row.active && press(row)) {
             return true;
         }
@@ -674,10 +758,14 @@ impl List {
         let mut known = false;
         let mut risky = false;
         for (at, row) in self.rows.iter().enumerate() {
-            let around = matches!(
-                row.role,
-                "window" | "group" | "document" | "list" | "table" | "tree" | "grid"
-            );
+            let around = match row.role {
+                "window" | "document" | "list" | "table" | "tree" | "grid" => true,
+                // Pages make buttons out of these.
+                "group" => ![Act::Invoke, Act::Toggle, Act::Select]
+                    .iter()
+                    .any(|act| row.acts.contains(act)),
+                _ => false,
+            };
             if !around && !row.offscreen && row.rect.is_some_and(|rect| inside(rect, point)) {
                 known = true;
                 risky |= self.risky(at);

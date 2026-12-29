@@ -237,12 +237,13 @@ Python gives every model the [accessibility tree](../bridge/openskydive_bridge/p
 name an element by its number. In the `native-runtime` build a model that takes no pictures gets the same kind of
 [list](../src-tauri/src/native_agent/desktop/brief.rs), from the bar and for an MCP `run_task`, in front and in one
 background window. The driver reads it with UI Automation. If the app reports no controls, the model gets the text
-that Windows recognizes in the picture, and the list says so.
+that Windows recognizes in the picture, and the list says so. The same goes for a page that a browser has not prepared
+yet, which is usual for the first read of Chrome, Edge and apps made with them. The next read has its controls.
 
 | Rule | How it is kept |
 | --- | --- |
 | One approved window | The read is tied to the driver session, process, window, title, size and Private app, as a picture is. A background task keeps the window of its first read. The focus does not change. |
-| A bounded list | Number, role, name, state, place and value, at most 12,000 characters. It says when something was left out. A menu or list that opens as a window of its own is not included. |
+| A bounded list | Number, role, name, state, place and value, at most 12,000 characters. It says when something was left out. A menu, list or dialog that the app opened from that window is included only if the app reports it as a part of it. |
 | Password fields | Only that there is one. Neither its value nor its length is read. |
 | Numbers | They count for the read that gave them. Right before the input the driver finds the control again. If its name, role, state or place changed, or it is there twice, nothing goes out. |
 | Input in the background | Only by a number of the read just before. A click presses the control through UI Automation or goes to its place in that window. Text goes only into a numbered text box that already has the focus. The real mouse and keyboard are not used. |
@@ -1421,8 +1422,9 @@ reads the shared memory of the region stream, with a 32 MiB limit per frame
 and a 128 MiB mapping limit. It can recycle one owned buffer between pulls in
 the same approved read. The [Rust writer](../src-tauri/src/desktop_driver/stream/)
 of the same layout is another mode of the app's own program,
-`--desktop-stream`. The area mode of `watch_and_click` starts it in the driver's job. While the window is moved, hidden or closed to captures, it publishes
-black pixels and says that the window left. The reader refuses those.
+`--desktop-stream`. The area mode of `watch_and_click` starts it in the
+driver's job. While the window is moved, hidden or closed to captures, it
+publishes black pixels and says that the window left. The reader refuses those.
 The [64-bit Windows adapter](../src-tauri/src/native_agent/desktop/region/windows.rs)
 checks the helper handshake and reads a pinned read-only mapping.
 Synthetic tests use a real Windows file mapping without starting a helper.
@@ -1430,8 +1432,7 @@ Others start the writer as a second process that paints its own frames.
 A display region can include other windows. It cannot replace the
 window-only capture authorized by the bar.
 [Measurements and remaining checks](../qa/windows-runtime/region-reader.md)
-cover the copy and validation costs. The area mode that used
-the C# helper does not start the Rust stream yet.
+cover the copy and validation costs.
 
 The speech libraries `onnxruntime.dll` and `sherpa-onnx-c-api.dll` are prebuilt C and C++ code from the
 pinned [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) wheel.
@@ -1821,9 +1822,17 @@ and the comparison with the original version.
 The installer, its build and the repository hold no C# source or program of Vayun's own any more. The same build checks
 refuse one. The exit gate below still needs a run on Windows.
 
-The current `observe` and [plan checks](../src-tauri/src/mcp_native/plan/tree.rs) rely on the
-accessibility tree. Even an image request can use Windows UI Automation to resolve an application.
-The driver can also query a focused control during typing or a control under the pointer during a click.
+**Visible pixels only** exists in the Windows build without Python as a [setting](using.md#visible-pixels-only-windows)
+that is off by default. Every accessibility call of the app and its driver goes through
+[one door](../src-tauri/src/accessibility.rs), which this setting shuts. Tests run whole tasks from the bar, from
+Handoff and from Drive with an adapter that fails on such a call, and there was none. They also run the local
+search, repeated clicks and the area mode with its stream, which never open that door, with or without the setting.
+[Visible pixels only](../qa/windows-runtime/visible-pixels.md) names the code and the test for each rule below, what
+stood in for Windows, and the steps to check there. The comparison of snapshots with local change detection is open.
+
+Without that setting `observe` and the [plan checks](../src-tauri/src/mcp_native/plan/tree.rs) rely on the
+accessibility tree. In the replaced driver even an image request could use Windows UI Automation to resolve an application.
+Vayun can also query a focused control during typing, or a covered control during a click.
 Test the entire path with a diagnostic adapter that fails on any accessibility call, from discovery
 through post-action verification. An image-only response does not establish how the image was obtained.
 

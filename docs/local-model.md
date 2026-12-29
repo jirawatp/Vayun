@@ -23,7 +23,9 @@ Both work in one background window and with the one app of [Private mode](privat
 or with that text. With `VAYUN_WINDOW_CONTROLS=0` a model gets no such text. Then background work needs one that
 accepts images.
 
-The search below is another thing. Its model runs inside Vayun and sends no picture anywhere.
+The search below is another thing. Its model runs inside Vayun and sends no picture anywhere. The search and its
+clicks look at pictures alone and never ask an app for its controls, so they work the same with
+[Visible pixels only](using.md#visible-pixels-only-windows) on.
 
 ## Read-only search in the native Windows build
 
@@ -43,10 +45,10 @@ same approved frame when needed. No provider or interpreter runs the search.
 Synthetic offline tests cover the search stages and approval flow. Real model agreement and
 completion within the 240-second search deadline remain unverified.
 
-- Use the standard local foreground Act profile with Ollama or LM Studio
-  selected, pause on input enabled, and no live voice, voice approvals,
-  dictation, early start, background input, task policy or Private mode.
-  Use a new typed task with no follow-up context. Set
+- Use Act with Ollama or LM Studio selected, without a task policy, Private
+  mode or **Send input directly to controls**. The microphone and any voice
+  conversation have to be off, because these requests take typed words only.
+  Use a new task with no follow-up context. Set
   `VAYUN_NATIVE_LOCATOR=1` and leave `VAYUN_LOCAL_VISUAL_AGENT` unset or at `1`.
 - Point `VAYUN_LOCATE_WEIGHTS` at an existing folder of the 11 pinned files
   on a fixed disk. Without it the search checks the pinned snapshot path
@@ -87,9 +89,11 @@ completion within the 240-second search deadline remain unverified.
 With all the same local Act requirements, add
 `VAYUN_NATIVE_LOCATOR_CLICK=1` and type `/locate-click Notes | Save as`
 for a single left click. Approve local processing, the mouse-capable
-driver and first capture, a verification capture, then the displayed
-image and screen coordinates. The final approval includes one more
-capture immediately before the click. The point expires 15 seconds
+driver and first capture, a verification capture, then the click with
+its target, the text that was read at the found place and the image and
+screen coordinates. That question warns if the text or the target is
+about something like paying, sending or deleting. The final approval
+includes one more capture immediately before the click. The point expires 15 seconds
 after verification starts. A changed image, even a blinking caret,
 can stop this attempt. There is no retry. The ordinary model, MCP,
 voice and follow-ups cannot request this click.
@@ -114,8 +118,10 @@ A region allows the match to move within the approved area. Omitting it
 binds the run to the original control and its surroundings.
 
 The first two prompts ask for the local search and for a foreground
-capture with a mouse-capable driver. Check the app, the proposed point,
-the target and both limits in the last prompt before approving. This
+capture with a mouse-capable driver. The last prompt also shows the text
+that was read on the found control, and warns if it is about something like
+paying, sending or deleting. Check that text, the app, the proposed point,
+the target and both limits before approving. This
 approval covers repeated local captures, pointer movement and left
 clicks. Every click needs fresh matching and a final unchanged capture.
 Vayun waits at least 200 ms between clicks. Take over the mouse or
@@ -167,7 +173,8 @@ It may name only the app of the picture it just saw. The answer goes back to it,
 
 The answer has a point as this model counts points, how sure the search is, and what text is there. A
 search that found nothing says so and has no question of its own, since it holds nothing from the window.
-Neither says anything about other windows. Then the task model asks to see the app again, with its usual question.
+Neither says anything about other windows. Then Vayun asks to read the app again, with the usual question, and the task
+model goes on from the answer and that read.
 "No" to any of these questions ends the task, as with any other step. A pause or your own input
 during the run ends the run. After **Resume** the task model hears what was sent, and the run is not repeated.
 

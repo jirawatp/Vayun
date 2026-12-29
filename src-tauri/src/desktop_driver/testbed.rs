@@ -40,9 +40,9 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, PostMessageW,
                 PostQuitMessage, RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW,
                 ShowWindow, TranslateMessage, CS_DBLCLKS, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_GETOBJECT, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW,
-                WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_GETOBJECT, WM_KEYFIRST, WM_KEYLAST,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+                WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -140,18 +140,25 @@ pub(super) const PICTURE: PCWSTR = w!("VayunTestPicture");
 
 /// From here on the number is a turn in a game: a flat picture with one block.
 /// A press on the block moves it to the next of its places.
-const GAME: u32 = 1000;
+pub(crate) const GAME: u32 = 1000;
 /// A picture of the game without its block.
 pub(crate) const OVER: u32 = 9999;
 const PLACES: [[u32; 2]; 3] = [[110, 80], [260, 110], [160, 210]];
 pub(crate) const BLOCK: u32 = 40;
-const LIT: [u8; 3] = [47, 107, 255];
+pub(crate) const LIT: [u8; 3] = [47, 107, 255];
 
 /// The colour of one pixel in the game, if this is one.
 pub(super) fn game(turn: u32, x: u32, y: u32) -> Option<[u8; 3]> {
     let [left, top] = place_of(turn.checked_sub(GAME)?);
     let on = turn != OVER && (left..left + BLOCK).contains(&x) && (top..top + BLOCK).contains(&y);
     Some(if on { LIT } else { [200; 3] })
+}
+
+/// Whether these are the pixels of the whole game, in any turn.
+pub(crate) fn is_game(rgb: &[u8]) -> bool {
+    let (pixels, rest) = rgb.as_chunks();
+    let known = |pixel: &[u8; 3]| [[200; 3], LIT].contains(pixel);
+    rest.is_empty() && pixels.len() as i32 == SIZE[0] * SIZE[1] && pixels.iter().all(known)
 }
 
 /// Where the block lies in this turn, counted from zero.
@@ -228,7 +235,12 @@ fn paint_game(window: HWND, turn: u32) {
         for [left, top, right, bottom] in [whole, block] {
             let [red, green, blue] = game(turn, left as u32, top as u32).unwrap_or_default();
             SetDCBrushColor(device, u32::from_le_bytes([red, green, blue, 0]));
-            let area = RECT { left, top, right, bottom };
+            let area = RECT {
+                left,
+                top,
+                right,
+                bottom,
+            };
             FillRect(device, &area, GetStockObject(DC_BRUSH));
         }
         EndPaint(window, &place);

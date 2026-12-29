@@ -663,7 +663,11 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     {
         let dir = bridge_dir(app.path().resource_dir().ok());
         let person = command.remote.is_none();
-        let refused = if person { handoff::locator_refusal(&dir, &admission, &value) } else { Some(refusal::LOCATE_REMOTE) };
+        let refused = if person {
+            handoff::locator_refusal(&dir, &admission, core.agent.voiced(), &value)
+        } else {
+            Some(refusal::LOCATE_REMOTE)
+        };
         if let Some(reason) = refused {
             if let Some((_, pending)) = command.remote {
                 pending.reply.send(&remote::rejected(remote::NOT_TAKEN));

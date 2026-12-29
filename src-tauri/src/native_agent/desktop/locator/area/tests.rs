@@ -206,11 +206,15 @@ fn whatever_changes_ends_the_run_and_nothing_more_is_clicked() {
             });
             thread::sleep(Duration::from_millis(100));
             let clicked = (clicked + presses(&mut game.app).len()) as u32;
-            assert!(report.clicks >= 2, "{what} {:?}", report.end);
-            assert_eq!(report.end.why, why, "{what} {:?}", report.end);
+            assert!(clicked >= 2, "{what} {:?}", report.end);
+            // A change between the last look and a click is found by the check right before the click.
+            let held = report.end.why == Why::ClickFailed
+                && format!("{:?}", report.end).contains("before dispatch. No input was sent.");
+            assert!(report.end.why == why || held, "{what} {:?}", report.end);
             // A press that could not be confirmed is not counted as sent, and is the last one.
+            let unsure = u32::from(!held);
             assert!(
-                (report.clicks..=report.clicks + 1).contains(&clicked),
+                (report.clicks..=report.clicks + unsure).contains(&clicked),
                 "{what} {clicked} {}",
                 report.clicks
             );

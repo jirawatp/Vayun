@@ -46,6 +46,9 @@ can save, on this PC or elsewhere, for tasks from the bar and from another agent
   Settings → Models takes the task. The first question names it.
 - **Turning Private mode on, or picking another app, ends the running task.**
 
+With [Visible pixels only](using.md#visible-pixels-only-windows) on, every model gets recognized text or a picture
+instead of the controls, and Background mode is refused, also for the picked app.
+
 A hosted model means that the pictures of the picked app leave this PC. To keep them here, pick an Ollama or
 LM Studio model. See [what goes where](privacy.md#window-pictures-for-hosted-models).
 

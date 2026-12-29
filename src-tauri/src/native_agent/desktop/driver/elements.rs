@@ -5,7 +5,10 @@
 //! A refusal of one of these requests is an ordinary answer: nothing happened
 //! and the connection stays. Everything else ends it, as with other requests.
 use super::super::super::input_monitor;
-use super::super::elements::{Act, Mark, DEPTH, ROWS, VALUE};
+use super::super::{
+    elements::{Act, Mark, DEPTH, ROWS, VALUE},
+    UNANSWERED,
+};
 use super::{
     check_cancel, confirmed, json, token, Access, Arc, AtomicBool, Driver, Guard, Result, Value, WriteGuard, UNKNOWN,
 };
@@ -107,6 +110,15 @@ pub(super) fn begins(session: &str, params: &Value) -> bool {
         && ACTIONS.iter().any(|act| intent["parameters"]["action"] == *act)
 }
 
+/// The app got the action and did not answer, and the driver is done with it.
+fn unanswered(reply: &Value, target: &Value, act: Act) -> bool {
+    reply["target"] == *target
+        && reply["dispatch"] == "unknown"
+        && reply["errorCode"] == "execution_unknown"
+        && reply["cleanup"] == "complete"
+        && reply["action"] == act.name()
+}
+
 /// What came of an action that the app got.
 pub(in crate::native_agent::desktop) struct Acted {
     /// The control now shows what was asked for.
@@ -196,6 +208,9 @@ impl Driver {
         if reply["target"] == *target && reply["dispatch"] == "notDispatched" && reply["cleanup"] == "complete" {
             input_monitor::withheld();
             return Err(UNABLE);
+        }
+        if unanswered(&reply, target, act) {
+            return Err(UNANSWERED);
         }
         if !confirmed(&reply, target) || reply["action"] != act.name() {
             self.retired = true;

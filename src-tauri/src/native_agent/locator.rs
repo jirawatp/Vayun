@@ -1,5 +1,7 @@
 //! Optional Windows GUI-Actor. Never search other profiles or download a model.
 mod checkpoint;
+#[cfg(test)]
+pub(crate) mod eye;
 mod inference;
 mod language;
 mod math;
@@ -10,7 +12,7 @@ mod visual;
 mod watch;
 mod weights;
 pub(super) use inference::{decode, Search};
-pub(super) use tool::{locate_fields, Found};
+pub(super) use tool::{line_at, locate_fields, Found};
 pub(super) use watch::{parse_watch, watch_fields, WatchLimits};
 use weights::Failure;
 
@@ -61,8 +63,7 @@ pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::R
     let hosted = super::hosted::worker(launch).is_some_and(|worker| worker.tools);
     if !local_only
         || plain.args.pop().as_deref() != Some(PLANNER)
-        || !hosted
-            && (plain.args.get(1).is_none_or(|s| s != "--local-visual") || super::visual_model(&plain).is_none())
+        || !hosted && (plain.args.get(1).is_none_or(|s| s != "--local-visual") || super::visual_model(&plain).is_none())
     {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
@@ -143,7 +144,20 @@ fn parse_fields(goal: &str, click: bool) -> Option<Request> {
 }
 
 pub(crate) fn enabled() -> bool {
+    #[cfg(test)]
+    if eye::open() {
+        return true;
+    }
     switched_on(|name| std::env::var_os(name))
+}
+
+/// One of the further switches, which count only together with the first.
+fn also(name: &str) -> bool {
+    #[cfg(test)]
+    if eye::open() {
+        return true;
+    }
+    enabled() && std::env::var_os(name).is_some_and(|value| value == "1")
 }
 
 pub(crate) fn switched_on(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
@@ -159,7 +173,7 @@ pub(super) fn request(goal: &str) -> Option<Request> {
 }
 
 pub(super) fn watch_enabled() -> bool {
-    enabled() && std::env::var_os("VAYUN_NATIVE_WATCH_AND_CLICK").is_some_and(|v| v == "1")
+    also("VAYUN_NATIVE_WATCH_AND_CLICK")
 }
 
 pub(crate) fn watch_requested(command: &serde_json::Value) -> bool {
@@ -171,7 +185,7 @@ pub(crate) fn watch_requested(command: &serde_json::Value) -> bool {
 }
 
 pub(super) fn click_enabled() -> bool {
-    enabled() && std::env::var_os("VAYUN_NATIVE_LOCATOR_CLICK").is_some_and(|v| v == "1")
+    also("VAYUN_NATIVE_LOCATOR_CLICK")
 }
 
 /// What the launcher switched on: the search, its one click, repeated clicks.
@@ -269,6 +283,10 @@ fn threshold() -> Option<f64> {
 /// of a tool without them would only ask the person in vain. Asked once for a
 /// task, after the person agreed to its model, and only with the opt-in on.
 pub(super) fn ready() -> bool {
+    #[cfg(test)]
+    if eye::open() {
+        return true;
+    }
     enabled() && weights::check(false).is_ok()
 }
 

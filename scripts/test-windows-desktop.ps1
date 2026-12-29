@@ -30,8 +30,11 @@ $Pictures = @(
     'desktop_driver::stream::win32::tests::the_real_display_gives_pictures_of_the_right_size'
     'native_agent::desktop::driver::background::tests::a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected'
 )
-# Depends on what the runner's Windows has. Any other test that skips itself here is a failure.
-$MaySkip = @('desktop_driver::hosted::a_program_of_windows_lists_its_controls')
+# These depend on the programs that the runner's Windows has. Any other test that skips itself here is a failure.
+$MaySkip = @(
+    'native_agent::desktop::driver::joined::lists::a_checkbox_of_a_covered_program_is_switched_by_its_number'
+    'desktop_driver::hosted::a_program_of_windows_lists_its_controls'
+)
 
 $Hosted = $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows'
 if (!$Hosted -or $env:VAYUN_TESTS_USE_THIS_DESKTOP -cne 'hosted-runner') {

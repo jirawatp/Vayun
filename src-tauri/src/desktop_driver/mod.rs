@@ -37,7 +37,7 @@ mod elements;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod graphics;
 #[cfg(all(test, windows, feature = "native-runtime"))]
-mod hosted;
+pub(crate) mod hosted;
 mod input;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod observer;

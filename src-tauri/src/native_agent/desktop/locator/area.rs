@@ -2,6 +2,8 @@
 //! window, one driver, frames of that window when Windows gives them, and the
 //! person's own mouse and keyboard. The loop itself is `native_agent::area`.
 use super::{active, check_cancel, frames, input_monitor, Desktop, Driver, Foreground, Frame, Guard, Live, Result};
+#[cfg(test)]
+use crate::desktop_driver::testbed;
 use crate::{
     desktop_driver::stream::MODE,
     native_agent::{
@@ -83,6 +85,7 @@ struct Scene {
     pressed: Option<([i32; 2], Instant)>,
     frames: Option<frames::Frames>,
     tools: Tools,
+    held: Box<dyn Fn() -> bool>,
 }
 
 impl Desktop {
@@ -99,7 +102,15 @@ impl Desktop {
         let exe = super::driver_program(&self.bridge).map_err(Refused::Task)?;
         let (live, _, bytes) =
             Live::open(self, wanted.app, cancel, deadline, Driver::start_watch).map_err(Refused::Task)?;
-        let scene = Scene::new(live, exe, wanted.app, cancel, TOOLS).map_err(Refused::Task)?;
+        #[cfg(not(test))]
+        let tools = TOOLS;
+        // Wine has no pictures to stream, so painted ones come from there.
+        #[cfg(test)]
+        let tools = Tools {
+            frames: Some(if testbed::wine() { testbed::STREAM } else { MODE }),
+            ..TOOLS
+        };
+        let scene = Scene::new(live, exe, wanted.app, cancel, tools).map_err(Refused::Task)?;
         scene.offer(wanted, &bytes, deadline, look, scrub)
     }
 }
@@ -127,6 +138,7 @@ impl Scene {
             pressed: None,
             frames: None,
             tools,
+            held: Box::new(|| false),
         })
     }
 
@@ -307,6 +319,10 @@ impl World for Scene {
         (!self.untouched()).then(|| End::new(Why::UserInput, ""))
     }
 
+    fn held(&self) -> bool {
+        (self.held)()
+    }
+
     fn read(&mut self) -> std::result::Result<Picture, End> {
         self.front()?;
         match self.sample() {
@@ -419,6 +435,11 @@ impl World for Scene {
 }
 
 impl AreaOffer {
+    /// What puts off the next click without ending the run.
+    pub(in crate::native_agent) fn wait_while(&mut self, held: impl Fn() -> bool + 'static) {
+        self.scene.held = Box::new(held);
+    }
+
     /// After the yes, with the overlay out of the way. It ends by itself, and
     /// the driver, the frames and the agreement go with it.
     /// With the flag of the message that allowed it. What cancels the look

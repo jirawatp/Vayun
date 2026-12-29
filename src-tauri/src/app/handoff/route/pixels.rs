@@ -121,11 +121,39 @@ fn the_special_requests_of_the_bar_know_it_too() {
     };
     let marked = |route: Route| route.expect("a worker").args.iter().any(|arg| arg == PIXELS);
     assert!(marked(pick(bar, &saved, &start("act"), &[("VAYUN_AGENT", "classic")])));
-    let mut search = start("act");
-    search["text"] = "/locate Notes | Save".into();
-    if locator::requested(&search) {
-        assert!(marked(pick(bar, &saved, &search, &[])));
+    let _on = locator::eye::Switches::on();
+    for (text, last) in [
+        ("/locate Notes | Save", "--local-visual"),
+        ("/locate-click Notes | Save", locator::CLICK),
+        (r#"/watch_and_click {"app":"Notes","target":"Save"}"#, locator::WATCH),
+    ] {
+        let mut search = start("act");
+        search["text"] = text.into();
+        let launch = pick(bar, &saved, &search, &[]).expect("a worker");
+        // The kind of search stays the last word.
+        assert_eq!(launch.args.last().unwrap(), last);
+        assert!(marked(Ok(launch)));
     }
+}
+
+/// The local tools look at pixels alone, so they stay on offer.
+#[test]
+fn a_model_hears_of_the_local_tools_all_the_same() {
+    let _on = locator::eye::Switches::on();
+    let mut offered = 0;
+    for on in everyone().into_iter().filter(|saved| !saved.private_mode) {
+        let launch = pick(bar, &on, &start("act"), &[("VAYUN_NATIVE_LOCATOR", "1")]).expect("a worker");
+        let off = Settings {
+            pixels_only: false,
+            ..on
+        };
+        let plain = pick(bar, &off, &start("act"), &[("VAYUN_NATIVE_LOCATOR", "1")]).expect("a worker");
+        let tools = |launch: &Invocation| launch.args.last().is_some_and(|arg| arg == locator::PLANNER);
+        assert_eq!(tools(&launch), tools(&plain));
+        assert!(launch.args.iter().any(|arg| arg == PIXELS));
+        offered += usize::from(tools(&launch));
+    }
+    assert!(offered >= 3, "{offered}");
 }
 
 /// The reason names both settings, and comes before every other one.

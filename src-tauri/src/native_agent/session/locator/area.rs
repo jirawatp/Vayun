@@ -70,6 +70,9 @@ impl<F: Fn(String)> Engine<F> {
         };
         let mut offer = Desktop::with_door(&self.invocation.cwd, Door::Closed)
             .area_offer(&terms, cancel, until, &mut look, |text| self.scrubber.text(text))?;
+        // The person may speak in the middle of the run, as between two clicks on one control.
+        let controls = self.controls.clone();
+        offer.wait_while(move || !controls.free());
         Ok(Agreement {
             question: std::mem::take(&mut offer.question),
             preview: std::mem::take(&mut offer.preview),

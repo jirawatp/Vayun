@@ -3,7 +3,8 @@
 use super::super::protocol::{complete, private_directory};
 use super::super::win32::BackgroundWindow;
 use super::{
-    check_cancel, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Path, Result, Value, MAX_DIMENSION,
+    check_cancel, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Path, Result, Value,
+    MAX_DIMENSION,
 };
 
 const UNVERIFIED: &str = "The approved app and window could not be verified. No image was returned.";
@@ -41,7 +42,9 @@ pub(super) fn permits(method: &str, params: &Value) -> bool {
                 .all(|key| target.get(*key).is_some_and(Value::is_null))
     };
     match method {
-        "hello" => [Door::Open, Door::Closed].iter().any(|door| *params == greeting(false, *door)),
+        "hello" => [Door::Open, Door::Closed]
+            .iter()
+            .any(|door| *params == greeting(false, *door)),
         "begin" => {
             exact(params, 3)
                 && params["mode"] == "read"
@@ -396,7 +399,9 @@ mod tests {
 mod with_a_driver_process {
     use super::*;
     use crate::desktop_driver::TestWindow;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    const TRIES: u32 = 200;
 
     fn connect(access: Access) -> (Driver, Arc<AtomicBool>) {
         super::super::super::super::input_monitor::arm_for_test();
@@ -408,14 +413,16 @@ mod with_a_driver_process {
 
     /// Other tests open and close windows meanwhile. A query that sees one end
     /// or finds no window in front is refused, so ask again as a person would.
+    /// Waiting for a turn at the front can take long, so this counts the tries.
     fn resolve(driver: &mut Driver, app: &str, cancel: &Arc<AtomicBool>) -> (Target, String) {
-        let end = Instant::now() + Duration::from_secs(20);
         let mut front = TestWindow::front();
+        let mut tries = 0;
         loop {
             match driver.resolve_background(app, cancel) {
                 Ok(found) => return found,
                 Err(reason) => {
-                    assert!(reason == UNVERIFIED && !driver.retired && Instant::now() < end, "{reason}");
+                    tries += 1;
+                    assert!(reason == UNVERIFIED && !driver.retired && tries < TRIES, "{reason}");
                     std::thread::sleep(Duration::from_millis(50));
                     front = front.take().or_else(TestWindow::front);
                 }
@@ -497,10 +504,7 @@ mod with_a_driver_process {
         let (mut driver, cancel) = connect(Access::Background);
         let (found, _) = resolve(&mut driver, &window.app, &cancel);
         window.tell("add", "Entwurf 3");
-        assert_eq!(
-            driver.resolve_background(&window.app, &cancel).err(),
-            Some(UNVERIFIED)
-        );
+        assert_eq!(driver.resolve_background(&window.app, &cancel).err(), Some(UNVERIFIED));
         let mut root = found.binding;
         for key in ["instance", "rootWindow", "surface"] {
             root[key] = Value::Null;
@@ -521,7 +525,12 @@ mod with_a_driver_process {
     fn the_private_mode_list_names_running_programs() {
         super::super::super::super::input_monitor::arm_for_test();
         let window = TestWindow::open("Entwurf 4");
-        let names = Driver::running_applications(&std::env::current_exe().unwrap(), Duration::from_secs(20), &Arc::default()).unwrap();
+        let names = Driver::running_applications(
+            &std::env::current_exe().unwrap(),
+            Duration::from_secs(20),
+            &Arc::default(),
+        )
+        .unwrap();
         assert!(names.contains(&window.app));
         assert!(!names.iter().any(|name| name.contains("Entwurf")), "names, no titles");
     }
@@ -530,7 +539,7 @@ mod with_a_driver_process {
     /// window in front counts as locked, which ends a driver. That happens
     /// here while other tests close theirs, so start again then.
     fn picture(window: &TestWindow) -> (Driver, Arc<AtomicBool>, Value, Result<Frame>) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let mut tries = 0;
         loop {
             let _front = TestWindow::front();
             let (mut driver, cancel) = connect(Access::Background);
@@ -539,7 +548,8 @@ mod with_a_driver_process {
             if !driver.retired {
                 return (driver, cancel, target, taken);
             }
-            assert!(Instant::now() < end, "{:?}", taken.err());
+            tries += 1;
+            assert!(tries < TRIES, "{:?}", taken.err());
         }
     }
 

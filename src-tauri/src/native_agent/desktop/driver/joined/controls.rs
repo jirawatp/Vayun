@@ -3,6 +3,7 @@
 //! of `desktop_driver/elements/planted.rs`, and tells the window what was done
 //! to a control: its number and the place of the action in `Action::ALL`.
 use super::*;
+use crate::native_agent::desktop::UNANSWERED;
 
 pub(super) const CHANGED: &str = "The control or its window changed since the read. Read again. No input was sent.";
 const UNABLE: &str = "The app does not accept this input for this control now. Read again. No input was sent.";
@@ -10,7 +11,7 @@ pub(super) const PRESS: &str = "element 1 0";
 pub(super) const SWITCH: &str = "element 3 1";
 const FOCUS: &str = "element 4 6";
 
-fn text(content: &[Value]) -> String {
+pub(super) fn text(content: &[Value]) -> String {
     assert_eq!(content[0]["type"], "text");
     content[0]["text"].as_str().unwrap().to_owned()
 }
@@ -165,6 +166,36 @@ fn a_control_that_is_not_the_one_that_was_read_gets_nothing() {
     };
     let input = scene.action("type", json!({"element": 4, "text": "a"}));
     assert_eq!(scene.late(&input, "elements 6").1, [""; 0]);
+}
+
+#[test]
+fn an_app_that_gives_no_answer_ends_the_driver_only_behind_other_windows() {
+    for covered in [false, true] {
+        let Some(mut scene) = Scene::planted(covered, 7) else {
+            return;
+        };
+        let click = scene.action("click", json!({"element": 1}));
+        let list = scene.list();
+        let expected = if covered { UNKNOWN } else { UNANSWERED };
+        scene.again(|scene| {
+            scene.perform(&list)?;
+            scene.settled();
+            let driver = scene.driver();
+            let reason = scene.perform(&click).unwrap_err();
+            if reason != expected {
+                return Err(reason);
+            }
+            assert!(input_monitor::may_have_sent());
+            // The same press needs a new read, whatever happened to the first.
+            assert!(scene.perform(&click).is_err());
+            if covered {
+                assert!(ended(driver));
+                return Ok(());
+            }
+            assert_eq!(scene.driver(), driver);
+            scene.perform(&list).map(drop)
+        });
+    }
 }
 
 #[test]

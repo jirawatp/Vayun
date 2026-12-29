@@ -179,7 +179,7 @@ pub(super) fn place([x, y, w, h]: [i32; 4], image: &Image) -> Option<[i32; 4]> {
 #[cfg(any(windows, test))]
 impl List {
     pub(super) fn brief(&self, app: &str, image: &Image) -> WindowList {
-        let mut notes = String::from(" A menu or list in a window of its own is not included.");
+        let mut notes = String::from(" A menu or list that opens as a window of its own can be missing.");
         if self.out_of_view() > 0 {
             notes.push_str(&format!(" {} more are scrolled out of view.", self.out_of_view()));
         }

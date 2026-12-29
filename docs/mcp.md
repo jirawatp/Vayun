@@ -130,7 +130,8 @@ if the latest observation of Notes shows element 7 as the intended button, send 
 The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_click`, `scroll`,
 `type`, `key`, `drag` and `point`. For a click, supply either an observed app and element
 or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without
-`app`, they are desktop coordinates.
+`app`, they are desktop coordinates. On Windows `observe` without `app` reads the window in front, and the
+point has to lie in that window.
 
 On Windows `type` accepts up to 2000 UTF-16 units and `\n` for a line break. Vayun types longer
 text in parts of up to 200 units. A part also ends after each of the first 20 line breaks, because
@@ -189,8 +190,8 @@ Select an app in Settings and pass its exact display name on each
 asks locally before each read and input. If the app is not in front it asks
 before it [brings it forward or opens it](#getting-to-an-app-on-windows). It rejects unnamed reads,
 app listings, global pointer commands and actions on other apps.
-A plan that needs to list windows is refused, even for the selected
-app. The local frame stream and Decision Model are unavailable here.
+A `run_plan` works in the selected app only and lists no other window.
+The local frame stream and Decision Model are unavailable here.
 See [what the client receives](privacy.md#private-drive-on-windows).
 
 ### Local frame streaming on Windows
@@ -222,44 +223,48 @@ On Windows, `run_task` with the Demo model can run in Rust in Act, Dry and
 Guide. Demo always uses scripted steps. A dry run lists all four steps and
 counts the two simulated reads as completed. No model or real input is used.
 
-On Windows, an eligible `run_task` on a built-in local Ollama or LM Studio
-profile now uses Rust by default in Dry, Guide and Act. Leave the Handoff
-switches unset. Enable pause on input and disable voice, microphone,
-spoken approvals, early start, Private mode and background input.
-[Guide and Act](rust-migration.md#windows-mcp-handoff) can share short
-foreground window captions after approval. No image or OCR goes to the
-model. Guide shows suggestions without sending input. Act asks before
-each input. Start a new request for another task. Saved bar notes and
-previous turns stay out of this worker. Cloud Handoff remains experimental.
-In the isolated native build Guide and Act share
-[the controls of the window as text](privacy.md#text-of-a-window-for-models-without-pictures) instead of captions, and
-each question says so. There Private mode does not turn this off. With a local model Guide and Act
-then use only that text from the picked app. With a hosted model they use pictures of that app. The first
-question names the provider, the model and the app, and every question appears in Vayun.
-Voice and spoken approvals may stay on there: Cloud voice can then
-[pause or stop the task](live-voice.md), and Vayun asks the same questions.
+In the build without Python, `run_task` works in Act, Guide and Dry run with every task model that you can save in
+Settings, with Private mode, with **Send input directly to controls (Windows)** and with voice on. It needs no
+launcher variable. Each question names the model and what it gets:
 
-For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
-process before launch. In Act mode the app can ask Ollama, LM Studio or an
-HTTP loopback model to propose a single action at a time. The planner receives
-short text captions. It cannot see the screen image or verify its contents.
-You must approve sending the task, then approve each read and each input.
-After a pause you must review the new question. Set `VAYUN_NATIVE_HANDOFF=0`
-and relaunch to use the previous Handoff worker. Neither switch changes Drive.
+- **A model that accepts images** gets a picture of each window you approve in Act. The provider can be on this PC or
+  [elsewhere](privacy.md#window-pictures-for-hosted-models). A hosted one gets it in Guide too. In Private mode a local
+  model works from the text of the picked app if that is in front.
+- **A model that takes none** gets [the controls of the window as text](privacy.md#text-of-a-window-for-models-without-pictures),
+  as every local model does in Guide.
+- **Dry run** looks at nothing. The model gets the text of the task alone.
 
-For the experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows),
-also set `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the desktop process. The isolated
-native build needs no variable for a model that is known to accept images. Choose
-an image-capable Ollama or LM Studio model. Keep pause on input enabled,
-voice off (it may stay on in the isolated native build) and the intended app in front. Review the first question for
-the **model name and window images** before accepting. Every image needs
-its own permission. Each approved image goes to the local service, which
-can store or forward it. After an input Vayun asks to read the same app
-again to check the result. The requesting client gets a summary. In the
-compatibility build, client forms can also show text proposed for typing
-before you approve the input. In the isolated native build, the local
-visual Handoff always asks in Vayun. Use Drive if you want the calling
-agent to plan the task itself.
+Act asks before each read and each input. After an input Vayun asks to read the same app again to check the result.
+Guide shows suggestions and sends no input. Start a new request for another task. Saved bar notes and previous turns
+stay out. Cloud voice can [pause or stop the task](live-voice.md). The client gets step titles and a summary, never a
+picture or a list. Questions about a hosted model, a picture, a background window or the picked app of Private mode
+appear in Vayun only. Use Drive if the calling agent should see the screen and plan the task itself.
+
+These variables of the desktop process only turn something off there. Any other value than `1` does it:
+`VAYUN_NATIVE_HANDOFF` all tasks from other agents, `VAYUN_NATIVE_CLOUD_HANDOFF` those with a hosted model,
+`VAYUN_NATIVE_HANDOFF_PREVIEW` Guide and Dry run. Vayun then gives the variable as the reason.
+`VAYUN_NATIVE_HANDOFF_VISUAL=0` keeps pictures from local models and `VAYUN_HOSTED_PICTURES=0` from hosted ones.
+
+#### In the compatibility build
+
+An eligible `run_task` on a built-in local Ollama or LM Studio profile uses Rust in Dry, Guide and Act. Leave the
+Handoff switches unset. Enable pause on input and disable voice, microphone, spoken approvals, early start, Private
+mode and background input. Other tasks keep their existing workers.
+[Guide and Act](rust-migration.md#windows-mcp-handoff) can share short foreground window captions after approval. No
+image or OCR goes to the model.
+
+`VAYUN_NATIVE_HANDOFF=1` before launch also lets an HTTP loopback model propose a single action at a time from these
+captions. After a pause you must review the new question. Set it to `0` and relaunch to use the previous Handoff
+worker. It does not change Drive. For the experimental
+[local visual Handoff](rust-migration.md#local-visual-handoff-on-windows), also set `VAYUN_NATIVE_HANDOFF_VISUAL=1`,
+choose an image-capable Ollama or LM Studio model and have the intended app in front. Client forms can also show text
+proposed for typing before you approve the input. `VAYUN_NATIVE_CLOUD_HANDOFF=1` lets a hosted model plan from
+captions of the app and size, so it cannot verify what the pixels say.
+
+See the [routing rules](rust-migration.md#windows-mcp-handoff)
+and [privacy details](privacy.md#optional-rust-agent-on-windows).
+
+#### In a background window
 
 For [background Handoff on Windows](rust-migration.md#background-handoff-on-windows),
 the isolated build follows the saved Background input preference. It allows
@@ -269,27 +274,11 @@ in Vayun. Windows behind other apps may be visible in approved images. The task 
 or a hosted one. If it accepts no images, it gets the controls of that window as text and can use only those.
 In Private mode only a window of the picked app is used.
 
-The native Windows build uses a hosted or custom task model, Qwen Omni or Streaming for `run_task` in Act,
-Guide and Dry run. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns that off. In the
-compatibility build set the flag to `1` first. Launch with MCP enabled.
-Choose a supported model under the main task provider. The prompt
-names the provider and model before the first paid request. Inspect the
-proposed window and action in each follow-up question. In the native build, Act and
-Guide send that model
-[a picture of each window you approve](privacy.md#window-pictures-for-hosted-models),
-unless the desktop process has `VAYUN_HOSTED_PICTURES=0`. The client never gets the picture. In the
-compatibility build captions identify the app and size, so a planner cannot verify what the pixels say.
-Use Drive when the caller needs to see the screen and plan directly.
-
-The local preview alone never opts into the cloud preview. In the compatibility build voice, Private
-mode, background input and task policies keep their existing workers.
-See the [routing rules](rust-migration.md#windows-mcp-handoff)
-and [privacy details](privacy.md#optional-rust-agent-on-windows).
-
 ## Testing background pointer input on Windows
 
 The [isolated native package](rust-migration.md#directed-background-input-on-windows)
-can address an approved background window. Turn on **Background input** in Settings and
+can address an approved background window. Turn on
+**Settings → Privacy and safety → Send input directly to controls (Windows)** and
 start a new Drive. Clicks, scrolls, drags and edits then come together, each with its own
 question. Use `observe` on the one named app, select
 an image and give `act` a new request ID. For example, a scroll in Notes
@@ -343,7 +332,7 @@ lists and their states. `observe` with an app name shows them under a line that 
 
 ```text
 Window 3, App: "Notes"
-Source: the controls that the app reports to Windows (UI Automation). A menu or list in a window of its own is not included.
+Source: the controls that the app reports to Windows (UI Automation). A menu or list that opens as a window of its own can be missing.
 Tree: full
 0 window Notes
 	1 button Open file
@@ -361,16 +350,44 @@ Tree: full
   app gets the press from Windows and the mouse pointer does not move. The question says so. Everything else, a
   control without a name, a double or right click and a scroll use the real mouse at the middle of the control.
 - **Keys and text.** `type` and `key` on a number put the keyboard focus on that control first. The question
-  names that too. In a covered window they take no number, because the focus there must not change. A password
+  names that too. In a covered window the focus must not change, so there a number is taken only for the text field
+  that already has it. A password
   field takes no text and its value and length are never read.
 - **One read, one input.** A number counts only for the last read. Right before the input the driver looks for
   the control again. If its name, kind, state or place changed, or it is there twice, nothing is sent.
-- **What is missing.** Controls that are scrolled out of view are counted, not listed. A menu or list that opens as
-  a window of its own is not included. `Tree: partial` means that the app had more or did not answer in time.
+- **No answer.** Some apps give Windows no answer while a press opens a dialog or closes one. After about a second the
+  step comes back as `failed` with a note, and the task goes on. The press may have worked, so `observe` first. In a
+  background window this ends the task.
+- **What is missing.** Controls that are scrolled out of view are counted, not listed. A menu, list or dialog that opens
+  as a window of its own is listed only if the app reports it as a part of the one you read. `Tree: partial` means that
+  the app had more or did not answer in time. Chrome, Edge and apps made with them prepare the controls of a page when
+  they are first asked. Until then the list is `partial`, and a read of text alone has recognized text in its place. Use
+  `observe` once more for the controls of the page.
+- **How long a read counts.** A picture or list allows an input for 15 seconds, and the time a question is open counts.
+  Later the answer is `not_run` with `The observation expired. Read the foreground window again.`
 
 Some apps report nothing useful, for example games and some that draw everything themselves. Then the answer has
 recognized text under the line `Source: text recognized in the window's picture (OCR)`, as described next.
 A `run_plan` also uses recognized text when the list of controls has a gap. The compatibility build always does.
+
+#### With Visible pixels only
+
+The person can turn on [Visible pixels only](using.md#visible-pixels-only-windows). Then no app is asked for its
+controls and every text read has recognized text, under a line that says so:
+
+```text
+Source: text recognized in the window's picture (OCR). "Visible pixels only" is on, so no app is asked for its controls.
+```
+
+What else a client notices:
+
+- A task in a background window is refused before any question. The reason names the setting.
+- Labels are visible text alone. `run_plan` refuses `button Open` or `[x] Wrap text` with the reason `element_label`
+  and a note that there are no roles and states here.
+- A step that may send, pay or delete needs `{"kind":"tree_text"}`. With `screen_change` the whole plan ends before its
+  first input, with the outcome `not_run` and the reason `needs_tree_text`. Such a step has `"risky":true`, a word like
+  Send or Pay in its title or label, or the key Return or space.
+- Changing the setting ends a running Drive task. Begin a new one.
 
 ### Windows foreground targets
 
@@ -393,7 +410,8 @@ IDs describe the current image and can change. A new label must match at
 the same ID before another step can target it. Changes to the image after
 a visual choice cause the worker to stop. Ordinary image-only reads remain
 available without OCR. For the previous backend, launch the desktop app
-with `VAYUN_NATIVE_DRIVE=0`. See [which sessions qualify](rust-migration.md#windows-foreground-drive).
+with `VAYUN_NATIVE_DRIVE=0`. The build without Python has no other backend, so there
+this turns Drive off. See [which sessions qualify](rust-migration.md#windows-foreground-drive).
 
 In Private mode a plan runs in the selected app only. With directed background
 input it runs in the named background window. The worker checks the one window
@@ -570,7 +588,8 @@ open returns that question to Vayun. Changing the route never grants consent.
 The client must support MCP form elicitation and have an active tool request. Only the client
 that started the task can receive its form. Drive associates it with the exact step in progress.
 For a handoff, use `run_task` with `wait=true`. A direct model API, a background handoff,
-Private mode, a question requiring a picture, or a client without form support uses Vayun.
+Private mode, a question requiring a picture, or a client without form support uses Vayun. In the Windows build
+without Python a handoff to a hosted model or to one that gets pictures does too.
 If the form cannot be shown or times out, review the question in Vayun. Click the question
 next to the mascot to open the panel. A decline, cancellation or unchecked answer skips the
 step without asking again. No tool lets the model supply an approval as an argument.
