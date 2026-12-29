@@ -350,6 +350,10 @@ imitates this with another linker (one section per function, unused and equal on
 | Hold the code of the agent's engine once | 10,456,576 |
 | Compile the libraries in one unit each | 10,280,960 |
 
+The [Demo](building.md#windows-demo-preview) is built the same way. Without Tauri's unused commands its program has
+8,600,576 bytes in such a cross build, with them 10,096,640. `vayun-mcp.exe` has no pages. It contains none of these
+commands with or without the setting.
+
 Tried and left out: `lto = "thin"` (15,073,280 bytes after the first step, and more processor time), one unit for the
 app as well (10,117,632, but slower JSON), level 2 or 3 for the app (2.5 and 2.8 MB more) and level `s` for every
 library without a hot loop (0.1 MB less).
