@@ -339,10 +339,24 @@ Tried and left out: `lto = "thin"` (15,073,280 bytes after the first step, and m
 app as well (10,117,632, but slower JSON), level 2 for the app (about 2.7 MB more) and level `s` for every
 library without a hot loop (0.1 MB less).
 
-Loops that the compiler turns into vector instructions by itself lose this when the whole program is linked in one
-step, because the app is compiled for size. In a test program with the same options `vayun_vision::difference`
-over two full HD pictures took 7.1 instead of 3.2 ms when it was inlined into code of the app, and 3.4 ms when it
-was not. The grid of a picture took 2.7 instead of 2.0 ms. Measure a hot loop in a build with `native-release.toml`.
+The last step runs at the level of the app, which is compiled for size, also for crates with a higher level. Loops that
+the compiler turns into vector instructions by itself lose some or all of that there. A test program that calls
+`vayun_vision` from code at level `z` was built with the options of a plain release build and with those of
+`native-release.toml` (`x86_64-pc-windows-gnu` under Wine, median of 5 runs, ms):
+
+| Loop | Without the last step | With it | Now |
+| --- | ---: | ---: | ---: |
+| Matrix product of the local locator, 128 patches | 60.7 | 234.6 | 60.6 |
+| Its attention, 1,024 patches | 1,200 | 2,073 | 1,309 |
+| Its pointer head, 256 patches | 401 | 1,152 | 454 |
+| Differences of two full HD pictures | 0.81 | 1.31 | 0.80 |
+| Full HD picture to 1280x720 | 10.3 | 12.1 | 12.1 |
+| Packing 1280x720 as PNG | 24.4 | 29.9 | 29.9 |
+| Grid of a full HD picture | 2.1 | 2.8 | 2.8 |
+
+The first three name their vector instructions now ([`lanes.rs`](../native/vision/src/lanes.rs)), and the fourth is
+never inlined into code of the app. The others would need the last step at level 3. That level belongs to the package
+of the app, so it would make the app about 2.7 MB larger. Measure a hot loop in a build with `native-release.toml`.
 
 ### Windows x64 results on 25 December 2026
 

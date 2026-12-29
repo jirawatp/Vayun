@@ -3,8 +3,8 @@
 //! or decoding. Sums are taken in the plain order, many of them side by side,
 //! so every bit of a result is the one of a loop over single numbers.
 
-/// Sums taken side by side.
-const LANES: usize = 16;
+use crate::lanes::{add, products, LANES};
+
 const LARGEST: usize = 16 * 1024 * 1024;
 
 pub fn finite(values: &[f32]) -> bool {
@@ -47,19 +47,6 @@ fn turn<'a>(rows: impl Iterator<Item = &'a [f32]>, panel: &mut [f32]) {
             group[lane] = *value;
         }
     }
-}
-
-/// The product of one row with each row in the panel.
-#[inline(never)]
-fn products(row: &[f32], panel: &[f32]) -> [f32; LANES] {
-    // What an empty sum of floats is.
-    let mut sums = [-0.0; LANES];
-    for (value, group) in row.iter().zip(panel.as_chunks::<LANES>().0) {
-        for lane in 0..LANES {
-            sums[lane] += value * group[lane];
-        }
-    }
-    sums
 }
 
 fn zeros(count: usize) -> Option<Vec<f32>> {
@@ -152,9 +139,7 @@ fn mix<'a>(
     }
     for (score, value) in scores.iter().zip(values) {
         let fraction = score / total;
-        for (sum, value) in output.iter_mut().zip(value) {
-            *sum += fraction * value;
-        }
+        add(output, value, fraction);
     }
 }
 

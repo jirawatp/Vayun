@@ -1,5 +1,6 @@
 //! Window pixel checks. No capture, inference, input or system handles here.
-#![forbid(unsafe_code)]
+// Only `lanes` calls instructions of the processor by name.
+#![deny(unsafe_code)]
 
 pub mod appearance;
 pub mod block;
@@ -8,6 +9,7 @@ pub mod dense;
 pub mod filter;
 pub mod grid;
 pub mod labels;
+mod lanes;
 pub mod locator;
 pub mod picture;
 pub mod pointer;
@@ -66,6 +68,8 @@ pub struct Change {
 
 /// Both windows must have the same dimensions. Caller may crop both images
 /// identically first. Bounds are relative to the supplied RGB buffers.
+// Inside a function of the app it would be compiled for size with it.
+#[inline(never)]
 pub fn difference(
     before: Rgb<'_>,
     after: Rgb<'_>,
