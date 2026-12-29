@@ -4,10 +4,14 @@
 pub mod appearance;
 pub mod block;
 pub mod control;
+pub mod dense;
+pub mod filter;
 pub mod grid;
 pub mod labels;
 pub mod locator;
+pub mod picture;
 pub mod pointer;
+pub mod scale;
 pub mod watch;
 
 pub type Rect = [i32; 4];

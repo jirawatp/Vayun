@@ -33,6 +33,10 @@ impl Source for Painted {
         self.real.forget();
     }
 
+    fn limit(&mut self, max: u32) {
+        self.real.limit(max);
+    }
+
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels> {
         let hwnd = window.hwnd();
         // SAFETY: a static name. The value is a number, nothing is behind it.

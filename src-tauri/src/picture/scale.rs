@@ -2,6 +2,7 @@
 //! depend on the Windows version and small text stays as readable.
 use super::pixels::Bgr;
 use std::f64::consts::PI;
+use vayun_vision::picture::{blend, Shares};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Filter {
@@ -32,55 +33,24 @@ impl Filter {
     }
 }
 
-/// The first source pixel of an output pixel, and the share of each one from there.
-type Share = (usize, Vec<f32>);
-
-fn shares(from: u32, to: u32, filter: Filter) -> Vec<Share> {
+fn shares(from: u32, to: u32, filter: Filter) -> Shares {
     let step = f64::from(from) / f64::from(to);
     let reach = filter.radius() * step.max(1.);
-    (0..to)
-        .map(|out| {
-            let middle = (f64::from(out) + 0.5) * step;
-            let first = (middle - reach + 0.5).max(0.) as usize;
-            let last = ((middle + reach + 0.5) as usize).min(from as usize);
-            let part = |at: usize| filter.at((at as f64 + 0.5 - middle) / step.max(1.));
-            let sum: f64 = (first..last).map(part).sum();
-            (first, (first..last).map(|at| (part(at) / sum) as f32).collect())
-        })
-        .collect()
-}
-
-// `as` keeps a sum below 0 or above 255 at the edge of a letter in range.
-fn byte(sum: f32) -> u8 {
-    (sum + 0.5) as u8
+    let mut shares = Shares::default();
+    for out in 0..to {
+        let middle = (f64::from(out) + 0.5) * step;
+        let first = (middle - reach + 0.5).max(0.) as usize;
+        let last = ((middle + reach + 0.5) as usize).min(from as usize);
+        let part = |at: usize| filter.at((at as f64 + 0.5 - middle) / step.max(1.));
+        let sum: f64 = (first..last).map(part).sum();
+        shares.add(first, (first..last).map(|at| (part(at) / sum) as f32));
+    }
+    shares
 }
 
 /// `size` has no side of 0 and none above the picture's own.
 pub(super) fn scale(picture: &Bgr, size: [u32; 2], filter: Filter) -> Bgr {
-    let [from, to] = [picture.size, size].map(|[width, _]| width as usize * 3);
-    let across = shares(picture.size[0], size[0], filter);
-    let mut narrow = Vec::with_capacity(to * picture.size[1] as usize);
-    for row in picture.data.chunks_exact(from) {
-        for (first, part) in &across {
-            let mut sum = [0f32; 3];
-            for (pixel, share) in row.as_chunks::<3>().0[*first..].iter().zip(part) {
-                for (sum, value) in sum.iter_mut().zip(pixel) {
-                    *sum += share * f32::from(*value);
-                }
-            }
-            narrow.extend(sum.map(byte));
-        }
-    }
-    let mut data = Vec::with_capacity(to * size[1] as usize);
-    let mut sums = vec![0f32; to];
-    for (first, part) in shares(picture.size[1], size[1], filter) {
-        sums.fill(0.);
-        for (row, share) in narrow.chunks_exact(to).skip(first).zip(part) {
-            for (sum, value) in sums.iter_mut().zip(row) {
-                *sum += share * f32::from(*value);
-            }
-        }
-        data.extend(sums.iter().map(|sum| byte(*sum)));
-    }
+    let [columns, rows] = [0, 1].map(|side| shares(picture.size[side], size[side], filter));
+    let data = blend(&picture.data, picture.size[0] as usize, &columns, &rows);
     Bgr { data, size }
 }

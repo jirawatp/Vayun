@@ -3,6 +3,10 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
+use vayun_vision::dense;
+
+/// The most that is read from the file at once.
+const PART: usize = 256 * 1024;
 
 #[derive(Deserialize, Clone, Copy)]
 enum Dtype {
@@ -31,6 +35,8 @@ pub(super) struct Checkpoint<R> {
     file: R,
     start: u64,
     tensors: BTreeMap<String, Tensor>,
+    /// Used again for every tensor.
+    buffer: Vec<u8>,
 }
 
 impl<R: Read + Seek> Checkpoint<R> {
@@ -82,7 +88,12 @@ impl<R: Read + Seek> Checkpoint<R> {
             at = b;
         }
         let start = length + 8;
-        (end - start == at).then_some(Self { file, start, tensors })
+        (end - start == at).then(|| Self {
+            file,
+            start,
+            tensors,
+            buffer: vec![0; PART],
+        })
     }
 
     pub(super) fn shape(&self, name: &str) -> Option<&[usize]> {
@@ -118,20 +129,13 @@ impl<R: Read + Seek> Checkpoint<R> {
         }
         self.file.seek(SeekFrom::Start(self.start.checked_add(begin)?)).ok()?;
         let mut result = Vec::with_capacity(count);
-        let mut buffer = vec![0u8; (count * unit).min(262144)];
+        let short = matches!(tensor.dtype, Dtype::BF16);
         while result.len() < count {
-            let n = buffer.len().min((count - result.len()) * unit);
-            let part = &mut buffer[..n];
+            let n = PART.min((count - result.len()) * unit);
+            let part = &mut self.buffer[..n];
             self.file.read_exact(part).ok()?;
-            for bytes in part.chunks_exact(unit) {
-                let value = match tensor.dtype {
-                    Dtype::BF16 => f32::from_le_bytes([0, 0, bytes[0], bytes[1]]),
-                    Dtype::F32 => f32::from_le_bytes(bytes.try_into().ok()?),
-                };
-                if !value.is_finite() {
-                    return None;
-                }
-                result.push(value);
+            if !dense::read(part, short, &mut result) {
+                return None;
             }
         }
         Some(result)

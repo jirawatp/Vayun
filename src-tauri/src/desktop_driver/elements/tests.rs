@@ -329,6 +329,42 @@ fn a_list_ends_at_its_limits_and_says_so() {
     }
 }
 
+/// Each call waits for the other program, so their number is what a list costs.
+#[test]
+fn a_list_asks_the_program_no_more_than_it_has_to() {
+    let mut bench = Bench::new();
+    let mut cost = |change: &dyn Fn(&Fake), read: Value| {
+        change(&bench.fake);
+        bench.fake.pane().calls = 0;
+        bench.list(read).unwrap();
+        let calls = bench.fake.pane().calls;
+        calls
+    };
+    // The window, and what is in it.
+    assert_eq!(cost(&|_| {}, all()), 2);
+    // The next one and the first one below, for each control.
+    let forty = |fake: &Fake| {
+        for n in 0..40 {
+            fake.button(&n.to_string());
+        }
+    };
+    assert_eq!(cost(&forty, all()), 2 + 40 * 2);
+    // Nothing is asked about what is out of view or below a protected field.
+    let hidden = |fake: &Fake| fake.change(1, |item| item.facts.offscreen = Some(true));
+    assert_eq!(cost(&hidden, all()), 2 + 39 * 2 + 1);
+    let protected = |fake: &Fake| fake.change(2, |item| item.facts.password = Some(true));
+    assert_eq!(cost(&protected, all()), 2 + 38 * 2 + 2);
+    // And one question for the text in a field.
+    let field = |fake: &Fake| {
+        fake.field("Name", "me");
+    };
+    assert_eq!(cost(&field, all()), 2 + 39 * 2 + 2 + 1);
+    // A list that is full asks for nothing more.
+    let mut few = all();
+    few["maxElements"] = 11.into();
+    assert_eq!(cost(&|_| {}, few), 2 + 2 + 9 * 2);
+}
+
 #[test]
 fn a_program_that_repeats_itself_or_fails_in_part_cannot_hold_the_reader() {
     let mut bench = Bench::new();

@@ -1,6 +1,7 @@
 //! The pixels of a picture as blue, green and red, checked before anything is allocated.
 use super::{Alpha, Order, Refused, Result, Source, MAX_PIXELS, MAX_PNG, MAX_SIDE};
 use std::io::Cursor;
+use vayun_vision::picture::{bgr, bgr_on_white, Kind};
 
 /// Tight rows of three bytes, the order that the encoder of Windows takes.
 pub(super) struct Bgr {
@@ -35,23 +36,20 @@ fn raw(data: &[u8], size: [u32; 2], order: Order, alpha: Alpha) -> Result<Bgr> {
     if data.len() != pixels * 4 {
         return Err(Refused::Unreadable);
     }
-    let mut bgr = Vec::with_capacity(pixels * 3);
-    for &[a, green, c, opacity] in data.as_chunks::<4>().0 {
-        let [blue, red] = if order == Order::Bgra { [a, c] } else { [c, a] };
-        bgr.extend(on(alpha, [blue, green, red], opacity));
-    }
-    Ok(Bgr { data: bgr, size })
+    let kind = match order {
+        Order::Bgra => Kind::Bgra,
+        Order::Rgba => Kind::Rgba,
+    };
+    let mut rows = Vec::with_capacity(pixels * 3);
+    add(data, kind, alpha, &mut rows);
+    Ok(Bgr { data: rows, size })
 }
 
-fn on(alpha: Alpha, color: [u8; 3], opacity: u8) -> [u8; 3] {
-    if alpha == Alpha::Ignore || opacity == 255 {
-        return color;
+fn add(row: &[u8], kind: Kind, alpha: Alpha, out: &mut Vec<u8>) {
+    match alpha {
+        Alpha::Ignore => bgr(row, kind, out),
+        Alpha::OnWhite => bgr_on_white(row, kind, out),
     }
-    // Rounded as Pillow's paste rounds it.
-    color.map(|c| {
-        let sum = u32::from(c) * u32::from(opacity) + 255 * u32::from(255 - opacity);
-        ((sum + 127) / 255) as u8
-    })
 }
 
 fn png(file: &[u8], alpha: Alpha) -> Result<Bgr> {
@@ -77,6 +75,13 @@ fn decode(file: &[u8], alpha: Alpha) -> Option<Bgr> {
     if info.interlaced || depth != png::BitDepth::Eight {
         return None;
     }
+    let kind = match color {
+        png::ColorType::Grayscale => Kind::Gray,
+        png::ColorType::GrayscaleAlpha => Kind::GrayAlpha,
+        png::ColorType::Rgb => Kind::Rgb,
+        png::ColorType::Rgba => Kind::Rgba,
+        png::ColorType::Indexed => return None,
+    };
     let mut data = Vec::with_capacity(pixels * 3);
     for _ in 0..size[1] {
         let row = reader.next_row().ok()??;
@@ -84,16 +89,7 @@ fn decode(file: &[u8], alpha: Alpha) -> Option<Bgr> {
         if row.len() != size[0] as usize * color.samples() {
             return None;
         }
-        for pixel in row.chunks_exact(color.samples()) {
-            let (color, opacity) = match *pixel {
-                [gray] => ([gray; 3], 255),
-                [gray, opacity] => ([gray; 3], opacity),
-                [red, green, blue] => ([blue, green, red], 255),
-                [red, green, blue, opacity] => ([blue, green, red], opacity),
-                _ => return None,
-            };
-            data.extend(on(alpha, color, opacity));
-        }
+        add(row, kind, alpha, &mut data);
     }
     // The checksum at the end of the pixels.
     reader.finish().ok()?;

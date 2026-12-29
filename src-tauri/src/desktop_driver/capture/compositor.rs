@@ -18,7 +18,6 @@ use crate::{
         screen::Rect,
         wire::{Code, Failure, Result},
     },
-    resample::Pixel,
 };
 use std::{
     sync::Arc,
@@ -106,6 +105,8 @@ pub(super) struct Compositor<G: Graphics> {
     device: Option<G::Device>,
     /// The last capture sent no frame at all.
     silent: bool,
+    /// The longest side of the picture that is wanted.
+    max: u32,
     surface: Arc<dyn Surface>,
     /// Outlives everything it made.
     graphics: G,
@@ -121,6 +122,10 @@ fn missed(waited: Result<()>, late: Failure) -> Result<()> {
 }
 
 impl<G: Graphics> Source for Compositor<G> {
+    fn limit(&mut self, max: u32) {
+        self.max = max;
+    }
+
     fn prepare(&mut self, window: &Window, settle: &Settle, request: &Request) -> Result<bool> {
         self.forget();
         let Some(device) = &self.device else {
@@ -191,6 +196,7 @@ impl<G: Graphics> Compositor<G> {
             shown: None,
             device: None,
             silent: false,
+            max: u32::MAX,
             surface,
             graphics,
         }
@@ -206,7 +212,7 @@ impl<G: Graphics> Compositor<G> {
     ) -> Result<Pixels> {
         let graphics = &self.graphics;
         let size = graphics.size(item)?;
-        Geometry::new([0, 0], size, 1)?;
+        let small = Geometry::new([0, 0], size, self.max)?.size();
         let device = match &mut self.device {
             Some(device) => &*device,
             none => &*none.insert(graphics.device()?),
@@ -236,7 +242,7 @@ impl<G: Graphics> Compositor<G> {
         }
         let area = place(size)?;
         self.copy(&frame, size)?;
-        let rgb = self.read(&pixels, |rows| opaque(rows, size))??;
+        let rgb = self.read(&pixels, |rows| image::shrink(rows, size, small, request))??;
         self.shown = window.map(|window| Shown {
             window: window.clone(),
             at: request.now(),
@@ -357,12 +363,6 @@ fn digest(rows: &mut dyn Iterator<Item = &[u8]>) -> u64 {
         }
     }
     sums.into_iter().fold(0, mix)
-}
-
-fn opaque(rows: &mut dyn Iterator<Item = &[u8]>, size: [u32; 2]) -> Result<Vec<Pixel>> {
-    let mut rgb = image::room(size)?;
-    rows.for_each(|row| image::append(row, &mut rgb));
-    Ok(rgb)
 }
 
 #[cfg(test)]
