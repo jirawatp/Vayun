@@ -1,0 +1,216 @@
+//! The compositor's part of a picture on a graphics card that only counts, for
+//! a window whose content follows a script on a clock that only moves when
+//! somebody waits.
+use super::{super::tests::*, *};
+use crate::desktop_driver::request::fake::Manual;
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, MutexGuard},
+};
+
+const MS: Duration = Duration::from_millis(1);
+/// From the start of a capture to its first frame, and from the start of a
+/// copy to its pixels.
+const FIRST: Duration = Duration::from_millis(20);
+const COPY: Duration = Duration::from_millis(3);
+
+/// Everything that was made or done so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Made {
+    devices: u32,
+    captures: u32,
+    memories: u32,
+    frames: u32,
+    copies: u32,
+}
+
+struct Desk {
+    clock: Manual,
+    made: Made,
+    /// What the window shows now, as one grey for all of it.
+    shade: u8,
+    size: [u32; 2],
+    /// Frames wait here until they are taken.
+    pool: VecDeque<Shot>,
+    running: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Shot {
+    shade: u8,
+    size: [u32; 2],
+}
+
+#[derive(Clone)]
+struct Card(Arc<Mutex<Desk>>);
+
+struct Memory {
+    shot: Option<Shot>,
+    ready: Arc<Mutex<bool>>,
+    size: [u32; 2],
+}
+
+struct Running(Card);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut desk = self.0.desk();
+        desk.running -= 1;
+        desk.pool.clear();
+    }
+}
+
+impl Card {
+    fn new(clock: &Manual) -> Self {
+        Self(Arc::new(Mutex::new(Desk {
+            clock: clock.clone(),
+            made: Made::default(),
+            shade: 1,
+            size: AREA.size().unwrap(),
+            pool: VecDeque::new(),
+            running: 0,
+        })))
+    }
+
+    fn desk(&self) -> MutexGuard<'_, Desk> {
+        self.0.lock().unwrap()
+    }
+
+    /// The window draws something. A running capture gets a frame of it.
+    fn draw(&self) {
+        let mut desk = self.desk();
+        if desk.running > 0 {
+            let shot = Shot {
+                shade: desk.shade,
+                size: desk.size,
+            };
+            desk.pool.push_back(shot);
+        }
+    }
+
+    fn scene(&self, mut scene: Scene) -> Scene {
+        let (card, surface) = (self.clone(), scene.glass.clone());
+        scene.see(Box::new(move || {
+            Ok(Box::new(Compositor::new(card.clone(), Arc::new(surface.clone()))))
+        }));
+        scene
+    }
+}
+
+impl Graphics for Card {
+    type Item = ();
+    type Device = ();
+    type Capture = Running;
+    type Frame = Shot;
+    type Memory = Memory;
+
+    fn window(&self, _: Hwnd) -> Result<()> {
+        Ok(())
+    }
+    fn display(&self, area: Rect) -> Result<((), Rect)> {
+        Ok(((), area))
+    }
+    fn size(&self, (): &()) -> Result<[u32; 2]> {
+        Ok(self.desk().size)
+    }
+    fn device(&self) -> Result<()> {
+        self.desk().made.devices += 1;
+        Ok(())
+    }
+    fn start(&self, (): &(), (): &(), _: [u32; 2]) -> Result<Running> {
+        let mut desk = self.desk();
+        desk.made.captures += 1;
+        desk.running += 1;
+        let card = self.clone();
+        desk.clock.after(FIRST, move || card.draw());
+        Ok(Running(self.clone()))
+    }
+    fn next(&self, _: &Running) -> Result<Option<Shot>> {
+        let mut desk = self.desk();
+        let shot = desk.pool.pop_front();
+        desk.made.frames += u32::from(shot.is_some());
+        Ok(shot)
+    }
+    fn content(&self, shot: &Shot) -> Result<Option<[u32; 2]>> {
+        Ok(Some(shot.size))
+    }
+    fn memory(&self, (): &(), size: [u32; 2]) -> Result<Memory> {
+        self.desk().made.memories += 1;
+        Ok(Memory {
+            shot: None,
+            ready: Arc::default(),
+            size,
+        })
+    }
+    fn copy(&self, (): &(), memory: &mut Memory, shot: &Shot) -> Result<()> {
+        let mut desk = self.desk();
+        desk.made.copies += 1;
+        memory.shot = Some(*shot);
+        memory.ready = Arc::default();
+        let ready = memory.ready.clone();
+        desk.clock.after(COPY, move || *ready.lock().unwrap() = true);
+        Ok(())
+    }
+    fn rows(&self, (): &(), memory: &mut Memory, row: &mut dyn FnMut(&[u8])) -> Result<bool> {
+        if !*memory.ready.lock().unwrap() {
+            return Ok(false);
+        }
+        let shade = memory.shot.unwrap().shade;
+        let line = [shade, shade, shade, 255].repeat(memory.size[0] as usize);
+        (0..memory.size[1]).for_each(|_| row(&line));
+        Ok(true)
+    }
+}
+
+/// The grey of a picture that has only one.
+fn shade(reply: &serde_json::Value) -> u8 {
+    let (_, bytes) = unpacked(reply);
+    assert!(bytes.iter().all(|byte| *byte == bytes[0]));
+    bytes[0]
+}
+
+fn stage() -> (Card, Scene) {
+    let scene = Scene::blind();
+    let card = Card::new(&scene.clock);
+    let scene = card.scene(scene);
+    (card, scene)
+}
+
+#[test]
+fn ten_pictures_of_a_quiet_window() {
+    let (card, mut scene) = stage();
+    for _ in 0..10 {
+        assert_eq!(shade(&scene.take(1280).unwrap()), 1);
+    }
+    let waits = scene.clock.waits();
+    assert_eq!(
+        card.desk().made,
+        Made {
+            devices: 1,
+            captures: 10,
+            memories: 10,
+            frames: 10,
+            copies: 10,
+        }
+    );
+    // Four looks for the frame and two for its pixels, for each picture.
+    assert_eq!((waits.len(), waits.iter().sum()), (60, 240 * MS));
+    assert_eq!(card.desk().running, 0);
+}
+
+#[test]
+fn ten_pictures_while_the_window_changes_its_size() {
+    let (card, mut scene) = stage();
+    for turn in 0..10 {
+        let size = AREA.size().unwrap();
+        card.desk().size = size;
+        if turn % 2 == 0 {
+            assert!(scene.take(1280).unwrap()["image"]["png"].is_string());
+            continue;
+        }
+        let other = card.clone();
+        scene.clock.after(5 * MS, move || other.desk().size[0] += 1);
+        assert_eq!(scene.miss(), CHANGED.detail);
+    }
+    assert_eq!(card.desk().made.devices, 5);
+}

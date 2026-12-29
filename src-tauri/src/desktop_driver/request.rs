@@ -211,13 +211,14 @@ impl LastInput {
 pub(crate) mod fake {
     use super::*;
 
-    /// Moves only when somebody waits. Can set a cancel flag at a chosen time.
+    /// Moves only when somebody waits. What was planned for a moment happens
+    /// when the clock reaches it.
     #[derive(Clone)]
     pub(crate) struct Manual(Arc<Mutex<Hands>>);
 
     struct Hands {
         now: Instant,
-        cancel: Option<(Instant, Cancel)>,
+        plans: Vec<(Instant, Box<dyn FnOnce() + Send>)>,
         waits: Vec<Duration>,
     }
 
@@ -225,24 +226,39 @@ pub(crate) mod fake {
         pub(crate) fn new() -> Self {
             Self(Arc::new(Mutex::new(Hands {
                 now: Instant::now(),
-                cancel: None,
+                plans: Vec::new(),
                 waits: Vec::new(),
             })))
         }
 
         pub(crate) fn advance(&self, time: Duration) {
-            let mut hands = self.0.lock().unwrap();
-            hands.now += time;
-            if let Some((at, cancel)) = &hands.cancel {
-                if hands.now >= *at {
-                    cancel.set();
-                }
+            let end = self.now() + time;
+            while let Some(plan) = self.next(end) {
+                plan();
             }
+            let mut hands = self.0.lock().unwrap();
+            hands.now = hands.now.max(end);
+        }
+
+        /// The first thing planned until `end`, with the clock at its moment.
+        fn next(&self, end: Instant) -> Option<Box<dyn FnOnce() + Send>> {
+            let mut hands = self.0.lock().unwrap();
+            let due = hands.plans.iter().enumerate().filter(|(_, (at, _))| *at <= end);
+            let (first, _) = due.min_by_key(|(_, (at, _))| *at)?;
+            let (at, plan) = hands.plans.remove(first);
+            hands.now = hands.now.max(at);
+            Some(plan)
+        }
+
+        pub(crate) fn after(&self, time: Duration, plan: impl FnOnce() + Send + 'static) {
+            let mut hands = self.0.lock().unwrap();
+            let at = hands.now + time;
+            hands.plans.push((at, Box::new(plan)));
         }
 
         pub(crate) fn cancel_after(&self, time: Duration, cancel: &Cancel) {
-            let mut hands = self.0.lock().unwrap();
-            hands.cancel = Some((hands.now + time, cancel.clone()));
+            let cancel = cancel.clone();
+            self.after(time, move || cancel.set());
         }
 
         pub(crate) fn waits(&self) -> Vec<Duration> {

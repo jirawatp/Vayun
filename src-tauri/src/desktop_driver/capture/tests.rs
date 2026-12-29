@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const AREA: Rect = Rect {
+pub(super) const AREA: Rect = Rect {
     left: 100,
     top: 50,
     right: 400,
@@ -60,20 +60,40 @@ fn pixels(area: Rect) -> Pixels {
     Pixels { area, rgb }
 }
 
-struct Scene {
-    cx: Context,
-    fake: Fake,
+pub(super) struct Scene {
+    pub(super) cx: Context,
+    pub(super) fake: Fake,
     screen: Screen,
-    glass: Glass,
+    pub(super) glass: Glass,
     step: Arc<Mutex<Step>>,
-    clock: Manual,
+    pub(super) clock: Manual,
     binding: Binding,
 }
 
-const WINDOW: Hwnd = Hwnd(40);
+pub(super) const WINDOW: Hwnd = Hwnd(40);
 
 impl Scene {
     fn new() -> Self {
+        let mut scene = Self::blind();
+        let (seen, next) = (scene.glass.clone(), scene.step.clone());
+        scene.see(Box::new(move || {
+            seen.note("make");
+            let (glass, step) = (seen.clone(), next.clone());
+            Ok(Box::new(Lens { glass, step }))
+        }));
+        scene
+    }
+
+    /// Where the pixels come from.
+    pub(super) fn see(&mut self, make: Make) {
+        let surface: Arc<dyn Surface> = Arc::new(self.glass.clone());
+        self.cx.capture = State(Some(Eyes {
+            worker: Worker::new(surface.clone(), make),
+            surface,
+        }));
+    }
+
+    pub(super) fn blind() -> Self {
         let fake = Fake::new();
         fake.process(4, "notes");
         fake.window(WINDOW.0, 4, "Draft");
@@ -90,26 +110,12 @@ impl Scene {
             capture: None,
         };
         let screen = Screen::new();
-        let mut cx = Context::new(windows, Rc::new(screen.clone()));
-        let glass = Glass::new(AREA);
-        let step: Arc<Mutex<Step>> = Arc::new(Mutex::new(Box::new(|_, _| Ok(pixels(AREA)))));
-        let (seen, next) = (glass.clone(), step.clone());
-        let make: Make = Box::new(move || {
-            seen.note("make");
-            let (glass, step) = (seen.clone(), next.clone());
-            Ok(Box::new(Lens { glass, step }))
-        });
-        let surface: Arc<dyn Surface> = Arc::new(glass.clone());
-        cx.capture = State(Some(Eyes {
-            worker: Worker::new(surface.clone(), make),
-            surface,
-        }));
         Self {
-            cx,
+            cx: Context::new(windows, Rc::new(screen.clone())),
             fake,
             screen,
-            glass,
-            step,
+            glass: Glass::new(AREA),
+            step: Arc::new(Mutex::new(Box::new(|_, _| Ok(pixels(AREA))))),
             clock,
             binding,
         }
@@ -120,12 +126,12 @@ impl Scene {
         *self.step.lock().unwrap_or_else(PoisonError::into_inner) = Box::new(step);
     }
 
-    fn take(&mut self, max: u32) -> Result<Value> {
+    pub(super) fn take(&mut self, max: u32) -> Result<Value> {
         let request = self.clock.request(Duration::from_secs(6)).0;
         self.take_with(max, &request)
     }
 
-    fn take_with(&mut self, max: u32, request: &Request) -> Result<Value> {
+    pub(super) fn take_with(&mut self, max: u32, request: &Request) -> Result<Value> {
         let before = request.effect();
         let reply = window(&mut self.cx, &self.binding.clone(), max, request);
         assert_eq!((before, request.effect()), (Effect::None, Effect::None));
@@ -133,12 +139,12 @@ impl Scene {
     }
 
     /// The reason of a reply without a picture.
-    fn miss(&mut self) -> String {
+    pub(super) fn miss(&mut self) -> String {
         let reply = self.take(1280).expect("a reply without a picture");
         missed(&reply, &self.binding)
     }
 
-    fn log(&self) -> Vec<&'static str> {
+    pub(super) fn log(&self) -> Vec<&'static str> {
         self.glass.facts().log.clone()
     }
 }
@@ -155,7 +161,7 @@ fn missed(reply: &Value, binding: &Binding) -> String {
     reasons[0].as_str().unwrap().to_owned()
 }
 
-fn unpacked(reply: &Value) -> (png::Info<'static>, Vec<u8>) {
+pub(super) fn unpacked(reply: &Value) -> (png::Info<'static>, Vec<u8>) {
     let text = reply["image"]["png"].as_str().unwrap();
     let bytes = base64::engine::general_purpose::STANDARD.decode(text).unwrap();
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();

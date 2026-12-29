@@ -10,7 +10,10 @@
 //! right now gets a reply without pixels, which the client refuses while the
 //! session stays usable. Everything that casts doubt on the window itself, a
 //! stop and a graphics driver that hangs are errors, which end the session.
+mod compositor;
 pub(super) mod display;
+#[cfg(windows)]
+mod gpu;
 mod image;
 #[cfg(all(test, windows))]
 mod painted;

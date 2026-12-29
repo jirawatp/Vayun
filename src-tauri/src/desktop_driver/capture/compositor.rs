@@ -1,0 +1,147 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+// Ported to Rust and changed by Vayun from the openJiuwen computer-use Windows driver
+// (https://github.com/openJiuwen-ai/computer-use, commit a42ba925ad758566959737faf4af3d5f4f3e957c,
+// os_adapter/windows/Workers/Capture/Program.cs, Sources/System/Native.cs). Licensed under the Apache License, Version 2.0. See LICENSE.
+//! Pictures from the compositor: when a graphics device, a capture and the
+//! memory for the pixels are made, which frame counts, and when all of it
+//! goes. The calls themselves are in `gpu.rs`, so all of this is tested
+//! anywhere.
+use super::{
+    image, place, unavailable,
+    worker::{Pixels, Source},
+    Geometry, Surface,
+};
+use crate::{
+    desktop_driver::{
+        directory::{identity::Window, system::Hwnd},
+        request::Request,
+        screen::Rect,
+        wire::{Code, Failure, Result},
+    },
+    resample::Pixel,
+};
+use std::{sync::Arc, time::Duration};
+
+/// How long the window may take to send its first frame. A window that never
+/// draws anything new still sends one when the capture starts.
+const FIRST_FRAME: Duration = Duration::from_millis(1500);
+/// The same for the first frame and its pixels together.
+const PIXELS: Duration = Duration::from_millis(2000);
+
+pub(super) const FAILED: Failure = unavailable("Windows could not capture this window.");
+const NO_FRAME: Failure = unavailable("The window sent no picture in time.");
+pub(super) const GONE: Failure = unavailable("This screen is gone or has another size now.");
+const CHANGED: Failure = unavailable("The window changed its size during the capture.");
+
+/// The calls of Windows that a picture needs. Everything undoes itself when it
+/// is dropped. A failure says `FAILED` unless something better is known.
+pub(super) trait Graphics {
+    type Item;
+    type Device;
+    type Capture;
+    type Frame;
+    /// Memory that the graphics card writes and we read.
+    type Memory;
+    fn window(&self, window: Hwnd) -> Result<Self::Item>;
+    /// The display that shows the whole area, and where it is.
+    fn display(&self, area: Rect) -> Result<(Self::Item, Rect)>;
+    fn size(&self, item: &Self::Item) -> Result<[u32; 2]>;
+    fn device(&self) -> Result<Self::Device>;
+    fn start(&self, device: &Self::Device, item: &Self::Item, size: [u32; 2]) -> Result<Self::Capture>;
+    /// The oldest waiting frame.
+    fn next(&self, capture: &Self::Capture) -> Result<Option<Self::Frame>>;
+    /// The size of what the frame shows.
+    fn content(&self, frame: &Self::Frame) -> Result<Option<[u32; 2]>>;
+    fn memory(&self, device: &Self::Device, size: [u32; 2]) -> Result<Self::Memory>;
+    /// Starts to copy the frame.
+    fn copy(&self, device: &Self::Device, memory: &mut Self::Memory, frame: &Self::Frame) -> Result<()>;
+    /// The copied rows of BGRA from top to bottom. `false` while the graphics
+    /// card is still copying.
+    fn rows(&self, device: &Self::Device, memory: &mut Self::Memory, row: &mut dyn FnMut(&[u8])) -> Result<bool>;
+}
+
+/// The device stays warm between pictures. Nothing else does: no capture runs
+/// while the client is not waiting for a picture.
+pub(super) struct Compositor<G: Graphics> {
+    device: Option<G::Device>,
+    surface: Arc<dyn Surface>,
+    /// Outlives everything it made.
+    graphics: G,
+}
+
+/// The limit is ours, so its end is a missed picture and not the end of the
+/// client's request.
+fn wait(limited: &Request, time: Duration) -> Result<()> {
+    limited.wait(time).map_err(|failure| match failure.code {
+        Code::DeadlineExceeded => NO_FRAME,
+        _ => failure,
+    })
+}
+
+impl<G: Graphics> Source for Compositor<G> {
+    fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels> {
+        let hwnd = window.hwnd();
+        // The item first: a window that is gone then costs no device.
+        let item = self.graphics.window(hwnd)?;
+        let surface = self.surface.clone();
+        self.pixels(&item, request, |size| {
+            place(size, surface.frame(hwnd), surface.bounds(hwnd))
+        })
+    }
+
+    fn grab_display(&mut self, area: Rect, request: &Request) -> Result<Pixels> {
+        let (item, all) = self.graphics.display(area)?;
+        // Otherwise a pixel of the picture is not a pixel of the screen.
+        self.pixels(&item, request, |size| {
+            (all == area && all.size() == Some(size)).then_some(all).ok_or(GONE)
+        })
+    }
+}
+
+impl<G: Graphics> Compositor<G> {
+    pub(super) fn new(graphics: G, surface: Arc<dyn Surface>) -> Self {
+        Self {
+            device: None,
+            surface,
+            graphics,
+        }
+    }
+
+    fn pixels(
+        &mut self,
+        item: &G::Item,
+        request: &Request,
+        place: impl FnOnce([u32; 2]) -> Result<Rect>,
+    ) -> Result<Pixels> {
+        let graphics = &self.graphics;
+        let size = graphics.size(item)?;
+        Geometry::new([0, 0], size, 1)?;
+        let device = match &mut self.device {
+            Some(device) => &*device,
+            none => &*none.insert(graphics.device()?),
+        };
+        request.check()?;
+        let capture = graphics.start(device, item, size)?;
+        let (first, pixels) = (request.within(FIRST_FRAME), request.within(PIXELS));
+        let frame = loop {
+            match graphics.next(&capture)? {
+                Some(frame) => break frame,
+                None => wait(&first, Duration::from_millis(5))?,
+            }
+        };
+        if graphics.content(&frame)? != Some(size) {
+            return Err(CHANGED);
+        }
+        let area = place(size)?;
+        let mut memory = graphics.memory(device, size)?;
+        graphics.copy(device, &mut memory, &frame)?;
+        let mut rgb: Vec<Pixel> = image::room(size)?;
+        while !graphics.rows(device, &mut memory, &mut |row| image::append(row, &mut rgb))? {
+            wait(&pixels, Duration::from_millis(2))?;
+        }
+        Ok(Pixels { area, rgb })
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;
