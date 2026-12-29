@@ -266,6 +266,7 @@ impl<F: Fn(String)> Engine<F> {
             self.private_scope()
         }
         .map(str::to_owned);
+        let ears = self.ears();
         let desktop = self
             .desktop
             .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
@@ -277,6 +278,7 @@ impl<F: Fn(String)> Engine<F> {
                 desktop.bring_front(app, cancelled)
             }
         });
+        drop(ears);
         if interrupted(cancelled) {
             return Some(self.interrupted_result(task, id));
         }
@@ -329,6 +331,7 @@ impl<F: Fn(String)> Engine<F> {
                     cancelled,
                 )
             }
+            Err(input_monitor::SPOKEN) => self.not_sent(task, id, input_monitor::SPOKEN, cancelled),
             Err(reason) => self.not_reached(task, op, reason, cancelled),
         })
     }

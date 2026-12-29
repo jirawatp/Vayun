@@ -126,6 +126,9 @@ impl Script {
 
 impl Desktop {
     pub(in crate::native_agent) fn bring_front(&mut self, app: &str, cancelled: &Arc<AtomicBool>) -> Result<Reach> {
+        // What the person still types would land in the window that comes forward.
+        #[cfg(any(windows, test))]
+        super::super::input_monitor::settle(cancelled)?;
         #[cfg(test)]
         if let Some(script) = &mut self.script {
             return script.step("front", app);

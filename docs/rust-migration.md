@@ -1053,10 +1053,11 @@ seconds of the press, input counts as part of it if no more than half a second
 lies between one and the next. A press on its own after a gap pauses the task.
 After a spoken resume nothing is forgiven.
 
-No input of a step goes out while that hand still moves. The worker waits
-until the last input is 400 ms old and compares with that state from then on,
-as exactly as before. A hand that does not rest within the two seconds pauses
-the task. A look at a window may go on while the hand moves.
+No input of a step goes out while that hand still moves, and no open window
+is brought forward, where the person's own keys would then land. The worker
+waits until the last input is 400 ms old and compares with that state from
+then on, as exactly as before. A hand that does not rest within the two
+seconds pauses the task. A look at a window may go on while the hand moves.
 
 With a [conversation](live-voice.md) that controls the task, the same holds for what you say. If you begin to
 speak after your yes and before the input, the step does not run. Once you have finished, the task looks at the

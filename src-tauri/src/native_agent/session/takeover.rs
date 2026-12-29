@@ -205,10 +205,12 @@ impl<F: Fn(String)> Engine<F> {
             // Someone uses the mouse or keyboard right now. They go first.
             None => return self.cut_short(task, None, cancelled, INTERRUPTED),
         };
+        let ears = self.ears();
         let came = match self.desktop.as_mut() {
             Some(desktop) => desktop.step_forward(&app, cancelled),
             None => Err(EXPIRED),
         };
+        drop(ears);
         match came {
             Ok(front) => {
                 self.takeover.front = Some((app.clone(), front));

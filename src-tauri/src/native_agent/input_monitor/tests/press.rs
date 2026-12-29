@@ -8,9 +8,8 @@ fn allowed(hand: u32) -> AtomicBool {
     free::task(false);
     arm(false);
     CLOCK.set(NOW);
-    INPUT.set(Some(NOW));
+    hand_moves(hand);
     POSITION.set(Some([1, 2]));
-    MOVES.set((hand > 0).then_some(NOW + hand));
     arm(true);
     grace::begin();
     AtomicBool::new(false)

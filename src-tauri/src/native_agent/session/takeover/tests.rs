@@ -285,6 +285,25 @@ fn hands_pause_the_task_while_it_takes_over() {
     assert_eq!(count(&case, "read"), 1, "nothing was read in front");
 }
 
+/// What the person still types would land in the window that comes forward.
+#[test]
+fn the_window_comes_forward_only_once_the_hand_rests() {
+    for (hand, forward) in [(900, 1), (60_000, 0)] {
+        let (mut case, ask) = asked_to_take_over(&[BAR], LOCAL, vec![finish()], vec![Ok(LATER)]);
+        let log = case.events.clone();
+        case.engine.emit = Box::new(move |line| {
+            if line.contains(r#""type":"step""#) {
+                input_monitor::hand_moves(hand);
+            }
+            log.borrow_mut().push(serde_json::from_str(&line).unwrap());
+        });
+        let last = agreed(&mut case, ask, 1);
+        input_monitor::hand_moves(0);
+        assert_eq!(count(&case, "take over"), forward, "{hand} {last}");
+        assert_eq!(last["type"], if forward == 1 { "confirm" } else { "paused" }, "{last}");
+    }
+}
+
 /// Whoever uses the mouse or keyboard goes first. The times are tested with
 /// the monitor.
 #[test]
@@ -451,25 +470,6 @@ fn a_click_in_front_uses_the_numbers_of_the_last_list_in_front() {
     assert!(sent[2].wire.contains("is in front now") && !sent[2].wire.contains("There is one exception"));
 }
 
-/// Each time that the task changes the front is in its timing log, also the one at its end.
-#[test]
-fn the_timing_log_counts_the_window_that_comes_back() {
-    let steps = |folder: &tempfile::TempDir| -> Vec<String> {
-        let file = std::fs::read_dir(folder.path()).unwrap().next().unwrap().unwrap();
-        let text = std::fs::read_to_string(file.path()).unwrap();
-        let lines = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
-        lines
-            .filter_map(|line| line["name"].as_str().map(str::to_owned))
-            .collect()
-    };
-    for (end, last) in [
-        ("done", true),
-        ("stop", true),
-        ("pause", true),
-        ("hands", false),
-        ("away", false),
-    ] {
-        let folder = tempfile::tempdir().unwrap();
 /// The picture of the window in front brings its numbers too, and the planner offers them there.
 #[test]
 fn a_model_with_pictures_may_name_a_control_in_front_by_its_number() {
@@ -495,6 +495,25 @@ fn a_model_with_pictures_may_name_a_control_in_front_by_its_number() {
     }
 }
 
+/// Each time that the task changes the front is in its timing log, also the one at its end.
+#[test]
+fn the_timing_log_counts_the_window_that_comes_back() {
+    let steps = |folder: &tempfile::TempDir| -> Vec<String> {
+        let file = std::fs::read_dir(folder.path()).unwrap().next().unwrap().unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        let lines = text.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        lines
+            .filter_map(|line| line["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    for (end, last) in [
+        ("done", true),
+        ("stop", true),
+        ("pause", true),
+        ("hands", false),
+        ("away", false),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
         let (answers, acts) = (vec![read_notes(), forward(WHY), finish()], vec![Ok(FORM), Ok(LATER)]);
         let mut case = worker(&[BAR], LOCAL, None, answers, acts);
         case.engine.run_logs = Some(folder.path().into());
