@@ -56,17 +56,33 @@ describe("personal mascot", () => {
     vi.spyOn(proto, "naturalWidth", "get").mockReturnValue(width);
     vi.spyOn(proto, "naturalHeight", "get").mockReturnValue(2288);
     const decode = vi.fn(async () => undefined);
-    const cancel = vi.fn();
-    const animate = vi.fn(() => ({ cancel }));
-    Object.assign(proto, { decode, animate });
-    return { decode, animate, cancel };
+    Object.assign(proto, { decode });
+    return { decode };
+  }
+
+  /** What the page draws from now on: each cell and how long it stayed, for the given time. */
+  function cellsDrawn(button: HTMLElement, forMs: number): [cell: string, ms: number][] {
+    const seen: [string, number][] = [];
+    for (let at = 0; at < forMs; at += 5) {
+      const cell = button.querySelector("img")!.style.transform;
+      const last = seen.at(-1);
+      if (last?.[0] === cell) last[1] += 5;
+      else seen.push([cell, 5]);
+      vi.advanceTimersByTime(5);
+    }
+    return seen;
+  }
+  /** A cell's place on the sheet as the page writes it back. */
+  function cell(row: number, column: number): string {
+    const probe = document.createElement("i");
+    probe.style.transform = `translate(${(-100 * column) / 8}%, ${(-100 * row) / 11}%)`;
+    return probe.style.transform;
   }
 
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    Reflect.deleteProperty(HTMLImageElement.prototype, "animate");
     Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
   });
 
@@ -103,23 +119,38 @@ describe("personal mascot", () => {
   });
 
   it("applies the latest state after decoding and plays a reaction only once per transition", async () => {
-    const { animate, cancel } = fakeImage();
+    vi.useFakeTimers();
+    fakeImage();
     const { show, button, invoke } = mount();
     show("thinking");
     show("confirm");
-    await vi.waitFor(() => expect(button.dataset.motion).toBe("ask"));
-    expect(animate).toHaveBeenCalledTimes(1);
-    expect(animate).toHaveBeenCalledWith(expect.arrayContaining([
-      expect.objectContaining({ easing: "step-end", offset: 0 }),
-      expect.objectContaining({ offset: 1 }),
-    ]), expect.objectContaining({ iterations: Infinity }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(button.dataset.motion).toBe("ask");
     show("done");
     show("done");
-    expect(cancel).toHaveBeenCalledTimes(1);
-    expect(animate).toHaveBeenCalledTimes(2);
-    expect(animate).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ iterations: 1 }));
+    const played = clips.done.frames.map(([row, column, ms]) => [cell(row, column), ms]);
+    const drawn = cellsDrawn(button, 10_000);
+    // The last cell is held, with nothing left to wake the page.
+    expect(drawn.slice(0, -1)).toEqual(played.slice(0, -1));
+    expect(drawn.at(-1)![0]).toBe(played.at(-1)![0]);
+    expect(vi.getTimerCount()).toBe(0);
     button.click();
     expect(invoke.mock.calls).toEqual([["mascot_clicked"]]);
+  });
+
+  it("wakes the page once for each new cell, and repeats a clip without a pause", async () => {
+    vi.useFakeTimers();
+    fakeImage();
+    const { button } = mount();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(button.dataset.motion).toBe("idle");
+    const wakes = vi.spyOn(globalThis, "setTimeout");
+    const round = clips.idle.frames.reduce((sum, [, , ms]) => sum + ms, 0);
+    const drawn = cellsDrawn(button, 2 * round);
+    const once = clips.idle.frames.map(([row, column, ms]) => [cell(row, column), ms]);
+    expect(drawn).toEqual([...once, ...once]);
+    expect(wakes).toHaveBeenCalledTimes(2 * once.length);
+    expect(vi.getTimerCount()).toBe(1);
   });
 
   it("faces the drag direction, cancels on lost capture and prioritizes the approval state", async () => {
@@ -146,17 +177,19 @@ describe("personal mascot", () => {
   });
 
   it("respects a change in reduced motion while a reaction is playing", async () => {
-    const { animate, cancel } = fakeImage();
+    vi.useFakeTimers();
+    fakeImage();
     const media = Object.assign(new EventTarget(), { matches: false });
     vi.stubGlobal("matchMedia", () => media);
     const { button, show } = mount();
-    await vi.waitFor(() => expect(button.dataset.motion).toBe("idle"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(button.dataset.motion).toBe("idle");
+    expect(vi.getTimerCount()).toBe(1);
     media.matches = true;
     media.dispatchEvent(new Event("change"));
+    expect(vi.getTimerCount()).toBe(0);
     show("done");
-    expect(cancel).toHaveBeenCalledTimes(1);
-    expect(animate).toHaveBeenCalledTimes(1);
-    expect(button.querySelector("img")!.style.transform).toContain("-25%");
+    expect(cellsDrawn(button, 3_000)).toEqual([[cell(4, 2), 3_000]]);
     expect(button.dataset.motion).toBe("done");
   });
 });

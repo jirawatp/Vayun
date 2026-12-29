@@ -58,19 +58,28 @@ function position([row, column]: Frame): string {
   return `translate(${(-100 * column) / 8}%, ${(-100 * row) / 11}%)`;
 }
 
-/** Step only between complete cells. A held last frame also anchors one-shot reactions. */
-function play(image: HTMLImageElement, clip: Clip, reduced: boolean): Animation | undefined {
-  image.style.transform = position(clip.frames[clip.still]!);
-  if (reduced || !image.animate) return;
-  const duration = clip.frames.reduce((sum, frame) => sum + frame[2], 0);
-  let time = 0;
-  const frames = clip.frames.map((frame) => {
-    const offset = time / duration;
-    time += frame[2];
-    return { transform: position(frame), easing: "step-end", offset };
-  });
-  frames.push({ ...frames.at(-1)!, offset: 1 });
-  return image.animate(frames, { duration, iterations: clip.once ? 1 : Infinity, fill: "forwards" });
+/**
+ * Steps between complete cells; a one-shot reaction holds its last. A timer wakes the page only when the picture changes,
+ * where a running browser animation wakes it for every frame of the screen, however long a cell is held.
+ */
+function play(image: HTMLImageElement, clip: Clip, reduced: boolean): (() => void) | undefined {
+  if (reduced) {
+    image.style.transform = position(clip.frames[clip.still]!);
+    return;
+  }
+  let timer: ReturnType<typeof setTimeout>;
+  let due = performance.now();
+  const step = (index: number): void => {
+    const frame = clip.frames[index]!;
+    image.style.transform = position(frame);
+    if (clip.once && index === clip.frames.length - 1) return;
+    // From when it was due, so late timers do not add up; a page that slept goes on from now.
+    const now = performance.now();
+    due = Math.max(due + frame[2], now);
+    timer = setTimeout(() => step((index + 1) % clip.frames.length), due - now);
+  };
+  step(0);
+  return () => clearTimeout(timer);
 }
 
 export async function localSprite(
@@ -90,7 +99,7 @@ export async function localSprite(
   const signal = el("span", { class: "mascot-signal", "aria-hidden": "true" });
   button.replaceChildren(cell, signal);
   const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-  let animation: Animation | undefined;
+  let stop: (() => void) | undefined;
   let current: Motion | undefined;
   let task: Motion = "idle";
   let direction: "left" | "right" | undefined;
@@ -99,8 +108,8 @@ export async function localSprite(
     if (!force && next === current) return;
     current = next;
     button.dataset["motion"] = next;
-    animation?.cancel();
-    animation = play(image, clips[next], reduced?.matches ?? false);
+    stop?.();
+    stop = play(image, clips[next], reduced?.matches ?? false);
   }
   reduced?.addEventListener("change", () => draw(true));
   // attachDrag owns the threshold, pointer capture and all shell commands.
