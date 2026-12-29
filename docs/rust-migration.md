@@ -397,7 +397,12 @@ check bounded text messages, process interruptions and account for reported
 usage. A [Windows transport](../src-tauri/src/native_voice/transport.rs)
 uses WinHTTP secure WebSockets with a bounded reader queue. At most three
 connecting or active sockets, including readers awaiting shutdown, can
-hold a slot. A slow synchronous Windows call may outlive cancellation.
+hold a slot, and the next one waits for a slot until its own time is over.
+A slow synchronous Windows call may outlive cancellation. A connection is
+therefore [opened on a thread of its own](../src-tauri/src/native_voice/transport/aside.rs),
+so a stop, the person's input or the deadline ends the wait for it at once. The
+opening left behind takes no further step, and a connection that still comes
+of it is closed with nothing sent on it.
 Each worker checks cancellation again before using a result.
 
 - An Act, Guide or Dry run task from the bar can use the saved Qwen Omni task model. An MCP task in any of these
