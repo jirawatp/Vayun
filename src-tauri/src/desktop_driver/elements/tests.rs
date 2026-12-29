@@ -279,7 +279,7 @@ fn a_document_gives_its_text_only_if_nothing_below_it_was_left_out() {
             item.facts.offscreen = Some(true);
         });
     };
-    let cases: [(&str, Value, bool, Below); 9] = [
+    let cases: [(&str, Value, bool, Below); 10] = [
         ("nothing below", read(100, 20), true, |_, _| {}),
         ("a frame without a name", read(100, 20), true, |fake, page| {
             fake.add(Some(page), "group", "", |_| {});
@@ -291,6 +291,16 @@ fn a_document_gives_its_text_only_if_nothing_below_it_was_left_out() {
                 item.facts.offscreen = Some(true)
             });
         }),
+        (
+            "a field that repeats an identity",
+            read(100, 20),
+            false,
+            |fake, page| {
+                fake.add(Some(page), "text_field", "Pin", |item| {
+                    item.facts.id = vec![42, page as i32]
+                });
+            },
+        ),
         ("a protected frame", read(100, 20), false, |fake, page| {
             fake.add(Some(page), "group", "", |item| item.facts.password = Some(true));
         }),
