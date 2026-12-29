@@ -75,6 +75,11 @@ const OURS: &str = "Vayun has focus. Return to the target window before requesti
 pub(super) const RESTARTING: &str =
     "The desktop driver was stopped. Wait 30 seconds before requesting another read. No input was sent.";
 
+/// Windows handed an action to the app, and the app did not say that it is done:
+/// it is busy, it opened a dialog, or it closed this one with its button. No key
+/// or button is held, so the task may go on, but only after a new approved read.
+pub(super) const UNANSWERED: &str = "The app did not answer about this control. The action may have happened, for example if a dialog opened or closed. Do not repeat it. Read the window again first.";
+
 /// A read by name failed only because another window, or none, is in front.
 pub(super) fn behind(reason: &str) -> bool {
     #[cfg(windows)]

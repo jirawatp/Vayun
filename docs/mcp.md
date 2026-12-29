@@ -365,6 +365,9 @@ Tree: full
   field takes no text and its value and length are never read.
 - **One read, one input.** A number counts only for the last read. Right before the input the driver looks for
   the control again. If its name, kind, state or place changed, or it is there twice, nothing is sent.
+- **No answer.** Some apps give Windows no answer while a press opens a dialog or closes one. After about a second the
+  step comes back as `failed` with a note, and the task goes on. The press may have worked, so `observe` first. In a
+  background window this ends the task.
 - **What is missing.** Controls that are scrolled out of view are counted, not listed. A menu or list that opens as
   a window of its own is not included. `Tree: partial` means that the app had more or did not answer in time.
 

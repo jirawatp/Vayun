@@ -5,7 +5,7 @@
 use super::{
     fake::Fake,
     reader::{Acted, Inside, Limits, Reader, Wanted},
-    tree::{Action, Checked, Expansion, Offers},
+    tree::{Action, Checked, Expansion, Fault, Offers},
     uia,
     worker::Gate,
 };
@@ -62,9 +62,10 @@ pub(super) fn open() -> Result<Box<dyn Inside>> {
 }
 
 /// Fills a tree. Another seed is the same window after something changed: 2
-/// moves the first button, 3 renames it, 4 repeats it, 5 disables it, and 6
-/// empties the window.
+/// moves the first button, 3 renames it, 4 repeats it, 5 disables it, 6
+/// empties the window, and 7 is an app that never answers an action.
 fn plant(fake: &Fake, seed: usize) {
+    fake.hook(move |_, call, _| (seed == 7 && call == "act").then_some(Fault::Slow));
     if seed == 6 {
         fake.pane().items.iter_mut().skip(1).for_each(|item| item.gone = true);
         return;
