@@ -10,16 +10,19 @@ use super::{
 use crate::realtime::voice::gemini as live;
 use crate::realtime::{
     brain::{Provider, Region, QWEN_MODEL},
-    connection::{BrainConnection, Cancel, Credential, Endpoint, Options, Transport, TransportFault},
+    connection::{Bell, BrainConnection, Cancel, Credential, Endpoint, Options, Transport, TransportFault},
     wire::Budget,
 };
 use crate::{
     brain::{self, Brain},
     keys, login_env,
-    native_agent::hosted,
+    native_agent::{holds::Alarm, hosted},
     realtime_transport,
 };
-use std::sync::{atomic::AtomicBool, Mutex};
+use std::{
+    sync::{atomic::AtomicBool, Arc, Mutex},
+    task::{Wake, Waker},
+};
 
 const CONFIGURE: &str = "Check the Qwen Omni key, region and workspace in the shell.";
 const NO_KEY: &str = "Streaming needs a Gemini API key. Add it in Settings → Models, or pick another mode there.";
@@ -100,6 +103,22 @@ impl<T: Transport> Transport for Bound<'_, T> {
     }
 }
 
+struct Ringer(Bell);
+
+impl Wake for Ringer {
+    fn wake(self: Arc<Self>) {
+        self.0.ring();
+    }
+}
+
+/// A bell that rings as soon as work is cut, for as long as the alarm is kept. Whoever wakes by it looks at the flag. The
+/// person's hands ring nothing: the short waits look for them.
+fn bell_for_a_cut() -> (Bell, Alarm) {
+    let (bell, alarm) = (Bell::default(), Alarm::new());
+    alarm.set(&Waker::from(Arc::new(Ringer(bell.clone()))));
+    (bell, alarm)
+}
+
 pub(super) fn ask(
     brain: Brain,
     body: Request,
@@ -112,6 +131,7 @@ pub(super) fn ask(
         until: Instant::now() + timeout,
         late,
     };
+    let (bell, _alarm) = bell_for_a_cut();
     window.check()?;
     let lookup = |name: &str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
     let mut guard = ACCOUNT.try_lock().map_err(|_| UNAVAILABLE)?;
@@ -125,7 +145,8 @@ pub(super) fn ask(
         let key = lookup(live::KEY_VARIABLE).and_then(|key| Credential::new(key.trim().into()));
         let key = key.ok_or(NO_KEY)?;
         window.check()?;
-        let socket = realtime_transport::connect(&Endpoint::gemini(), &key, window.until, &|| interrupted(stop));
+        let stopped = || interrupted(stop);
+        let socket = realtime_transport::connect(&Endpoint::gemini(), &key, window.until, &stopped, &bell);
         window.check()?;
         let socket = socket.map_err(|fault| unreached(&Endpoint::gemini(), fault))?;
         return gemini::exchange(body, window, socket, budget, key.secret());
@@ -138,7 +159,7 @@ pub(super) fn ask(
     window.check()?;
     let key = lookup(key_var).and_then(Credential::new).ok_or(CONFIGURE)?;
     window.check()?;
-    let socket = realtime_transport::connect(&endpoint, &key, window.until, &|| interrupted(stop));
+    let socket = realtime_transport::connect(&endpoint, &key, window.until, &|| interrupted(stop), &bell);
     window.check()?;
     let socket = socket.map_err(|fault| unreached(&endpoint, fault))?;
     let result = exchange(body, window, region, socket, budget, key.secret());
@@ -209,7 +230,7 @@ fn exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_agent::planner::Conversation;
+    use crate::native_agent::{holds::Controls, planner::Conversation};
     use std::{cell::RefCell, collections::VecDeque, sync::atomic::Ordering};
 
     struct Fake<'a> {
@@ -384,6 +405,83 @@ mod tests {
             Some(STOPPED)
         );
         assert_eq!(sent.borrow().len(), 1);
+    }
+
+    /// A service that says its first words and then nothing, and the person's Stop during that silence.
+    struct Silent<'a> {
+        endpoint: Endpoint,
+        says: Option<&'static str>,
+        bell: Bell,
+        controls: &'a Controls,
+        /// Silent waits before the stop.
+        waits: usize,
+        /// How long each wait may be, and whether it ended early.
+        ended: &'a RefCell<Vec<(Duration, bool)>>,
+    }
+
+    impl Transport for Silent<'_> {
+        fn endpoint(&self) -> &Endpoint {
+            &self.endpoint
+        }
+
+        fn send(&mut self, _: &str, _: Instant) -> Result<(), TransportFault> {
+            Ok(())
+        }
+
+        fn recv(&mut self, deadline: Instant) -> Result<Option<String>, TransportFault> {
+            if let Some(first) = self.says.take() {
+                return Ok(Some(first.into()));
+            }
+            if self.ended.borrow().len() == self.waits {
+                self.controls.revoke();
+            }
+            let longest = deadline.saturating_duration_since(Instant::now());
+            self.bell.wait(longest);
+            self.ended.borrow_mut().push((longest, Instant::now() < deadline));
+            Ok(None)
+        }
+
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_a_silent_model_at_once_and_the_looks_at_the_hands_stay() {
+        for brain in [Brain::QwenOmni, Brain::GeminiLive] {
+            let (controls, ended) = (Controls::default(), RefCell::default());
+            let stop = controls.token().clone();
+            let window = Window {
+                stop: &stop,
+                until: Instant::now() + Duration::from_secs(30),
+                late: "late",
+            };
+            let (bell, _alarm) = bell_for_a_cut();
+            let silent = |endpoint, says| Silent {
+                endpoint,
+                says: Some(says),
+                bell,
+                controls: &controls,
+                waits: 2,
+                ended: &ended,
+            };
+            let request = |model| Request::Json(Conversation::new("inspect A").unwrap().request(model, None).unwrap());
+            let budget = &mut Budget::new(1.0);
+            let result = if brain == Brain::QwenOmni {
+                let region = Region::ApSoutheast1;
+                let socket = silent(
+                    Endpoint::qwen(region, "unit-test").unwrap(),
+                    r#"{"type":"session.updated"}"#,
+                );
+                exchange(request(QWEN_MODEL), window, region, socket, budget, "protected phrase")
+            } else {
+                let socket = silent(Endpoint::gemini(), r#"{"setupComplete":{}}"#);
+                gemini::exchange(request(live::MODEL), window, socket, budget, "protected phrase")
+            };
+            assert_eq!(result.err(), Some(STOPPED));
+            let ended = ended.into_inner();
+            let early: Vec<_> = ended.iter().map(|(_, early)| *early).collect();
+            assert_eq!(early, [false, false, true], "{brain:?}");
+            assert!(ended.iter().all(|(longest, _)| *longest <= Duration::from_millis(100)));
+        }
     }
 
     #[test]
