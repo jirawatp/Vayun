@@ -37,6 +37,17 @@ class WindowsBuildOptions(unittest.TestCase):
         self.assertIn("vayun-vision", ours)
         self.assertFalse(ours & release["package"].keys())
 
+    def test_windows_leaves_out_the_permission_lists_that_only_dynamic_rules_need(self) -> None:
+        cargo = toml("Cargo.toml")
+        tauri = cargo["dependencies"]["tauri"]
+        self.assertIs(tauri["default-features"], False)
+        self.assertNotIn("dynamic-acl", tauri["features"])
+        self.assertLessEqual({"common-controls-v6", "compression", "wry"}, set(tauri["features"]))
+        # Tauri's defaults come back for macOS and Linux.
+        self.assertEqual(cargo["target"]["cfg(not(windows))"]["dependencies"]["tauri"], "2")
+        for path in (TAURI / "src").rglob("*.rs"):
+            self.assertNotIn("add_capability", path.read_text(encoding="utf-8"), path.name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,7 +40,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 png = "=0.18.1"
 vayun-vision = { path = "../native/vision" }
-tauri = { version = "2", features = ["macos-private-api", "tray-icon", "unstable"] }
+# Without dynamic-acl, which no code uses: it builds every permission of Tauri in memory at each start.
+tauri = { version = "2", default-features = false, features = ["common-controls-v6", "compression", "macos-private-api", "tray-icon", "unstable", "wry"] }
 tauri-plugin-global-shortcut = "2"
 auto-launch = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -73,6 +74,10 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSLocale", "NSString"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "block2", "AVAudioApplication", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioPlayerNode", "AVAudioMixerNode", "AVAudioMixing", "AVAudioNode", "AVAudioTime", "AVAudioTypes"] }
 objc2-speech = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-avf-audio", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFTranscription"] }
+
+# macOS and Linux keep Tauri's default features.
+[target.'cfg(not(windows))'.dependencies]
+tauri = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
