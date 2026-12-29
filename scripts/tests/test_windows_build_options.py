@@ -44,9 +44,21 @@ class WindowsBuildOptions(unittest.TestCase):
         self.assertNotIn("dynamic-acl", tauri["features"])
         self.assertLessEqual({"common-controls-v6", "compression", "wry"}, set(tauri["features"]))
         # Tauri's defaults come back for macOS and Linux.
-        self.assertEqual(cargo["target"]["cfg(not(windows))"]["dependencies"]["tauri"], "2")
+        self.assertNotIn("default-features", cargo["target"]["cfg(not(windows))"]["dependencies"]["tauri"])
         for path in (TAURI / "src").rglob("*.rs"):
             self.assertNotIn("add_capability", path.read_text(encoding="utf-8"), path.name)
+
+    def test_a_build_leaves_the_checked_in_manifest_alone(self) -> None:
+        # Tauri's own tool writes the features that the config asks for into every table that names tauri.
+        cargo, app = toml("Cargo.toml"), data("tauri.conf.json")["app"]
+        asked = {"macOSPrivateApi": "macos-private-api", "trayIcon": "tray-icon"}
+        needed = {feature for key, feature in asked.items() if app.get(key)}
+        self.assertIn("macos-private-api", needed)
+        for table in (cargo, *cargo["target"].values()):
+            tauri = table.get("dependencies", {}).get("tauri")
+            if tauri is not None:
+                self.assertIsInstance(tauri, dict)
+                self.assertLessEqual(needed, set(tauri["features"]))
 
     def test_windows_pages_get_the_commands_they_call_and_no_others(self) -> None:
         config, rules, others = data("tauri.windows.conf.json"), data("capabilities/windows.json"), data("capabilities/default.json")
