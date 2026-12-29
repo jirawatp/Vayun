@@ -98,11 +98,9 @@ the local CLI and its NSIS tools. It writes installer artifacts under
 that target. This build script does not run the installer.
 
 The `native-runtime` development package uses the same desktop driver inside
-`vayun.exe`, provider catalogue, and existing local model origins. Its read-only launcher
-policy permits one approved image of the selected Private app and the request
-to go to the matching keyless Ollama or LM Studio server. The server can retain
-or forward them. This route has no saved notes, accessibility tree, OCR, input,
-or follow-up. A text-only local Act request can share recent actions, including
+`vayun.exe`, provider catalogue, and existing local model origins. What its read-only launcher
+policy shares, and with which server on this PC, is under
+[Reads under a task policy](#reads-under-a-task-policy). A text-only local Act request can share recent actions, including
 typed text, and short window captions with the selected local server. Visual
 Act requires a separate opt-in and approval for each image.
 
@@ -452,14 +450,13 @@ earlier turns never go with it. The client that asked gets step titles and the
 answer or summary. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns these MCP tasks off,
 and Vayun then gives that as the reason. In Private mode the provider also gets the name of the app you picked.
 
-After a finished task in the personal bar, a separate
-approval can send the latest request and its summary with a new typed
-question to the same hosted provider and model, including Qwen Omni.
-These fields can contain text from the earlier task. The worker holds
-one digest in memory to check them against its completed task. It does
-not grant access to earlier images, notes, input permissions or action
-history. The new turn keeps the mode of the finished one and has the
-limits of that mode. A changed worker or an interrupted task requires a fresh request.
+After a task in the personal bar, also one that you stopped or that failed, a separate
+approval can send the latest request and its summary with a new
+request to the hosted model, including Qwen Omni.
+These fields can contain text from the earlier task. The question says when earlier requests or the
+titles of their steps go along, and which model had them if it was another one:
+[what the bar keeps for that](#windows-setup-and-local-previews). Earlier images, what was read in a
+window and permissions for input do not go along. The new turn has the limits of its mode.
 
 The [directed background option](rust-migration.md#directed-background-input-on-windows)
 can capture a covered window. A silent MCP client can receive approved images
@@ -1031,8 +1028,7 @@ from the bar asks before sending text to the selected Ollama or LM Studio
 service on this PC. Review the provider, model, selected note count
 and any previous request and summary. The service can keep or forward
 the text. A correction or resume asks again. Stopping cannot recall a
-request already sent. If the previous worker or task changes, start
-a new request without that context. The planner receives no picture
+request already sent. The planner receives no picture
 or audio from the desktop. It may ask for one look at an app. If you
 allow it, the service gets the [text of that window](#text-of-a-window-for-models-without-pictures) once,
 or a short caption with `VAYUN_WINDOW_CONTROLS=0`. It shows a text
@@ -1088,13 +1084,14 @@ On the bar, a warned action needs full-panel review. No extra data
 file, service or permission is needed. Review the action
 itself even when no warning appears.
 
-If you [revise an active local task](rust-migration.md#changing-a-local-instruction)
-from the Windows bar, review a fresh question before the model receives
+If you [revise an active task](rust-migration.md#changing-a-local-instruction)
+from the Windows bar, also one in Private mode or one that an MCP client handed over, review a fresh question before the model receives
 the updated request, any prior request and summary, and up to 12 recent
 actions. Act history can contain typed text. A pending action is discarded
 and any new window read needs separate permission. A change cannot grant
 input permission or reuse a previous image. This adds no stored file,
-destination or device access. Private tasks and MCP do not use this route.
+destination or device access. The client of a task that you changed gets no more of its questions, steps and answer,
+only whether it works, waits, is paused or is over. An MCP client cannot send a change.
 
 Choosing **My language** adds a fixed
 instruction naming your preferred answer language to the model
