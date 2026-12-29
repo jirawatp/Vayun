@@ -98,12 +98,13 @@ mod tests {
                 engine.accept(command(), &flag);
                 let trace = events.take();
                 assert_eq!(trace[0]["type"], "thinking");
-                assert_eq!(trace[1]["type"], "confirm");
-                let question = trace[1]["question"].as_str().unwrap();
+                assert_eq!(trace[1]["type"], "task_model");
+                assert_eq!(trace[2]["type"], "confirm");
+                let question = trace[2]["question"].as_str().unwrap();
                 assert!(question.contains("previous request and summary") && question.contains("ollama/offline-check"));
                 assert!(!question.contains("draft"));
-                assert!(trace[1]["id"].as_str().unwrap().starts_with("native-recap-"));
-                assert_ne!(last, trace[1]["id"]);
+                assert!(trace[2]["id"].as_str().unwrap().starts_with("native-recap-"));
+                assert_ne!(last, trace[2]["id"]);
                 if !last.is_null() {
                     engine.accept(
                         json!({"dir":"command","type":"answer","id":last,"task":"t","allow":false}),
@@ -111,7 +112,7 @@ mod tests {
                     );
                     assert!(events.take().is_empty());
                 }
-                last = trace[1]["id"].clone();
+                last = trace[2]["id"].clone();
                 assert!(engine.desktop.is_none());
                 assert!(engine.task.as_ref().unwrap().observation.is_none());
                 engine.accept(stop.clone(), &flag);

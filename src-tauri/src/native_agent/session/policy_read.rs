@@ -47,6 +47,7 @@ impl<F: Fn(String)> Engine<F> {
         match result {
             Ok((goal, question)) => {
                 self.simple(task, "thinking");
+                self.say_model(task);
                 self.tell_voice(task, &msg["text"]);
                 self.confirmation(task, Approval::Policy(goal), question)
             }
@@ -173,7 +174,8 @@ mod tests {
             json!({"dir":"command","type":"answer","task":"one","id":"expired","allow":true}),
             &token,
         );
-        assert_eq!(events.borrow().len(), 2);
+        assert_eq!(events.borrow().len(), 3);
+        assert_eq!(events.borrow()[1]["type"], "task_model");
         engine.accept(
             json!({"dir":"command","type":"answer","task":"one","id":question["id"],"allow":false}),
             &token,

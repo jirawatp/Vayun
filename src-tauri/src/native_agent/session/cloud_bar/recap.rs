@@ -72,9 +72,10 @@ fn hosted_recap_requires_one_completed_turn_and_new_network_consent() {
             e.accept(mode(), &token);
             e.accept(follow(), &token);
             let trace = events.take();
-            assert_eq!(trace.len(), 2);
+            assert_eq!(trace.len(), 3);
             assert_eq!(trace[0]["type"], "thinking");
-            let question = &trace[1];
+            assert_eq!(trace[1]["type"], "task_model");
+            let question = &trace[2];
             assert_eq!(question["type"], "confirm");
             assert!(question["id"].as_str().unwrap().starts_with("native-private-"));
             let disclosure = question["question"].as_str().unwrap();

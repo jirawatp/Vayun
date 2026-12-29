@@ -25,7 +25,7 @@ fn engine(config: Invocation, events: &Events) -> Engine<impl Fn(String) + '_> {
         assert_eq!(event["dir"], "event");
         assert!(matches!(
             event["type"].as_str(),
-            Some("thinking" | "confirm" | "paused" | "resumed" | "failed" | "stopped")
+            Some("thinking" | "task_model" | "confirm" | "paused" | "resumed" | "failed" | "stopped")
         ));
         for field in ["content", "data", "image", "image_url", "mimeType", "step_id"] {
             assert!(event.get(field).is_none());

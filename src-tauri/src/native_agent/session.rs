@@ -13,6 +13,7 @@ mod expiry;
 mod follow_up;
 mod hold;
 mod hosted;
+mod label;
 mod lists;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
@@ -1548,6 +1549,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.mode = task.mode.clone();
         self.simple(&task, "thinking");
+        self.say_model(&task);
         self.tell_voice(&task, &msg["text"]);
         let keep = if drive {
             true
@@ -1584,14 +1586,6 @@ impl<F: Fn(String)> Engine<F> {
                 } else {
                     None
                 };
-                if self.dry_plan() {
-                    let Some(model) = self.dry_model() else {
-                        self.end(&mut task, RESTRICTED);
-                        return;
-                    };
-                    let brain = self.hosted_worker().is_some_and(|worker| worker.origin.realtime());
-                    self.event(&task, "task_model", json!({"model":model,"brain":brain}));
-                }
                 task.earlier = earlier.filter(|_| recap.is_some()).map(Box::new);
                 task.route = Route::PlannerConsent(clean, recap);
                 self.consent(&mut task)
