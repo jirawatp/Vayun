@@ -327,7 +327,8 @@ not Windows numbers either:
 | Photograph | 43.4-44.9 | 7.7-8.1 | 42.9-44.8 | 44.8-46.8 |
 
 So a comparison saves 4.5 to 37 ms, and a read that an input can follow takes 0.2 to 2.0 ms longer. A processor without
-instructions for SHA-256 takes about four times as long for the digest (5.8 and not 1.5 ms for all 2,764,800 bytes, with the code that the same library has for them).
+instructions for SHA-256 takes about four times as long for the digest (5.8 and not 1.5 ms for all 2,764,800 bytes, with the code
+that the same library has for them).
 
 ## What needs real Windows
 
