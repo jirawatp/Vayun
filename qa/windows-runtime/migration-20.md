@@ -59,6 +59,9 @@ display. Alone it passed three times out of three. The cause is still open.
 ## Not done
 
 - A second look at the joined parts, for safety and for sameness with Python.
+  Done on 29 December 2026 for element lists, Visible pixels only and the
+  local tools: 14 defects fixed, 2,237 Windows tests passed under Wine and 26
+  were ignored. The joined voice part had its reviews before.
 - What an audit of the Python version found missing: Background mode pauses
   when you touch the mouse, has no step that takes over the mouse, and Guide
   does not use the model's own words. Twenty smaller points follow.
