@@ -63,7 +63,7 @@ There is one Windows app, and it holds no code for the C# driver.
 |---|---|
 | `hello`, `begin`, `finish`, cancel | As in C#. With `"pixelsOnly":true` in `hello` the session offers and takes no `elements` and no input in a covered window, see [Visible pixels only](visible-pixels.md) |
 | `inspect` | Running apps, windows with one exact title, the windows of one app, a point in a covered window |
-| `capture` | One window, or one [whole display](#one-whole-display), as a PNG |
+| `capture` | One window, or one [whole display](#one-whole-display), as a PNG. Of a window also [a digest](#a-look-right-before-an-input), with the PNG or alone |
 | `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
 | `execute`, a point of a display | Click, double click and right click on the one window that the app names |
 | `execute`, covered window | Click, double click, right click, scroll and drag, by messages to that window only |
@@ -273,6 +273,46 @@ mouse. The window need not be in front and is not brought there. Before that
 the app compares the pixels around the point with those of a new picture. See
 [`capture/display.rs`](../../src-tauri/src/desktop_driver/capture/display.rs) and
 [`input/pointer.rs`](../../src-tauri/src/desktop_driver/input/pointer.rs).
+
+## A look right before an input
+
+Before an input the app takes a new picture and compares it with the one that was approved. In a covered window it does
+that after the input too. Nobody looks at these pictures, so the driver no longer packs them. It sends a digest of the
+pixels ([`capture/digest.rs`](../../src-tauri/src/desktop_driver/capture/digest.rs)).
+
+- The picture is still taken, at the same moment and with the same checks before and after it. Only the packing is left
+  out. The app still compares the window, the size and the place itself, and asks for a new capture each time.
+- `"digest":"beside"` in a `capture` gives the PNG and the digest, for a read that an input can follow. `"digest":"only"`
+  gives the digest and no PNG. `hello` offers both as `nativeCaptureDigestV1`.
+- The digest is SHA-256 over the name of its rule, both sides, the number of bytes and the rows of the scaled picture. A
+  row like the one above it counts as one byte. It is made from the very pixels that would be packed, so two digests are
+  the same exactly when the PNG files would be. There is no tolerance.
+- If the driver does not offer it, or the approved picture came without a good digest, the PNG files are compared as
+  before. An answer to `only` without a good digest, or with a PNG, is refused and nothing is sent.
+- A click on a whole display still compares two pictures: it looks at the pixels around the point and not at all of them.
+
+What is packed for one step, counted in the tests with a real driver process:
+
+| Step | Pictures taken | Packed before | Packed now |
+|---|---:|---:|---:|
+| Read and click, window in front | 2 | 2 | 1 |
+| Read and click, covered window | 3 | 3 | 1 |
+| Task with two inputs in front (Act, Drive, Private) | 5 | 5 | 3 |
+| Background task with two inputs | 7 | 7 | 3 |
+
+One comparison at 1280x720 in a small program, from the scaled pixels to the answer in the app through a pipe. Both ways
+in turn, 41 times, median in ms (`x86_64-pc-windows-gnu` under Wine, app code at level `z`, 4 processors shared with other
+work). These are not Windows numbers:
+
+| Picture | With a PNG | With a digest | Bytes, PNG | Bytes, digest |
+|---|---:|---:|---:|---:|
+| Almost empty | 5.8 | 1.1 | 5,951 | 206 |
+| Window with some text | 11.3 | 2.1 | 109,135 | 206 |
+| Page of text | 19.0 | 2.1 | 194,923 | 206 |
+| Photograph | 40.2 | 2.5 | 686,331 | 206 |
+
+The digest beside a read costs 0.1 to 1.5 ms there. A processor without instructions for SHA-256 takes about four times as
+long for it (5.8 and not 1.5 ms for all 2,764,800 bytes, with the code that the same library has for them).
 
 ## What needs real Windows
 

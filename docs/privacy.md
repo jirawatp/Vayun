@@ -832,7 +832,10 @@ no, and after a minute without commands. A local search or a run of clicks has a
 after such a minute, the task gets a new one while you read the question about its next picture. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
-a digest and target metadata for revalidation in memory. The last picture of a window can stay in the memory of the
+digests and target metadata for revalidation in memory. Before and after an input the driver takes a new picture only to
+compare it. The app then gets a SHA-256 digest of its pixels and not the picture. The digest does not show the window, but
+whoever guesses what was in it could check the guess. It stays in the memory of the two processes and in the pipe between
+them. It is in no log, event, error, result or request to a model. The last picture of a window can stay in the memory of the
 graphics card and the driver for up to 10 seconds after it was taken. It is not written to disk. If
 `VAYUN_NATIVE_AGENT` is set, all tasks are off.
 
@@ -853,8 +856,8 @@ driver refuses a window whose program keeps it out of captures.
 The driver is a second process of
 `vayun.exe` and starts no other program. It gets no key and no setting,
 only the paths of the Windows, temporary and user profile folders. It
-writes no file and no log and uses no network. It drops each picture after it handed it
-to the app, and keeps only the place and size of the last 64. It ends with
+writes no file and no log and uses no network. It drops each picture after it handed it,
+or a digest of its pixels, to the app, and keeps only the place and size of the last 64. It ends with
 the app. While it drags in a covered window, a blue cover lies over that
 window. If the driver ends in the middle of such a drag, the app asks that
 one window once to drop the press.

@@ -128,7 +128,8 @@ fn known_input() -> Option<u32> {
 }
 
 impl Scene {
-    fn new(live: Live, exe: PathBuf, app: &str, cancel: &Arc<AtomicBool>, tools: Tools) -> Result<Self> {
+    fn new(mut live: Live, exe: PathBuf, app: &str, cancel: &Arc<AtomicBool>, tools: Tools) -> Result<Self> {
+        live.driver.only_looks();
         Ok(Self {
             live,
             exe,
