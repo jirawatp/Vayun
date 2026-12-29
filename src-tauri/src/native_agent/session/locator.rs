@@ -549,6 +549,43 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_clicks_goes_on_only_after_the_person_has_spoken() {
+        use crate::native_agent::aside::{Aside, Signal};
+        let mut check = Check::new();
+        check.engine.locator_watch = true;
+        check.send(watch_start());
+        for _ in 0..2 {
+            check.send(check.answer());
+        }
+        // The bar lets the first click pass, and the person begins to speak.
+        let (voice, signal, spoke) = (check.voice(), Signal::default(), std::cell::Cell::new(false));
+        let app = signal.clone();
+        let emit = move |line: String| {
+            if !line.contains(r#""active":true"#) {
+                return;
+            }
+            assert!(app.take(&json!({"type":"pointer_ready","task":"one"})));
+            if spoke.replace(true) {
+                return;
+            }
+            assert!(voice.soft_hold());
+            let voice = voice.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                voice.release_soft_hold();
+            });
+        };
+        check.engine.aside = Some(Aside::new(signal, Rc::new(emit)));
+        let begun = Instant::now();
+        check.send(check.answer());
+        assert!(begun.elapsed() >= std::time::Duration::from_millis(900));
+        assert!(check.engine.task.is_none());
+        let events = check.events.borrow();
+        assert_eq!(events.last().unwrap()["type"], "done");
+        assert_eq!(events.last().unwrap()["steps"], 2);
+    }
+
+    #[test]
     fn watch_cannot_reuse_other_routes_and_denial_or_interruption_discards_candidates() {
         for single in [true, false] {
             let mut check = Check::new();
