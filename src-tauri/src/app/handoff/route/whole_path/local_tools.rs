@@ -48,7 +48,11 @@ impl World {
     fn presses(&mut self) -> Vec<[i32; 2]> {
         sleep(Duration::from_millis(100));
         let place = |line: String| {
-            let (x, y) = line.strip_prefix("0x201 0x1 ")?.split(' ').next()?.split_once(',')?;
+            // A quick second press on the same place comes as a double click.
+            let press = line
+                .strip_prefix("0x201 0x1 ")
+                .or_else(|| line.strip_prefix("0x203 0x1 "))?;
+            let (x, y) = press.split(' ').next()?.split_once(',')?;
             Some([x.parse().ok()?, y.parse().ok()?])
         };
         self.app.seen().into_iter().filter_map(place).collect()

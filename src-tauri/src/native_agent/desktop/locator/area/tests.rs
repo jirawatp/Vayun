@@ -119,7 +119,11 @@ impl Game {
 fn presses(app: &mut Program) -> Vec<[i32; 2]> {
     let mut found = Vec::new();
     for line in app.seen() {
-        if let Some(at) = line.strip_prefix("0x201 0x1 ").and_then(|rest| rest.split(' ').next()) {
+        // A quick second press on the same place comes as a double click.
+        let press = line
+            .strip_prefix("0x201 0x1 ")
+            .or_else(|| line.strip_prefix("0x203 0x1 "));
+        if let Some(at) = press.and_then(|rest| rest.split(' ').next()) {
             let (x, y) = at.split_once(',').unwrap();
             found.push([x.parse().unwrap(), y.parse().unwrap()]);
         }
