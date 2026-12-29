@@ -194,8 +194,8 @@ pub(crate) fn overlay_start(command: &Value, mode: &str) -> bool {
         })
 }
 
-/// Build this configuration before any interpreter discovery, provider key
-/// lookup or voice setup. An in-process invocation has no child program.
+/// Build this configuration before any provider key lookup or voice setup.
+/// A worker in this process has no child program.
 pub(crate) fn invocation(
     dir: &std::path::Path,
     settings: &crate::settings::Settings,

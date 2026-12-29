@@ -2343,7 +2343,7 @@ mod handoff_tests {
     }
 
     #[test]
-    fn a_local_overlay_worker_handles_the_next_turn_without_opening_an_interpreter() {
+    fn a_local_overlay_worker_handles_the_next_turn_without_a_new_one() {
         let (agent, rx) = test_agent();
         let agent = agent.with_handoff(|_| None).with_overlay(|command, mode| {
             if command["type"] == "follow_up" {
