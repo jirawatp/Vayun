@@ -238,6 +238,13 @@ impl Request {
 #[derive(Clone, Default)]
 pub(crate) struct LastInput(Arc<Mutex<Option<Instant>>>);
 
+/// An input whose effect may not be on the screen yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settle {
+    /// Until then a picture has to wait.
+    pub(crate) end: Instant,
+}
+
 impl LastInput {
     const SETTLE: Duration = Duration::from_millis(500);
 
@@ -256,12 +263,18 @@ impl LastInput {
         *last = Some(last.map_or(at, |old| old.max(at)));
     }
 
+    /// What there is to wait for now, if anything.
+    pub(crate) fn pending(&self, request: &Request) -> Option<Settle> {
+        let last = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let end = last? + Self::SETTLE;
+        (end > request.now()).then_some(Settle { end })
+    }
+
     /// Waits until our last input is 500 ms old. `true` if there was something
     /// to wait for: the caller then also waits for one composition.
     pub(crate) fn settle(&self, request: &Request) -> Result<bool> {
         request.check()?;
-        let last = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(end) = last.map(|at| at + Self::SETTLE).filter(|end| *end > request.now()) else {
+        let Some(Settle { end }) = self.pending(request) else {
             return Ok(false);
         };
         while request.now() < end {

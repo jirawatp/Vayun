@@ -2,10 +2,18 @@
 //! a window whose content follows a script on a clock that only moves when
 //! somebody waits.
 use super::{super::tests::*, *};
-use crate::desktop_driver::request::fake::Manual;
+use crate::desktop_driver::{
+    capture::fake::Glass,
+    directory::system::fake::Fake,
+    request::{fake::Manual, Clock},
+    screen::{Desktop, Layout, Lease},
+};
 use std::{
+    cell::Cell,
     collections::VecDeque,
+    rc::Rc,
     sync::{Mutex, MutexGuard},
+    time::Instant,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -19,6 +27,7 @@ const COPY: Duration = Duration::from_millis(3);
 struct Made {
     devices: u32,
     captures: u32,
+    runs: u32,
     memories: u32,
     frames: u32,
     copies: u32,
@@ -32,7 +41,10 @@ struct Desk {
     size: [u32; 2],
     /// Frames wait here until they are taken.
     pool: VecDeque<Shot>,
+    /// Captures that exist, and those of them that run.
+    open: u32,
     running: u32,
+    opened_at: Vec<Instant>,
     bell: Option<Bell>,
     /// The window is gone.
     ended: bool,
@@ -64,13 +76,19 @@ struct Memory {
     size: [u32; 2],
 }
 
-struct Running(Card);
+struct Capture {
+    card: Card,
+    runs: Cell<bool>,
+}
 
-impl Drop for Running {
+impl Drop for Capture {
     fn drop(&mut self) {
-        let mut desk = self.0.desk();
-        desk.running -= 1;
-        desk.pool.clear();
+        let mut desk = self.card.desk();
+        desk.open -= 1;
+        if self.runs.get() {
+            desk.running -= 1;
+            desk.pool.clear();
+        }
     }
 }
 
@@ -82,7 +100,9 @@ impl Card {
             shade: 1,
             size: AREA.size().unwrap(),
             pool: VecDeque::new(),
+            open: 0,
             running: 0,
+            opened_at: Vec::new(),
             bell: None,
             ended: false,
             silent: false,
@@ -92,6 +112,18 @@ impl Card {
 
     fn desk(&self) -> MutexGuard<'_, Desk> {
         self.0.lock().unwrap()
+    }
+
+    /// Captures that exist now, and those of them that run.
+    fn open(&self) -> [u32; 2] {
+        let desk = self.desk();
+        [desk.open, desk.running]
+    }
+
+    /// Captures so far, and those of them that ran.
+    fn captures(&self) -> (u32, u32) {
+        let made = self.desk().made;
+        (made.captures, made.runs)
     }
 
     /// The window draws something. A running capture gets a frame of it.
@@ -125,7 +157,7 @@ impl Card {
 impl Graphics for Card {
     type Item = ();
     type Device = ();
-    type Capture = Running;
+    type Capture = Capture;
     type Frame = Shot;
     type Memory = Memory;
 
@@ -147,22 +179,34 @@ impl Graphics for Card {
     fn alive(&self, (): &()) -> bool {
         !self.desk().lost
     }
-    fn start(&self, (): &(), (): &(), _: [u32; 2], bell: Bell) -> Result<Running> {
+    fn open(&self, (): &(), (): &(), _: [u32; 2], bell: Bell) -> Result<Capture> {
         let mut desk = self.desk();
         if desk.lost {
             return Err(FAILED);
         }
         desk.made.captures += 1;
-        desk.running += 1;
+        desk.open += 1;
+        let now = desk.clock.now();
+        desk.opened_at.push(now);
         desk.bell = Some(bell);
+        Ok(Capture {
+            card: self.clone(),
+            runs: Cell::new(false),
+        })
+    }
+    fn run(&self, capture: &Capture) -> Result<()> {
+        assert!(!capture.runs.replace(true));
+        let mut desk = self.desk();
+        desk.made.runs += 1;
+        desk.running += 1;
         let card = self.clone();
         desk.clock.after(FIRST, move || card.draw());
-        Ok(Running(self.clone()))
+        Ok(())
     }
-    fn ended(&self, _: &Running) -> bool {
+    fn ended(&self, _: &Capture) -> bool {
         self.desk().ended
     }
-    fn next(&self, _: &Running) -> Result<Option<Shot>> {
+    fn next(&self, _: &Capture) -> Result<Option<Shot>> {
         let mut desk = self.desk();
         let shot = desk.pool.pop_front();
         desk.made.frames += u32::from(shot.is_some());
@@ -229,6 +273,7 @@ fn ten_pictures_of_a_quiet_window() {
         Made {
             devices: 1,
             captures: 10,
+            runs: 10,
             memories: 1,
             frames: 10,
             copies: 10,
@@ -236,7 +281,7 @@ fn ten_pictures_of_a_quiet_window() {
     );
     // One wait for the frame and two looks for its pixels, for each picture.
     assert_eq!((waits.len(), waits.iter().sum()), (30, 240 * MS));
-    assert_eq!(card.desk().running, 0);
+    assert_eq!(card.open(), [0, 0]);
 }
 
 #[test]
@@ -254,6 +299,125 @@ fn ten_pictures_while_the_window_changes_its_size() {
         assert_eq!(scene.miss(), CHANGED.detail);
     }
     assert_eq!(card.desk().made.devices, 1, "the window's fault, not the device's");
+}
+
+const LIMIT: Duration = Duration::from_secs(6);
+
+/// Global input, a pause of the client, then a picture.
+fn click_and_take(scene: &mut Scene) -> Result<serde_json::Value> {
+    let request = scene.clock.request(LIMIT).0;
+    scene.cx.last_input.note(&request);
+    scene.clock.advance(100 * MS);
+    scene.take_with(1280, &request)
+}
+
+#[test]
+fn ten_pictures_after_input_open_their_captures_during_the_wait() {
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    for _ in 0..10 {
+        let start = scene.clock.now();
+        click_and_take(&mut scene).unwrap();
+        let settled = start + 500 * MS;
+        assert!(*card.desk().opened_at.last().unwrap() < settled);
+        assert!(scene.clock.now() >= settled + FIRST, "no frame from the wait");
+    }
+    let made = card.desk().made;
+    assert_eq!((made.devices, made.captures, made.runs), (1, 11, 11));
+    assert_eq!(card.desk().open, 0);
+}
+
+#[test]
+fn a_capture_from_before_the_window_changed_its_size_is_not_used() {
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    let wide = Rect {
+        right: AREA.right + 9,
+        ..AREA
+    };
+    let (other, glass) = (card.clone(), scene.glass.clone());
+    scene.clock.after(300 * MS, move || {
+        other.desk().size = wide.size().unwrap();
+        glass.facts().bounds = Some(wide);
+    });
+    let reply = click_and_take(&mut scene).unwrap();
+    assert_eq!(reply["image"]["width"], 309);
+    assert_eq!(card.captures(), (3, 2));
+}
+
+#[test]
+fn nothing_is_opened_or_stays_open_for_a_window_that_may_not_be_pictured() {
+    type Change = fn(&Glass, &Fake);
+    let changes: [(Change, bool); 5] = [
+        (|glass, _| glass.facts().protected = Some(true), true),
+        (|glass, _| glass.facts().minimized = true, true),
+        (|_, fake| fake.change(WINDOW, |window| window.visible = false), true),
+        (|_, fake| fake.change(WINDOW, |window| window.cloaked = None), true),
+        (|_, fake| fake.destroy(WINDOW), false),
+    ];
+    for (change, reply) in changes {
+        for during in [false, true] {
+            let (card, mut scene) = stage();
+            scene.take(1280).unwrap();
+            let request = scene.clock.request(LIMIT).0;
+            scene.cx.last_input.note(&request);
+            let (glass, fake) = (scene.glass.clone(), scene.fake.clone());
+            if during {
+                scene.clock.after(200 * MS, move || change(&glass, &fake));
+            } else {
+                change(&glass, &fake);
+            }
+            let taken = scene.take_with(1280, &request);
+            assert_eq!(taken.is_ok(), reply);
+            assert!(taken.is_err() || taken.unwrap()["image"]["png"].is_null());
+            soon("closed", || card.desk().open == 0);
+            let made = card.desk().made;
+            assert_eq!((made.captures, made.runs), (1 + u32::from(during), 1));
+        }
+    }
+}
+
+/// The person locks the screen during the wait.
+struct Locking(Rc<dyn Desktop>, Manual, Instant);
+
+impl Desktop for Locking {
+    fn interactive(&self) -> bool {
+        self.1.now() < self.2 && self.0.interactive()
+    }
+    fn asleep(&self) -> bool {
+        self.0.asleep()
+    }
+    fn layout(&self) -> Result<Layout> {
+        self.0.layout()
+    }
+    fn lease(&self, _: &Request) -> Result<Box<dyn Lease>> {
+        panic!("a picture needs no input")
+    }
+}
+
+#[test]
+fn a_screen_that_locks_during_the_wait_is_not_read() {
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    let at = scene.clock.now() + 200 * MS;
+    scene.cx.desktop = Rc::new(Locking(scene.cx.desktop.clone(), scene.clock.clone(), at));
+    let failure = click_and_take(&mut scene).unwrap_err();
+    assert_eq!(failure.code, Code::DesktopUnavailable);
+    soon("closed", || card.desk().open == 0);
+    assert_eq!(card.desk().made.runs, 1);
+}
+
+#[test]
+fn a_stop_during_the_wait_closes_what_was_opened() {
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    let (request, cancel) = scene.clock.request(LIMIT);
+    scene.cx.last_input.note(&request);
+    scene.clock.cancel_after(200 * MS, &cancel);
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::Cancelled);
+    soon("closed", || card.desk().open == 0);
+    assert_eq!(card.captures(), (2, 1));
 }
 
 #[test]
@@ -297,7 +461,7 @@ fn a_window_that_closes_ends_the_wait_for_its_frame() {
     scene.clock.after(30 * MS, move || closing.close());
     assert_eq!(scene.miss(), CLOSED.detail);
     assert_eq!(scene.clock.waits(), [30 * MS]);
-    assert_eq!(card.desk().running, 0);
+    assert_eq!(card.open(), [0, 0]);
 }
 
 #[test]

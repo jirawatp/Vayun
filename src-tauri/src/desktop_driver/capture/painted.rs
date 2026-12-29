@@ -8,7 +8,7 @@ use super::{
 };
 use crate::desktop_driver::{
     directory::identity::Window,
-    request::Request,
+    request::{Request, Settle},
     screen::Rect,
     testbed::{pixel, wine, PICTURE},
     wire::{Failure, Result},
@@ -22,6 +22,17 @@ pub(super) struct Painted {
 }
 
 impl Source for Painted {
+    fn prepare(&mut self, window: &Window, settle: &Settle, request: &Request) -> Result<()> {
+        match wine() {
+            true => Ok(()),
+            false => self.real.prepare(window, settle, request),
+        }
+    }
+
+    fn forget(&mut self) {
+        self.real.forget();
+    }
+
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels> {
         let hwnd = window.hwnd();
         // SAFETY: a static name. The value is a number, nothing is behind it.

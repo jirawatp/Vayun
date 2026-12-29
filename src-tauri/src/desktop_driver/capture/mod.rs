@@ -25,6 +25,7 @@ mod worker;
 use super::{
     directory::{
         binding::Binding,
+        identity::Window,
         system::{Hwnd, System},
     },
     request::Request,
@@ -103,7 +104,11 @@ impl State {
 /// the request, its operation and the 1..=4096 limit of `max`. The request
 /// already ends with the operation.
 pub(super) fn window(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> Result<Value> {
-    match picture(cx, binding, max, request) {
+    let taken = picture(cx, binding, max, request);
+    if let (Err(_), Some(eyes)) = (&taken, &mut cx.capture.0) {
+        eyes.worker.forget();
+    }
+    match taken {
         // One missed frame must not cost the client its driver and the pause
         // that follows. The client refuses any image with a stop reason.
         Err(failure) if failure.code == Code::ObservationUnavailable => {
@@ -114,10 +119,28 @@ pub(super) fn window(cx: &mut Context, binding: &Binding, max: u32, request: &Re
     }
 }
 
+/// Waits until our last input had its effect. `true` if there was something to
+/// wait for. Meanwhile the capture is made ready.
+fn settled(cx: &mut Context, binding: &Binding, request: &Request) -> Result<bool> {
+    let Some(settle) = cx.last_input.pending(request) else {
+        return cx.last_input.settle(request);
+    };
+    // Nothing is opened for a window that may not be pictured. The answer to
+    // the client comes from the same questions after the wait.
+    let window = cx.windows.resolve(binding);
+    let eyes = cx.capture.eyes()?;
+    let readable = |window: &Window| readable(&**cx.windows.system(), &*eyes.surface, window.hwnd());
+    if let Some(window) = window.ok().filter(|window| readable(window).is_ok()) {
+        eyes.worker.prepare(window, settle, request);
+    }
+    cx.last_input.settle(request)?;
+    Ok(true)
+}
+
 fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> Result<Value> {
     let desktop = cx.desktop.clone();
     require_interactive(&*desktop, request)?;
-    let settle = cx.last_input.settle(request)?;
+    let settle = settled(cx, binding, request)?;
     require_interactive(&*desktop, request)?;
 
     let whole = cx.windows.whole(cx.windows.resolve(binding)?)?;

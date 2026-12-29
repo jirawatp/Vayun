@@ -10,7 +10,7 @@ use super::{image, registry::Geometry, unavailable, Surface};
 use crate::{
     desktop_driver::{
         directory::identity::Window,
-        request::{Bell, Request},
+        request::{Bell, Request, Settle},
         screen::Rect,
         wire::{Code, Failure, Result},
     },
@@ -49,6 +49,15 @@ pub(super) struct Pixels {
 
 /// Where pixels come from. It is made, used and dropped on the thread.
 pub(super) trait Source {
+    /// A picture of this window is wanted at the end of the wait. Whatever is
+    /// opened for it stays until `grab` or `forget`, and reads nothing yet.
+    fn prepare(&mut self, _window: &Window, _settle: &Settle, _request: &Request) -> Result<()> {
+        Ok(())
+    }
+
+    /// Closes what `prepare` opened.
+    fn forget(&mut self) {}
+
     /// One complete picture of exactly this window. Nothing that was started
     /// for it may outlive the call.
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels>;
@@ -86,27 +95,33 @@ pub(super) struct Picture {
     pub(super) png: String,
 }
 
-struct Order {
-    job: Job,
-    request: Request,
-    answer: Answer,
+enum Order {
+    Prepare(Window, Settle, Request, Answer<()>),
+    Forget,
+    Take(Job, Request, Answer<Result<Picture>>),
 }
 
 /// Wakes the thread that waits for it, also when it is dropped unsent.
-struct Answer {
-    to: Option<Sender<Result<Picture>>>,
+struct Answer<T> {
+    to: Option<Sender<T>>,
     bell: Bell,
 }
 
-impl Answer {
-    fn send(mut self, taken: Result<Picture>) {
+impl<T> Answer<T> {
+    fn new(request: &Request) -> (Self, Receiver<T>) {
+        let (to, result) = mpsc::channel();
+        let bell = request.bell();
+        (Self { to: Some(to), bell }, result)
+    }
+
+    fn send(mut self, answer: T) {
         if let Some(to) = self.to.take() {
-            let _ = to.send(taken);
+            let _ = to.send(answer);
         }
     }
 }
 
-impl Drop for Answer {
+impl<T> Drop for Answer<T> {
     fn drop(&mut self) {
         self.to = None;
         self.bell.ring();
@@ -119,6 +134,8 @@ pub(super) struct Worker {
     /// The answer nobody waited for any more. Until it arrives the thread
     /// may be stuck, and nothing else is given to it.
     late: Option<Receiver<Result<Picture>>>,
+    /// Something may be open from `prepare`.
+    open: bool,
 }
 
 impl Worker {
@@ -136,6 +153,37 @@ impl Worker {
             orders: Some(orders),
             thread,
             late: None,
+            open: false,
+        }
+    }
+
+    fn send(&self, order: Order) -> bool {
+        self.orders.as_ref().is_some_and(|orders| orders.send(order).is_ok())
+    }
+
+    /// Opens a capture of this window for the picture that comes after the
+    /// wait. A failure shows only there. `forget` if no picture is taken.
+    pub(super) fn prepare(&mut self, window: Window, settle: Settle, request: &Request) {
+        let limited = request.until(settle.end);
+        let mut heard = limited.heard();
+        let (answer, result) = Answer::new(&limited);
+        self.open = self.send(Order::Prepare(window, settle, request.clone(), answer));
+        while self.open && matches!(result.try_recv(), Err(TryRecvError::Empty)) {
+            if limited.check().is_err() {
+                // The picture finds out whether the thread is stuck. A stop
+                // is answered when nothing is open any more.
+                if request.check().is_err() {
+                    let _ = result.recv_timeout(GRACE);
+                }
+                return;
+            }
+            limited.stand_by(&mut heard);
+        }
+    }
+
+    pub(super) fn forget(&mut self) {
+        if std::mem::take(&mut self.open) {
+            self.send(Order::Forget);
         }
     }
 
@@ -148,19 +196,11 @@ impl Worker {
         }
         let limited = request.within(LIMIT);
         let mut heard = limited.heard();
-        let (to, result) = mpsc::channel();
-        let order = Order {
-            job,
-            request: limited.clone(),
-            answer: Answer {
-                to: Some(to),
-                bell: limited.bell(),
-            },
-        };
-        let sent = self.orders.as_ref().is_some_and(|orders| orders.send(order).is_ok());
-        if !sent {
+        let (answer, result) = Answer::new(&limited);
+        if !self.send(Order::Take(job, limited.clone(), answer)) {
             return Err(STUCK);
         }
+        self.open = false;
         let taken = loop {
             match result.try_recv() {
                 Ok(taken) => break taken,
@@ -196,48 +236,65 @@ impl Drop for Worker {
     }
 }
 
+type Kept = Option<Box<dyn Source>>;
+
 fn serve(surface: &dyn Surface, make: &Make, orders: &Receiver<Order>, idle: Duration) {
-    let mut source = None;
+    let mut kept: Kept = None;
     loop {
-        let next = match &source {
+        let next = match &kept {
             None => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(_) => orders.recv_timeout(idle),
         };
-        let order = match next {
-            Ok(order) => order,
-            Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => {
-                let _ = catch_unwind(AssertUnwindSafe(|| source = None));
-                continue;
+        match next {
+            Ok(Order::Prepare(window, settle, request, answer)) => {
+                // Without a source there was no picture yet, and the next one
+                // starts from nothing.
+                let _ = call(&mut kept, |kept| match kept {
+                    Some(source) => source.prepare(&window, &settle, &request),
+                    None => Ok(()),
+                });
+                answer.send(());
             }
-        };
-        let Order { job, request, answer } = order;
-        let taken = catch_unwind(AssertUnwindSafe(|| {
-            let taken = take(surface, make, &mut source, &job, &request);
-            let sound = match (&taken, &mut source) {
-                (Err(failure), Some(source)) => !failure.stops() && source.sound(failure),
-                _ => true,
-            };
-            (taken, sound)
-        }));
-        let (taken, sound) = taken.unwrap_or((Err(BROKEN), false));
-        if !sound {
-            // A graphics device can be lost for good. The next picture starts
-            // with a new one. The answer waits, so that nobody uses the
-            // thread while it cleans up.
-            let _ = catch_unwind(AssertUnwindSafe(|| source = None));
+            Ok(Order::Forget) => {
+                let _ = call(&mut kept, |kept| {
+                    kept.iter_mut().for_each(|source| source.forget());
+                    Ok(())
+                });
+            }
+            Ok(Order::Take(job, request, answer)) => {
+                let taken = call(&mut kept, |kept| take(surface, make, kept, &job, &request));
+                answer.send(taken);
+            }
+            Err(RecvTimeoutError::Timeout) => clear(&mut kept),
+            Err(RecvTimeoutError::Disconnected) => return,
         }
-        answer.send(taken);
     }
 }
 
-fn take(
-    surface: &dyn Surface,
-    make: &Make,
-    source: &mut Option<Box<dyn Source>>,
-    job: &Job,
-    request: &Request,
-) -> Result<Picture> {
+/// A graphics device can be lost for good. After a failure that can mean that,
+/// the next picture starts with a new one. The result waits, so that nobody
+/// uses the thread while it cleans up.
+fn call<T>(kept: &mut Kept, run: impl FnOnce(&mut Kept) -> Result<T>) -> Result<T> {
+    let done = catch_unwind(AssertUnwindSafe(|| {
+        let result = run(kept);
+        let sound = match (&result, kept.as_mut()) {
+            (Err(failure), Some(source)) => !failure.stops() && source.sound(failure),
+            _ => true,
+        };
+        (result, sound)
+    }));
+    let (result, sound) = done.unwrap_or((Err(BROKEN), false));
+    if !sound {
+        clear(kept);
+    }
+    result
+}
+
+fn clear(kept: &mut Kept) {
+    let _ = catch_unwind(AssertUnwindSafe(|| *kept = None));
+}
+
+fn take(surface: &dyn Surface, make: &Make, kept: &mut Kept, job: &Job, request: &Request) -> Result<Picture> {
     if job.settle {
         surface.composed();
     }
@@ -245,9 +302,9 @@ fn take(
     if let Subject::Window(window) = &job.of {
         window.validate()?;
     }
-    let source = match source {
+    let source = match kept {
         Some(source) => source,
-        None => source.insert(make()?),
+        none => none.insert(make()?),
     };
     let Pixels { area, rgb } = match &job.of {
         Subject::Window(window) => source.grab(window, request),

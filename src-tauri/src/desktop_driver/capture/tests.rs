@@ -170,7 +170,7 @@ pub(super) fn unpacked(reply: &Value) -> (png::Info<'static>, Vec<u8>) {
     (reader.info().clone(), pixels)
 }
 
-fn soon(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn soon(what: &str, mut done: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !done() {
         assert!(Instant::now() < end, "{what}");

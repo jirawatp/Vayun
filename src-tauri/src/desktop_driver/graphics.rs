@@ -150,7 +150,8 @@ pub(super) struct Events {
     pub(super) closed: Box<dyn Fn() + Send>,
 }
 
-/// A running capture. It ends when this is dropped, on every path.
+/// A capture. It reads nothing before `run` and ends when this is dropped, on
+/// every path.
 pub(super) struct Capture {
     pool: Direct3D11CaptureFramePool,
     session: Option<GraphicsCaptureSession>,
@@ -159,7 +160,7 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn start(
+    pub(super) fn open(
         device: &Device,
         item: &GraphicsCaptureItem,
         [width, height]: [u32; 2],
@@ -191,8 +192,12 @@ impl Capture {
             closed();
             Ok(())
         }))?;
-        session.StartCapture()?;
         Ok(capture)
+    }
+
+    /// From here on frames come, and Windows shows its border.
+    pub(super) fn run(&self) -> Result<()> {
+        self.session.as_ref().ok_or(Error::from(E_POINTER))?.StartCapture()
     }
 
     /// The oldest waiting frame, if there is one.

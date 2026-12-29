@@ -380,7 +380,8 @@ fn display(options: &Options, bell: &Bell) -> Result<Box<dyn Camera>> {
         arrived: Box::new(move || arrived.picture()),
         closed: Box::new(move || closed.end(STOPPED)),
     };
-    let capture = Capture::start(&device, &item, size, events).map_err(|_| SYSTEM)?;
+    let capture = Capture::open(&device, &item, size, events).map_err(|_| SYSTEM)?;
+    capture.run().map_err(|_| SYSTEM)?;
     let offset = |from: i32, to: i32| to.abs_diff(from);
     Ok(Box::new(Display {
         kept: None,

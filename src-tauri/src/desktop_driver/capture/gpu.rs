@@ -60,7 +60,7 @@ impl Graphics for Gpu {
         device.alive()
     }
 
-    fn start(&self, device: &Device, item: &Self::Item, size: [u32; 2], bell: Bell) -> Result<Running> {
+    fn open(&self, device: &Device, item: &Self::Item, size: [u32; 2], bell: Bell) -> Result<Running> {
         let ended = Arc::new(AtomicBool::new(false));
         let (frame, last, end) = (bell.clone(), bell, ended.clone());
         let events = Events {
@@ -70,8 +70,12 @@ impl Graphics for Gpu {
                 last.ring();
             }),
         };
-        let capture = Capture::start(device, item, size, events).map_err(|_| FAILED)?;
+        let capture = Capture::open(device, item, size, events).map_err(|_| FAILED)?;
         Ok(Running { capture, ended })
+    }
+
+    fn run(&self, running: &Running) -> Result<()> {
+        running.capture.run().map_err(|_| FAILED)
     }
 
     fn ended(&self, running: &Running) -> bool {

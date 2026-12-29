@@ -14,7 +14,7 @@ use super::{
 use crate::{
     desktop_driver::{
         directory::{identity::Window, system::Hwnd},
-        request::{Bell, Request},
+        request::{Bell, Request, Settle},
         screen::Rect,
         wire::{Code, Failure, Result},
     },
@@ -54,8 +54,10 @@ pub(super) trait Graphics {
     fn device(&self) -> Result<Self::Device>;
     /// `false` when the device is lost for good.
     fn alive(&self, device: &Self::Device) -> bool;
-    /// The bell rings for every frame and at the end of the capture.
-    fn start(&self, device: &Self::Device, item: &Self::Item, size: [u32; 2], bell: Bell) -> Result<Self::Capture>;
+    /// Everything for a capture, which does not run yet. The bell rings for
+    /// every frame and at the end.
+    fn open(&self, device: &Self::Device, item: &Self::Item, size: [u32; 2], bell: Bell) -> Result<Self::Capture>;
+    fn run(&self, capture: &Self::Capture) -> Result<()>;
     /// The window or the display is gone. No more frames come.
     fn ended(&self, capture: &Self::Capture) -> bool;
     /// The oldest waiting frame.
@@ -75,9 +77,17 @@ pub(super) trait Graphics {
     ) -> Result<Option<T>>;
 }
 
+/// A capture that does not run yet.
+struct Ready<C> {
+    window: Window,
+    size: [u32; 2],
+    capture: C,
+}
+
 /// The device and the memory for the pixels stay between pictures. Nothing
 /// else does: no capture runs while the client is not waiting for a picture.
 pub(super) struct Compositor<G: Graphics> {
+    ready: Option<Ready<G::Capture>>,
     /// For a picture of this size. It is always written before it is read.
     memory: Option<(G::Memory, [u32; 2])>,
     device: Option<G::Device>,
@@ -98,20 +108,42 @@ fn missed(waited: Result<()>, late: Failure) -> Result<()> {
 }
 
 impl<G: Graphics> Source for Compositor<G> {
+    fn prepare(&mut self, window: &Window, _: &Settle, request: &Request) -> Result<()> {
+        self.forget();
+        let Some(device) = &self.device else {
+            return Ok(());
+        };
+        let item = self.graphics.window(window.hwnd())?;
+        let size = self.graphics.size(&item)?;
+        Geometry::new([0, 0], size, 1)?;
+        self.ready = Some(Ready {
+            window: window.clone(),
+            size,
+            capture: self.graphics.open(device, &item, size, request.bell())?,
+        });
+        Ok(())
+    }
+
+    fn forget(&mut self) {
+        self.ready = None;
+    }
+
     fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels> {
         let hwnd = window.hwnd();
+        let ready = self.ready.take().filter(|ready| ready.window.same(window));
         // The item first: a window that is gone then costs no device.
         let item = self.graphics.window(hwnd)?;
         let surface = self.surface.clone();
-        self.pixels(&item, request, |size| {
+        self.pixels(&item, ready, request, |size| {
             place(size, surface.frame(hwnd), surface.bounds(hwnd))
         })
     }
 
     fn grab_display(&mut self, area: Rect, request: &Request) -> Result<Pixels> {
+        self.forget();
         let (item, all) = self.graphics.display(area)?;
         // Otherwise a pixel of the picture is not a pixel of the screen.
-        self.pixels(&item, request, |size| {
+        self.pixels(&item, None, request, |size| {
             (all == area && all.size() == Some(size)).then_some(all).ok_or(GONE)
         })
     }
@@ -131,6 +163,7 @@ impl<G: Graphics> Source for Compositor<G> {
 impl<G: Graphics> Compositor<G> {
     pub(super) fn new(graphics: G, surface: Arc<dyn Surface>) -> Self {
         Self {
+            ready: None,
             memory: None,
             device: None,
             silent: false,
@@ -142,6 +175,7 @@ impl<G: Graphics> Compositor<G> {
     fn pixels(
         &mut self,
         item: &G::Item,
+        ready: Option<Ready<G::Capture>>,
         request: &Request,
         place: impl FnOnce([u32; 2]) -> Result<Rect>,
     ) -> Result<Pixels> {
@@ -154,7 +188,13 @@ impl<G: Graphics> Compositor<G> {
         };
         request.check()?;
         let mut heard = request.heard();
-        let capture = graphics.start(device, item, size, request.bell())?;
+        // Our input can have changed the size of the window.
+        let capture = match ready.filter(|ready| ready.size == size) {
+            Some(ready) => ready.capture,
+            None => graphics.open(device, item, size, request.bell())?,
+        };
+        // Only now, after every check: no frame can be older than that.
+        graphics.run(&capture)?;
         let (first, pixels) = (request.within(FIRST_FRAME), request.within(PIXELS));
         let frame = loop {
             // Asked first: a frame may arrive just before the end.
