@@ -3,10 +3,12 @@
 [profile.release]
 # Joins all crates and leaves out what the program never calls.
 lto = "fat"
+codegen-units = 1
 
 # Reduce inlining in the app, WebView glue and dependency code linked into both modes.
 [profile.release.package]
-vayun = { opt-level = "z" }
+# In one unit the app writes JSON more slowly.
+vayun = { opt-level = "z", codegen-units = 16 }
 tauri = { opt-level = "z" }
 tauri-utils = { opt-level = "z" }
 tauri-runtime-wry = { opt-level = "z" }
