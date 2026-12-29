@@ -22,7 +22,7 @@ with [Vayun's patch 0002](../../scripts/computer-use-patches/). It is
 Apache-2.0. Every ported file says so at the top and is listed in
 [`adapted-code.json`](../../scripts/adapted-code.json). The region stream
 is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
-has about 17,600 lines without its tests. The C# folder has 41,335.
+has about 14,800 lines without its tests. The C# folder has 41,335.
 
 There is one Windows app, and it holds no code for the C# driver.
 

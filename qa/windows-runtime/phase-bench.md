@@ -67,7 +67,7 @@ cannot fall passes: one process, one connection for each end, no growth, no GPU 
 
 ## 1. Prepare
 
-Use PowerShell 7 in the checkout that has the kit, and the same window for all steps. `Phase` is 1 or 2.
+Use PowerShell 7 in the checkout that has the kit, and one window for steps 1 to 3. `Phase` is 1 or 2.
 
 ```powershell
 $Kit = (Get-Location).Path
@@ -203,8 +203,22 @@ The first build is the original one. The workloads can run on different evenings
 `--out`, and restart the PC before each. Do not change the checkout in between. Another version of the kit, another
 Windows build or another build folder starts a new report.
 
+A new window has forgotten the names of the steps before, and a restart closes the old one. Give them again in the
+checkout, with your number of the phase and your folder of the end build:
+
 ```powershell
+$Kit = (Get-Location).Path
+$Phase = 1
+$Work = "$Kit\build\phase-$Phase"
+$Py = "$Work\python\Scripts\python.exe"
+$Reference = "$Work\reference"
+$End = "$Kit\build\native-runtime-22"
 $Report = "$Work\report"
+```
+
+Then the first line below, and the workloads of the evening:
+
+```powershell
 $Run = "qa\phase_bench.py", "run", "--build", "reference=$Reference", "--build", "end=$End", "--out", $Report
 & $Py -I -B @Run --only mcp-handoff --only mcp-drive     # about 0.9 hours
 & $Py -I -B @Run --only mcp-decision --only worker       # about 1 hour
@@ -223,7 +237,7 @@ Two more sessions are worth an evening each. They can run on any day, each into 
 & $Py -I -B qa\phase_bench.py run --itself --build "reference=$Reference" --out "$Work\noise" --only mcp-drive --only worker
 & $Py -I -B qa\phase_bench.py compare "$Work\noise\reference.json" "$Work\noise\reference-again.json"
 
-# The times as in daily use, without the CPU cap. In a new window: the cap of an earlier run stays with its window.
+# The times as in daily use, without the CPU cap.
 $Free = "qa\phase_bench.py", "run", "--without-cpu-cap", "--build", "reference=$Reference", "--build", "end=$End", "--out", "$Work\free"
 & $Py -I -B @Free --only mcp-drive --only desktop-demo
 ```
@@ -240,8 +254,9 @@ is cloud voice, and Windows has no voice without a provider.
 - The local speech models are downloaded once from GitHub into `.cache\vayun\voice` in your user folder. Both builds use
   the same files.
 
-Open each build with a profile of its own, first `$Reference` and then `$End`, and no other Vayun. `look` reads the
-counters of the Vayun that is open. It starts, changes and ends nothing, it sets no limit, and it saves nothing.
+Open each build with a profile of its own, first `$Reference` and then `$End`, and no other Vayun. A new
+window needs the names of step 4 first. `look` reads the counters of the Vayun that is open. It starts, changes and ends
+nothing, it sets no limit, and it saves nothing.
 
 ```powershell
 $Build = $Reference; $Name = "reference"      # The second time: $End and "end"
@@ -264,6 +279,8 @@ the end build. The third table of a build should be close to its first one: what
 build is a look and no proof, unlike the five blocks of the other workloads.
 
 ## 6. Compare
+
+A new window needs the names of step 4 here too.
 
 ```powershell
 & $Py -I -B qa\phase_bench.py compare "$Report\reference.json" "$Report\end.json" --json "$Work\verdict.json"

@@ -122,6 +122,8 @@ jobs:
       - run: cargo test --locked --quiet --manifest-path native/voice-session/Cargo.toml
       - run: cargo test --locked --quiet --manifest-path native/realtime/Cargo.toml
       - run: cargo test --locked --quiet --manifest-path native/speech/Cargo.toml
+      # The pictures and the matrices of the local locator.
+      - run: cargo test --locked --quiet --manifest-path native/vision/Cargo.toml
       # The licence generator's tests build tiny fake crates with cargo, so they run in this job. Others start the
       # bridge and its reference MCP server, so they need the bridge's test packages.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

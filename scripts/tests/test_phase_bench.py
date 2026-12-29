@@ -138,6 +138,16 @@ class Plan(unittest.TestCase):
                 named = set(re.findall(r"`([\w-]+)`", where))
                 self.assertEqual(set(rules.WORKLOADS) - named if where.startswith("every one") else named, giving, topic)
 
+    def test_a_new_window_gets_back_every_name_that_the_later_steps_use(self):
+        steps = (ROOT / "qa/windows-runtime/phase-bench.md").read_text(encoding="utf8").split("\n## 4. ", 1)[1]
+        names, *later = re.findall(r"^```powershell\n(.*?)^```", steps, re.M | re.S)
+        def given(block):
+            return set(re.findall(r"\$(\w+) =", block))
+        self.assertLessEqual({"Kit", "Work", "Py", "Reference", "End", "Report"}, given(names))
+        for block in (names, *later):
+            used = set(re.findall(r"[$@](\w+)\b(?!:)", block)) - {"LASTEXITCODE"}
+            self.assertLessEqual(used, given(names) | given(block), block)
+
     def test_every_workload_has_its_work_and_every_metric_a_meaning(self):
         self.assertEqual(set(workloads.KINDS), set(rules.WORKLOADS))
         for work in rules.WORKLOADS.values():
