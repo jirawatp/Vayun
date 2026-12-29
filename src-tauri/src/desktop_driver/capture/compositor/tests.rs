@@ -851,3 +851,90 @@ fn a_small_picture_leaves_the_whole_window_to_compare_with() {
         "one memory for every size of the picture"
     );
 }
+
+/// What can happen to a window and to the graphics card around one picture.
+/// Whatever the order: nothing stays open, a picture never shows what was
+/// there before its capture began, and only an effect ends a wait early.
+#[test]
+fn many_pictures_in_any_order_leave_nothing_open_and_show_nothing_old() {
+    let (card, mut scene) = stage();
+    scene.take(60).unwrap();
+    let (holders, mut state) = (Arc::strong_count(&card.0), 0x2545_f491_u32);
+    let mut below = move |limit: u32| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) % limit
+    };
+    let (mut taken, mut early, mut failed) = (0, 0, 0);
+    for turn in 0..200 {
+        let input = below(3);
+        if input == 2 {
+            // The client looks once more right before a message.
+            let _ = scene.take(60);
+        }
+        scene.clock.advance(MS);
+        let (request, cancel) = scene.clock.request(LIMIT);
+        let start = scene.clock.now();
+        match input {
+            0 => {}
+            1 => scene.cx.last_input.note(&request),
+            _ => scene.cx.last_input.note_message(&request),
+        }
+        // Each shade once in 200 changes, with the moment it was drawn.
+        let mut drawn = vec![(None, card.desk().shade)];
+        for _ in 0..below(3) {
+            let after = below(600) * MS;
+            let next = drawn.last().unwrap().1 % 200 + 1;
+            if drawn.last().unwrap().0 < Some(start + after) {
+                drawn.push((Some(start + after), next));
+                card.draws(after, next);
+            }
+        }
+        let later = |after, change: fn(&Card)| {
+            let card = card.clone();
+            scene.clock.after(after, move || change(&card));
+        };
+        match below(12) {
+            0 => card.desk().lost = true,
+            1 => card.desk().silent = true,
+            2 => later(below(600) * MS, Card::close),
+            3 => later(below(600) * MS, |card| card.desk().size[0] += 1),
+            4 => scene.clock.cancel_after(below(600) * MS, &cancel),
+            5 => card.desk().mute = true,
+            _ => {}
+        }
+        let runs = card.desk().made.runs;
+        let reply = scene.take_with(60, &request);
+        soon("closed", || card.open() == [0, 0]);
+        if reply.as_ref().is_ok_and(|reply| reply["image"]["png"].is_string()) {
+            let ran = *card.desk().ran_at.last().unwrap();
+            let since = drawn.iter().rposition(|(at, _)| *at <= Some(ran)).unwrap();
+            let shade = shade(&reply.unwrap());
+            assert!(
+                drawn[since..].iter().any(|(_, now)| *now == shade),
+                "{turn}: an old picture"
+            );
+            if input > 0 && ran < start + 500 * MS {
+                assert_eq!((input, card.desk().made.runs), (2, runs + 2), "{turn}");
+                let quiet = drawn.iter().any(|(at, _)| at.is_some_and(|at| at + QUIET <= ran));
+                assert!(quiet, "{turn}: nothing had changed");
+                early += 1;
+            }
+            taken += 1;
+        } else {
+            failed += 1;
+        }
+        // Whatever was planned for later happens, and lets go of the card.
+        scene.clock.advance(Duration::from_secs(2));
+        assert!(Arc::strong_count(&card.0) <= holders, "{turn}");
+        let mut desk = card.desk();
+        (desk.size, desk.silent, desk.ended, desk.mute) = (AREA.size().unwrap(), false, false, false);
+    }
+    let made = card.desk().made;
+    assert!(taken > 100 && early > 5 && failed > 15, "{taken} {early} {failed}");
+    assert!(
+        made.devices as usize <= failed + 1 && made.memories <= made.devices + 40,
+        "{made:?}"
+    );
+}
