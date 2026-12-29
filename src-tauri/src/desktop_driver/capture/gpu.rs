@@ -94,11 +94,13 @@ impl Graphics for Gpu {
         memory.copy(device, frame, [0, 0]).map_err(|_| FAILED)
     }
 
-    fn rows(&self, device: &Device, memory: &mut Readback, row: &mut dyn FnMut(&[u8])) -> Result<bool> {
+    fn rows<T>(
+        &self,
+        device: &Device,
+        memory: &mut Readback,
+        read: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
+    ) -> Result<Option<T>> {
         let mapped = memory.map(device).map_err(|_| FAILED)?;
-        if let Some(mapped) = &mapped {
-            mapped.rows().for_each(row);
-        }
-        Ok(mapped.is_some())
+        Ok(mapped.map(|mapped| read(&mut mapped.rows())))
     }
 }

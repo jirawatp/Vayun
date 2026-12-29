@@ -445,6 +445,28 @@ fn after_any_failure_the_graphics_device_is_made_again() {
     assert_eq!(scene.log(), expected);
 }
 
+/// In real time, like every pause of the client.
+#[test]
+fn a_pause_gives_the_graphics_device_back() {
+    let mut scene = Scene::new();
+    let (glass, step) = (scene.glass.clone(), scene.step.clone());
+    let make: Make = Box::new(move || {
+        glass.note("make");
+        let (glass, step) = (glass.clone(), step.clone());
+        Ok(Box::new(Lens { glass, step }))
+    });
+    let surface: Arc<dyn Surface> = Arc::new(scene.glass.clone());
+    scene.cx.capture = State(Some(Eyes {
+        worker: Worker::resting(surface.clone(), make, Duration::from_millis(300)),
+        surface,
+    }));
+    scene.take(1280).unwrap();
+    soon("the device is gone", || scene.log().len() == 3);
+    assert_eq!(scene.log(), ["make", "grab", "drop"]);
+    scene.take(1280).unwrap();
+    assert_eq!(scene.log()[3..], ["make", "grab"]);
+}
+
 #[test]
 fn a_slow_window_costs_one_picture_and_not_the_session() {
     let mut scene = Scene::new();

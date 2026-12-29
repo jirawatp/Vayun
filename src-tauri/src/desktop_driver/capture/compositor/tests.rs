@@ -188,14 +188,18 @@ impl Graphics for Card {
         desk.clock.after(COPY, move || *ready.lock().unwrap() = true);
         Ok(())
     }
-    fn rows(&self, (): &(), memory: &mut Memory, row: &mut dyn FnMut(&[u8])) -> Result<bool> {
+    fn rows<T>(
+        &self,
+        (): &(),
+        memory: &mut Memory,
+        read: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
+    ) -> Result<Option<T>> {
         if !*memory.ready.lock().unwrap() {
-            return Ok(false);
+            return Ok(None);
         }
         let shade = memory.shot.unwrap().shade;
         let line = [shade, shade, shade, 255].repeat(memory.size[0] as usize);
-        (0..memory.size[1]).for_each(|_| row(&line));
-        Ok(true)
+        Ok(Some(read(&mut (0..memory.size[1]).map(|_| &line[..]))))
     }
 }
 
@@ -225,7 +229,7 @@ fn ten_pictures_of_a_quiet_window() {
         Made {
             devices: 1,
             captures: 10,
-            memories: 10,
+            memories: 1,
             frames: 10,
             copies: 10,
         }
@@ -250,6 +254,24 @@ fn ten_pictures_while_the_window_changes_its_size() {
         assert_eq!(scene.miss(), CHANGED.detail);
     }
     assert_eq!(card.desk().made.devices, 1, "the window's fault, not the device's");
+}
+
+#[test]
+fn memory_of_another_size_is_made_again() {
+    let (card, mut scene) = stage();
+    for (turn, wide) in [0, 0, 7, 7, 0].into_iter().enumerate() {
+        let area = Rect {
+            right: AREA.right + wide,
+            ..AREA
+        };
+        scene.glass.facts().bounds = Some(area);
+        card.desk().size = area.size().unwrap();
+        card.desk().shade = turn as u8;
+        let reply = scene.take(1280).unwrap();
+        assert_eq!(reply["image"]["width"], 300 + wide);
+        assert_eq!(shade(&reply), turn as u8, "never the picture before");
+    }
+    assert_eq!(card.desk().made.memories, 3);
 }
 
 #[test]

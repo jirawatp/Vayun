@@ -33,6 +33,10 @@ const LIMIT: Duration = Duration::from_millis(2500);
 /// process 900 ms after its cancel, and the answer must arrive before that.
 const GRACE: Duration = Duration::from_millis(400);
 
+/// After this long without a picture the thread gives the graphics device and
+/// all memory back. Making them again takes a small part of such a pause.
+const IDLE: Duration = Duration::from_secs(10);
+
 const SLOW: Failure = unavailable("The window gave no complete picture in time.");
 const BROKEN: Failure = unavailable("Taking the picture failed.");
 const STUCK: Failure = Failure::new(Code::ExecutionFailed, "the graphics driver does not answer");
@@ -119,10 +123,14 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn new(surface: Arc<dyn Surface>, make: Make) -> Self {
+        Self::resting(surface, make, IDLE)
+    }
+
+    pub(super) fn resting(surface: Arc<dyn Surface>, make: Make, idle: Duration) -> Self {
         let (orders, queue) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("driver-capture".into())
-            .spawn(move || serve(&*surface, &make, &queue))
+            .spawn(move || serve(&*surface, &make, &queue, idle))
             .ok();
         Self {
             orders: Some(orders),
@@ -188,9 +196,21 @@ impl Drop for Worker {
     }
 }
 
-fn serve(surface: &dyn Surface, make: &Make, orders: &Receiver<Order>) {
+fn serve(surface: &dyn Surface, make: &Make, orders: &Receiver<Order>, idle: Duration) {
     let mut source = None;
-    while let Ok(order) = orders.recv() {
+    loop {
+        let next = match &source {
+            None => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(_) => orders.recv_timeout(idle),
+        };
+        let order = match next {
+            Ok(order) => order,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = catch_unwind(AssertUnwindSafe(|| source = None));
+                continue;
+            }
+        };
         let Order { job, request, answer } = order;
         let taken = catch_unwind(AssertUnwindSafe(|| {
             let taken = take(surface, make, &mut source, &job, &request);

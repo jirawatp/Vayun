@@ -65,14 +65,21 @@ pub(super) trait Graphics {
     fn memory(&self, device: &Self::Device, size: [u32; 2]) -> Result<Self::Memory>;
     /// Starts to copy the frame.
     fn copy(&self, device: &Self::Device, memory: &mut Self::Memory, frame: &Self::Frame) -> Result<()>;
-    /// The copied rows of BGRA from top to bottom. `false` while the graphics
-    /// card is still copying.
-    fn rows(&self, device: &Self::Device, memory: &mut Self::Memory, row: &mut dyn FnMut(&[u8])) -> Result<bool>;
+    /// Hands over the copied rows of BGRA from top to bottom. `None` while the
+    /// graphics card is still copying.
+    fn rows<T>(
+        &self,
+        device: &Self::Device,
+        memory: &mut Self::Memory,
+        read: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
+    ) -> Result<Option<T>>;
 }
 
-/// The device stays warm between pictures. Nothing else does: no capture runs
-/// while the client is not waiting for a picture.
+/// The device and the memory for the pixels stay between pictures. Nothing
+/// else does: no capture runs while the client is not waiting for a picture.
 pub(super) struct Compositor<G: Graphics> {
+    /// For a picture of this size. It is always written before it is read.
+    memory: Option<(G::Memory, [u32; 2])>,
     device: Option<G::Device>,
     /// The last capture sent no frame at all.
     silent: bool,
@@ -124,6 +131,7 @@ impl<G: Graphics> Source for Compositor<G> {
 impl<G: Graphics> Compositor<G> {
     pub(super) fn new(graphics: G, surface: Arc<dyn Surface>) -> Self {
         Self {
+            memory: None,
             device: None,
             silent: false,
             surface,
@@ -162,15 +170,29 @@ impl<G: Graphics> Compositor<G> {
             return Err(CHANGED);
         }
         let area = place(size)?;
-        let mut memory = graphics.memory(device, size)?;
-        graphics.copy(device, &mut memory, &frame)?;
-        let mut rgb: Vec<Pixel> = image::room(size)?;
-        while !graphics.rows(device, &mut memory, &mut |row| image::append(row, &mut rgb))? {
+        let memory = match &mut self.memory {
+            Some((memory, room)) if *room == size => memory,
+            other => {
+                // The old one first, so that there are never two.
+                *other = None;
+                &mut other.insert((graphics.memory(device, size)?, size)).0
+            }
+        };
+        graphics.copy(device, memory, &frame)?;
+        loop {
+            if let Some(rgb) = graphics.rows(device, memory, |rows| opaque(rows, size))? {
+                return Ok(Pixels { area, rgb: rgb? });
+            }
             missed(pixels.wait(Duration::from_millis(2)), NO_PIXELS)?;
         }
-        Ok(Pixels { area, rgb })
     }
 }
 
+fn opaque(rows: &mut dyn Iterator<Item = &[u8]>, size: [u32; 2]) -> Result<Vec<Pixel>> {
+    let mut rgb = image::room(size)?;
+    rows.for_each(|row| image::append(row, &mut rgb));
+    Ok(rgb)
+}
+
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;
