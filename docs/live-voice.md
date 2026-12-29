@@ -27,7 +27,7 @@ on Windows.
 **Start**
 
 1. Install the app ([Download](../README.md#download)), or run from source ([Run from source](install.md#run-from-source)).
-   - From source, add the voice packages once. A Windows build without Python needs none:
+   - From source on macOS or Linux, add the voice packages once. The Windows app needs none:
      `uv pip install --python bridge/.venv/bin/python -e "bridge[live,local-words]"`.
 2. Give the app the ear's key. For **Gemini**, **GPT Realtime** and **OpenRouter**, pick the ear under **Voice** in the panel, then
    click **Use this key** if it was found in your shell or keychain, or paste it and click **Save key**. For **Qwen**,
@@ -77,7 +77,7 @@ on Windows.
 **If something fails**
 
 - The switch says what is missing.
-- Timing logs are off unless `VAYUN_RUN_LOGS` names a folder. In the native Windows build they cover tasks, not the
+- Timing logs are off unless `VAYUN_RUN_LOGS` names a folder. In the Windows app they cover tasks, not the
   voice connection. The patched driver disables its session journal.
 - See also [Check your setup](setup-check.md).
 
@@ -115,8 +115,8 @@ Every change to cloud voice is checked against this rule.
   The same applies to a question containing `?`, `¿` or `؟`. If Vayun cannot
   prepare the readback it asks for a new request and keeps the task paused.
   A later “yes” cannot submit the failed request.
-- **One table decides what a sentence does** ([Rust in the Windows package](../native/speech/src/policy.rs),
-  `voice_decide.decide` in `bridge/openskydive_bridge/voice_decide.py` in the checkout,
+- **One table decides what a sentence does** ([Rust in the Windows app](../native/speech/src/policy.rs),
+  `voice_decide.decide` in `bridge/openskydive_bridge/voice_decide.py` on macOS and Linux,
   RFC v2, the user's decision of 2026-12-21). The ear (the cloud voice model) has one tool, `intent`: what kind of
   thing you said (request, change, answer, stop, pause, resume, cancel_queued, question, chat, ack, unclear) and
   your own words it rests on (`evidence`), which must be found in the transcript. The kind routes; what runs is
@@ -301,13 +301,13 @@ Click **Turn off** or close the overlay to stop listening. Private mode disables
 On macOS the same AVAudioEngine captures and plays speech with system echo cancellation enabled. Windows uses
 [its own echo cancellation](#known-limits). Local dictation
 gives up the microphone while this switch is on. The native process sends 20 ms frames of 16 kHz mono PCM
-to the bridge. In the Windows build without Python, a [worker in the app](../src-tauri/src/native_voice/cloud.rs) does the
+to the bridge. In the Windows app a [worker of its own](../src-tauri/src/native_voice/cloud.rs) does the
 bridge's part. It plays 24 kHz mono replies and discards queued audio on interruption. Audio stays out of
 webviews, MCP and history. The live voice stream has no capture of its own and no stream of the screen. Two
 switches on `set_live_voice`, both off unless the overlay sends them, let one small picture (JPEG, fit to 640x360 for the
 task's, 960x540 for the whole screen) go with a sentence the model hears: `voice_screen` while a task runs (the newest screenshot of the task's window
 its own model was given; no new capture) and `voice_screen_idle` while none runs (one driver read of the screen at
-speech onset; the Windows build without Python copies the main display itself). Why one picture a sentence and not a stream: the measurements in `qa/screen_probe/`. The
+speech onset; the Windows app copies the main display itself). Why one picture a sentence and not a stream: the measurements in `qa/screen_probe/`. The
 desktop agent still uses its own model and sharing settings.
 
 ### Setup
@@ -316,7 +316,7 @@ desktop agent still uses its own model and sharing settings.
   switch says which is missing and stays off, so speech onset is never loudness alone and a short command is never
   sent to the cloud. (The test harness may run without them; the app's bridge may not.)
 - The ear's key in the bridge's environment (see the table above): `GEMINI_API_KEY` for Gemini. Without it the switch says cloud voice is not set up.
-  The Windows build without Python reads the key itself and passes it to no other process.
+  The Windows app reads the key itself and passes it to no other process.
   The key is read only when a connection opens, goes only into the request header, and is scrubbed from
   everything the bridge sends or logs.
 - From source, the `live` extra: `pip install -e "bridge[live]"` (`websockets`).
@@ -346,7 +346,7 @@ desktop agent still uses its own model and sharing settings.
   before you have finished, the task ends (`stopped` with `"withdrawn": true`): the panel is open, Cloud voice goes on
   listening, and the history has a record only if the task had taken a step. The Stop button and its shortcut still turn
   Cloud voice off. Speech too faint to start a task starts none early either.
-- In the Windows build without Python the first three words only get the task ready. The bar says "Thinking", and an Act
+- In the Windows app the first three words only get the task ready. The bar says "Thinking", and an Act
   task starts the program that reads and clicks, which looks at no window yet. Until you have finished, the task's model
   gets no word, no window is read and no question opens. Then the whole sentence is the request, and the bar shows it
   beside the first question. What you type meanwhile is a change of it. A pause keeps the sentence, and Stop ends the
@@ -385,8 +385,8 @@ desktop agent still uses its own model and sharing settings.
   but a word can still be wrong. Gemini and Qwen made none of these mistakes, with or without a language.
 - `VAYUN_LIVE_MODEL` picks the model; the default is `gemini-4-live`, and the only one with known prices: another
   model is refused, since its spend could not be held to the cap.
-- The Windows package runs [local speech processing](rust-migration.md#local-speech-on-windows)
-  in Rust using Sherpa's C API. In the build without Python it is part of the app. A source checkout needs the `local-words`
+- The Windows app runs [local speech processing](rust-migration.md#local-speech-on-windows)
+  in Rust using Sherpa's C API. On macOS and Linux a source checkout needs the `local-words`
   extra (`sherpa-onnx`, `numpy`). Short commands use the X-ASR
   160 ms Chinese and English streaming model (open weights, Apache-2.0) in
   `~/.cache/vayun/voice/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05/`, or a
@@ -432,7 +432,7 @@ desktop agent still uses its own model and sharing settings.
   a short acknowledgment. A stop word cuts the reply. The Windows
   [playback controller](../native/speech/src/overlap.rs) checks this locally.
   Acknowledging a reply never approves a step or resumes a paused task.
-- **Speaking holds the hands** at once, on this machine's own speech detection (Rust in the Windows package, `speech_detect.py` in a checkout), before any model
+- **Speaking holds the hands** at once, on this machine's own speech detection (Rust in the Windows app, `speech_detect.py` on macOS and Linux), before any model
   hears a word. The hold is soft (2026-12-21): no next step starts, but the step under way finishes (within its own
   limit) and nothing is reset or read again, so a "嗯" costs nothing. It becomes a full pause, which cuts the step
   under way at once, when what you said is a pause or a stop ("停", "等一下": the moment this machine's recognizer
@@ -511,13 +511,13 @@ desktop agent still uses its own model and sharing settings.
   file, appended under a lock (shared by every bridge), timed by the monotonic clock within a boot; old lines are
   dropped under the same lock; an unreadable file counts as the cap reached for an hour, and spend that could not be
   written still counts in memory.
-  On Windows, the [Rust ledger](../native/speech/src/budget.rs) checks a reservation and writes it
-  while holding one exclusive file lock. If it cannot obtain the lock within 100 ms it refuses the
-  reservation. A damaged record blocks use. After a second check under the lock, the ledger can
-  replace damaged data with an entry that blocks spending for an hour. Files over 4 MiB or 65,536
-  records block further reservations without being overwritten. If a charge stays in memory after
-  a failed write, only that session can see it. When estimating the next reply it uses the higher
-  of the latest costs in memory and on disk.
+  On Windows the app keeps the same file with its [Rust ledger](../native/speech/src/budget.rs), and each read or
+  write holds one exclusive file lock. A lock that does not come within 100 ms, a damaged record, or a file over
+  4 MiB or 65,536 records counts as the cap reached. After a second check under the lock, damaged data is replaced
+  with an entry that blocks spending for an hour. A cost is written after its reply and nothing is reserved before, so
+  two copies of Vayun that talk at the same moment can each go over the cap by about one reply. If a cost stays in
+  memory after a failed write, only that session can see it. The estimate of the next reply uses the higher of the
+  latest costs in memory and on disk.
 - **What was heard and done is shown** in the panel. The run log keeps its rule of no user content: it
   records each intent and the lengths of its text, not the text.
 
@@ -529,7 +529,7 @@ the next one starts from a summary kept on this machine. Measured on 2026-12-18:
 
 ## Known limits
 
-- **The Windows build without Python has talked to prepared services only.** Its conversations and spoken task
+- **The Windows app has talked to prepared services only.** Its conversations and spoken task
   controls are tested with scripted providers, sound and tasks. Nobody has tried it yet with a real provider, a
   microphone and a real desktop.
 - **Windows echo cancellation is checked on real laptops only by people.** The microphone goes through the system's
@@ -576,27 +576,3 @@ say -v Tingting -o build/first.wav --data-format=LEI16@16000 '请用一句话告
 say -v Tingting -o build/change.wav --data-format=LEI16@16000 '请改成读取第二行。'
 (cd src-tauri && cargo test --lib duplex_native_replay -- --ignored --nocapture)
 ```
-
-## Windows device replay
-
-Two ignored tests run the real Windows device (`src-tauri/src/voice/windows.rs`) against the real bridge
-process, on Windows only. The first needs Qwen settings in the environment and spends a little credit; the
-second opens the real default audio endpoints; it needs the same settings to turn Cloud voice on but
-makes no model call.
-
-- `windows_device_with_a_recording_reaches_qwen_and_cuts`: `VAYUN_VOICE_WAV` is a 16 kHz mono recording
-  that asks for a task, waits, then asks a question. When the spoken answer arrives, the device's next frames
-  carry `VAYUN_QA_BARGE_WAV` (for example "等一下"). It checks the request, the reply audio taken by the
-  device, and the cut.
-- `windows_device_failure_reaches_the_bridge_with_its_reason`: no recording. On a machine without a speaker
-  or microphone, the device's reason (for example "No speaker: no device was found.") reaches the panel.
-
-```powershell
-$env:VAYUN_VOICE_WAV = "C:\path\to\request-then-question.wav"
-$env:VAYUN_QA_BARGE_WAV = "C:\path\to\wait.wav"
-cd src-tauri; cargo test --release --lib windows_device_with_a_recording -- --ignored --nocapture
-Remove-Item Env:VAYUN_VOICE_WAV
-cargo test --release --lib windows_device_failure -- --ignored --nocapture
-```
-
-A recording replaces only the microphone, so these runs do not show echo cancellation.

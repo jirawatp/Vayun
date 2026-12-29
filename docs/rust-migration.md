@@ -483,9 +483,10 @@ The [offline voice checks](../qa/windows-runtime/speech.md) say which evidence w
 ### Voice spending on Windows
 
 The [Rust ledger](../native/speech/src/budget.rs) handles the rolling
-hour, last charge, reservations and compaction. The voice worker obtains
-the provider's usage and applies the configured limit. Independent handles lock the same
-file during read, reservation and write. The [ledger of the bridge](../bridge/openskydive_bridge/voice_ledger.py)
+hour, the last charge and compaction. The voice worker obtains
+the provider's usage and applies the configured limit before each turn. Independent handles lock the same
+file during each read and each write. Nothing is [reserved between them](live-voice.md#what-it-can-and-cannot-do).
+The [ledger of the bridge](../bridge/openskydive_bridge/voice_ledger.py)
 on macOS and Linux writes the same three numeric fields. The [offline comparison](../qa/windows-runtime/voice-budget.md)
 of the two covers injected timestamps, charges and limits. Testing with real
 provider usage and checking a clean installation remain open.

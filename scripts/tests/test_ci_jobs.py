@@ -89,7 +89,6 @@ class CiJobsTest(unittest.TestCase):
             "protocol/fixtures.jsonl": OVERLAY | CORE | BRIDGE,
             "qa/demo/run_demo.py": {"qa-demo", "demo-replay"},
             "qa/replay/duplex_native.rs": CORE | {"bridge"},
-            "qa/picker_reference.py": CORE,
             "qa/bench_picker.py": CORE,
             "qa/bench_ui_demo.py": CORE,
             "qa/handoff/70aabdfa.json": {"core"},

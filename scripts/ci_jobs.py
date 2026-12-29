@@ -20,8 +20,7 @@ NO_JOB_READS = ("docs/", "assets/", "qa/local-model/", "qa/screen_probe/", ".git
 PAGE = ("src/", "public/", "brand/", "index.html", "package.json", "package-lock.json", "tsconfig.json",
         "vite.config.ts", "bridge/openskydive_bridge/providers.json")
 OVERLAY = (*PAGE, "tests/", "protocol/", "qa/overlay-webkit/")
-CORE = ("src-tauri/", "protocol/", "qa/replay/duplex_native.rs", "qa/replay/duplex_windows.rs",
-        "qa/picker_reference.py", "qa/bench_picker.py", "qa/bench_ui_demo.py",
+CORE = ("src-tauri/", "protocol/", "qa/replay/duplex_native.rs", "qa/bench_picker.py", "qa/bench_ui_demo.py",
         "bridge/openskydive_bridge/providers.json", "bridge/openskydive_bridge/languages.py")
 BRIDGE_CODE = ("bridge/openskydive_bridge/", "bridge/native/", "bridge/pyproject.toml")
 BRIDGE = ("bridge/", "protocol/")
