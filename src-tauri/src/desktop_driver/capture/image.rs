@@ -223,6 +223,53 @@ mod tests {
         assert_eq!(clock.0.load(Ordering::Relaxed), 4, "it did not go on");
     }
 
+    /// Odd, tiny and very long pictures of runs and noise, each packed and read again.
+    #[test]
+    fn a_picture_of_any_shape_comes_back_as_it_was() {
+        let mut state = 0x9e37_79b9_u32;
+        let mut below = move |limit: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 8) % limit
+        };
+        let mut sizes = vec![[1, 1], [16_384, 1], [1, 16_384], [16_383, 3], [3, 16_383]];
+        sizes.extend((0..150).map(|_| [below(90) + 1, below(70) + 1]));
+        for size @ [width, height] in sizes {
+            let noise = below(4);
+            let mut pixel = [0; 3];
+            let native: Vec<Pixel> = (0..width * height)
+                .map(|_| {
+                    // The more noise, the shorter the runs.
+                    if below(8) < noise * noise {
+                        pixel = [below(256), below(256), below(3) * 127].map(|value| value as u8);
+                    }
+                    pixel
+                })
+                .collect();
+            // Rows of the screen, with any alpha.
+            let bytes: Vec<u8> = native
+                .iter()
+                .flat_map(|[r, g, b]| [*b, *g, *r, below(256) as u8])
+                .collect();
+            let rgb = shrink(bytes.chunks(width as usize * 4), size, size, &request()).unwrap();
+            assert!(rgb == native, "{size:?}");
+            let (pixels, info) = decode(&encode(rgb, size, size, &request()).unwrap());
+            assert!(
+                (info.width, info.height) == (width, height) && pixels == native.as_flattened(),
+                "{size:?}"
+            );
+            // And made smaller, before the packing or in it.
+            let small = size.map(|side| below(side) + 1);
+            let rgb = shrink(bytes.chunks(width as usize * 4), size, small, &request()).unwrap();
+            let (pixels, info) = decode(&encode(native, size, small, &request()).unwrap());
+            assert!(
+                (info.width, info.height) == (small[0], small[1]) && pixels == rgb.as_flattened(),
+                "{size:?} {small:?}"
+            );
+        }
+    }
+
     /// A plain area, a page of text, a window with both and a gradient, and a
     /// photograph of noise on soft light.
     fn scenes([width, height]: [u32; 2]) -> [Vec<Pixel>; 4] {
