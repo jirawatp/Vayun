@@ -33,7 +33,7 @@ are 4.6 to 4.7 MB and 0.7 MB below that, not 9 and 16 MB. No Windows build of to
 Both programs passed the checks of `scripts/windows-artifact.ps1` in PowerShell 7 and started under Wine: the
 offline probe of the driver, and the tool lists of the MCP server in its three modes.
 The library tests also pass under Wine when they are built with the options of the scripts (2,625 names, 24 of them
-ignored).
+ignored, before the last two tests came).
 The release loads thirteen system libraries at their first use, and eleven for the screen only in a mode that has one
 (`LATER` and `SCREEN` in [build.rs](../../src-tauri/build.rs)). The MCP process answers without them. The app and the driver
 load all eleven before anything else and do not start if one is missing, so a stop never waits for a library. Every number
@@ -196,6 +196,9 @@ read once more by another reader as well.
   ([numbers](#both-starts-and-today-side-by-side)).
 - **A connected agent** gets only the fields that a client reads. The number of a step, how many there are, whether it is a dry
   run and whether a pause can be resumed no longer leave the app, on every system. Older clients answer the same as before.
+- **A request to the decision model** asks before each of its steps, and at least every 50 ms, whether the task still allows it.
+  Before, a stop or Private mode while its connection opened did not keep the picture for a choice from going out, and the
+  request ran to its limit of 8 s. macOS and Linux use the same code, so it holds there as well.
 - **The second sentence of the OpenRouter voice** is asked for at once when the first request could not start: after 0.06 ms and
   not 1,000 (median of 9 on Linux).
 - **The kit** starts both builds once before the first block of a workload and does not use those times, so the first block
@@ -222,9 +225,6 @@ None of these lets an input out that was not approved.
   or picture of the task goes over it. Until it ends it holds one of the three places for such connections. A TLS handshake has
   no limit of its own: under Wine it ended only when the other side hung up.
 - A stop that comes while a realtime connection is stuck in sending waits for the limit of 3 s for sending.
-- A picture for a choice in a plan of a connected agent can still go to the decision model when a stop or Private mode comes while
-  its connection opens. Both are looked at right before the request and after the answer, which is then not used. It was so
-  before this round. Ending the request itself would change code that macOS and Linux use as well.
 - A request that is written at the very moment the server closes the connection fails. It is not sent again, because nobody
   can tell whether it arrived.
 - A caret or an animation in a covered window can end the wait after a click before its effect shows. The next picture is

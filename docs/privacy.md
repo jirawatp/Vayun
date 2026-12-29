@@ -1686,6 +1686,8 @@ off or entering Private mode suspends sharing and retains the saved permission.
 The selected server receives at most one POST per plan step. **OpenAI · Decisions** uses
 `https://api.openai.com/v1/decisions` with the selected model ID (default `gpt-6-luna`). Other servers use `/chat/completions`
 below the selected base address. There are no automatic redirects, retries or fallback to a different API.
+Stop, a pause, Private mode and a withdrawn permission end a request that is under way. If its connection was still being
+opened, neither the picture nor the labels go out.
 
 - **Ollama** uses `http://localhost:11434/v1` and **LM Studio** uses `http://localhost:1234/v1`.
   A custom HTTP server must use localhost, 127.0.0.1 or [::1]. HTTP calls have no authorization

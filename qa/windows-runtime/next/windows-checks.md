@@ -159,7 +159,7 @@ data:text/html,<title>Delete check</title><style>button{font-size:40px}</style><
   cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test mcp_mode --test mcp_windows --test closed_diagnostics --test update --no-fail-fast -- --test-threads=1
   ```
 
-- **ต้องได้** clippy ไม่มีคำเตือน เทสขึ้น `test result: ok` (ชุด `--lib` บน Wine ผ่าน 2,601 ข้าม 24 จำนวนต่างได้เล็กน้อย)
+- **ต้องได้** clippy ไม่มีคำเตือน เทสขึ้น `test result: ok` (ชุด `--lib` บน Wine ผ่าน 2,603 ข้าม 24 จำนวนต่างได้เล็กน้อย)
   `curl_that_cannot_fetch_is_a_network_error_with_its_exit_code` ในชุด `update` ผ่านด้วย ข้อนี้ผ่านบน Wine ไม่ได้เพราะที่นั่นไม่มี `curl.exe`
   ชุด `mcp_windows` ผ่าน 3 ข้อ (ใช้ราวสองถึงสี่นาที เพราะเว้น 30 วินาทีระหว่างการเปิดโปรแกรม)
   เคอร์เซอร์ไม่ขยับ เพราะเทสที่ต้องใช้เมาส์จริงข้ามตัวเองแล้วนับว่าผ่าน (บรรทัด `SKIPPED` เห็นเมื่อเติม `--nocapture` เท่านั้น)
@@ -767,8 +767,9 @@ data:text/html,<title>Delete check</title><style>button{font-size:40px}</style><
 - **ทำ** ที่ โมเดลช่วยตัดสินใจ (Decision model) เลือก **OpenAI · Decisions** หรือโมเดลอื่นที่รับภาพ ติ๊ก **Allow window screenshots for action choices**
   กด **Apply model** แล้วเปิด **Use the saved model for MCP plans** จากนั้นเริ่มงาน Drive ในโหมด Act อ่านหน้า Counter
   และให้ client ส่ง `run_plan` ที่มีขั้น `choose` สองทางเลือก ([ตัวอย่าง](../../../docs/mcp.md#letting-a-vision-model-choose-the-next-action))
-  ทำซ้ำโดยให้ทั้งสองทางเลือกไม่ตรงกับหน้าจอ
+  ทำซ้ำโดยให้ทั้งสองทางเลือกไม่ตรงกับหน้าจอ แล้วทำครั้งที่สามโดยกด **Stop** ทันทีหลังกด **Allow** ที่คำถามอ่าน
 - **ต้องได้** คำถามบอกว่าส่งอะไรให้โมเดลไหน ครั้งแรกเลือกทางที่ตรงและคลิกหลังถาม ครั้งที่สองไม่เลือกและไม่คลิก
+  ครั้งที่สามขึ้น **Stopped** ทันที ไม่มีคลิก และเริ่มงานใหม่ได้เลย
 - **ถ้าไม่ได้** ถ้าเลือกทั้งที่ไม่มีทางไหนตรง ให้ปิดตัวช่วยนี้ การใช้ `act` ยังทำงานตามปกติ
 
 ### M10 โปรเซส MCP เบาและจบพร้อม client

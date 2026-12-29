@@ -2,8 +2,11 @@
 //! credentials. Only a known status or a bounded option number can reach the plan executor.
 
 use std::fmt::Write;
+use std::future::{poll_fn, Future};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::pin;
 use std::sync::OnceLock;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use reqwest::{redirect, retry, Client, Request, Url};
@@ -30,6 +33,8 @@ pub(crate) fn decisions_status_timeout(provider: &str) -> Option<Duration> {
     (provider == DECISIONS).then_some(Duration::from_secs(5))
 }
 
+/// How long a request can stay without a look whether it may still go on.
+const LOOK: Duration = Duration::from_millis(50);
 const MAX_RESPONSE: usize = 16 * 1024;
 const LOOPBACK: [SocketAddr; 2] = [
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -340,9 +345,25 @@ fn prepare_request(
     request.timeout(remaining).build().ok()
 }
 
-async fn send(request: Request) -> Option<Vec<u8>> {
-    let response = client()?.execute(request).await.ok()?;
-    bounded_body(response, MAX_RESPONSE).await
+/// Asks before every step of the request, so what is stopped while its connection opens never goes out. A stop later
+/// ends it too, and that closes the connection.
+async fn send(request: Request, current: impl Fn() -> bool) -> Option<Vec<u8>> {
+    let mut answer = pin!(async {
+        let response = client()?.execute(request).await.ok()?;
+        bounded_body(response, MAX_RESPONSE).await
+    });
+    let mut allowed = pin!(poll_fn(|cx| {
+        if current() {
+            answer.as_mut().poll(cx)
+        } else {
+            Poll::Ready(None)
+        }
+    }));
+    loop {
+        if let Ok(answer) = tokio::time::timeout(LOOK, allowed.as_mut()).await {
+            return answer;
+        }
+    }
 }
 
 async fn bounded_body(response: reqwest::Response, max: usize) -> Option<Vec<u8>> {
@@ -375,10 +396,10 @@ pub async fn check(
     vault: &dyn KeyVault,
     current: impl Fn() -> bool,
 ) -> &'static str {
-    let Some(request) = prepare(provider, address, model, labels, vault, current) else {
+    let Some(request) = prepare(provider, address, model, labels, vault, &current) else {
         return "unavailable";
     };
-    let Some(bytes) = send(request).await else {
+    let Some(bytes) = send(request, current).await else {
         return "unavailable";
     };
     if provider == DECISIONS {

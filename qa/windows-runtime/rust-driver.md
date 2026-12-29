@@ -230,8 +230,8 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target, the app | Passed |
 | Clippy, Windows GNU target with the MCP launcher and the demo, and Linux | Passed |
-| Application library under Wine | 2,601 passed, 24 ignored |
-| Application library on Linux | 1,575 passed, 7 ignored |
+| Application library under Wine | 2,603 passed, 24 ignored |
+| Application library on Linux | 1,577 passed, 7 ignored |
 | Script tests | 408 run, 7 skipped, none failed |
 
 The numbers are of the build that has the driver, the lists of controls, the

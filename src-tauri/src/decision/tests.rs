@@ -14,6 +14,17 @@ pub(super) fn local_mock_for<T: Send + 'static>(
     call: impl FnOnce(String) -> T + Send + 'static,
     response: &str,
 ) -> (Value, T) {
+    local_mock_then(path, model, call, || {}, response)
+}
+
+/// `arrived` runs when the whole request is there and nothing has been answered yet.
+pub(super) fn local_mock_then<T: Send + 'static>(
+    path: &str,
+    model: &str,
+    call: impl FnOnce(String) -> T + Send + 'static,
+    arrived: impl FnOnce(),
+    response: &str,
+) -> (Value, T) {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -57,6 +68,7 @@ pub(super) fn local_mock_for<T: Send + 'static>(
     reader.read_exact(&mut body).unwrap();
     let received: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(received["model"], model);
+    arrived();
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
@@ -421,7 +433,7 @@ fn a_hosted_decision_goes_through_the_proxy_unread_and_a_local_one_never() {
             .post(url)
             .bearer_auth("synthetic-key")
             .body("made up words");
-        runtime.block_on(async { send(request.build().unwrap()).await })
+        runtime.block_on(async { send(request.build().unwrap(), || true).await })
     };
     let fake = Fake::start(false);
     let _here = pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());

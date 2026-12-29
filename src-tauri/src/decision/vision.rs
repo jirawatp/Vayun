@@ -143,7 +143,7 @@ async fn resolve(
     count: usize,
     current: impl Fn() -> bool,
 ) -> i32 {
-    let Some(bytes) = send(request).await else { return -1 };
+    let Some(bytes) = send(request, &current).await else { return -1 };
     if !current() {
         return -1;
     }
@@ -245,9 +245,12 @@ mod tests {
 
     #[test]
     fn a_typed_choice_over_loopback_is_discarded_if_permissions_changed() {
-        use super::super::{store_key, tests::local_mock_for};
-        for current in [true, false] {
-            let (body, selected) = local_mock_for(
+        use super::super::{store_key, tests::local_mock_then};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for kept in [true, false] {
+            let allowed = std::sync::Arc::new(AtomicBool::new(true));
+            let current = allowed.clone();
+            let (body, selected) = local_mock_then(
                 "decisions",
                 decisions::MODEL,
                 move |address| {
@@ -268,16 +271,95 @@ mod tests {
                     request.headers_mut().remove(reqwest::header::AUTHORIZATION);
                     *request.url_mut() = format!("{address}/decisions").parse().unwrap();
                     tauri::async_runtime::block_on(resolve(DECISIONS, decisions::MODEL, request, items.len(), || {
-                        current
+                        current.load(Ordering::Relaxed)
                     }))
                 },
+                || allowed.store(kept, Ordering::Relaxed),
                 r#"{"model":"gpt-6-luna","answers":[{"name":"action","type":"choice","choice":"2",
                     "confidence":0.91,"probabilities":[{"value":"0","probability":0.03},
                     {"value":"1","probability":0.04},{"value":"2","probability":0.93}]}]}"#,
             );
             assert_eq!(body["questions"][0]["type"], "choice");
             assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
-            assert_eq!(selected, if current { 2 } else { -1 });
+            assert_eq!(selected, if kept { 2 } else { -1 });
+        }
+    }
+
+    /// What reaches a service that takes every connection and answers nothing. `call` has to come back by itself.
+    fn unanswered<T>(call: impl FnOnce(std::net::SocketAddr) -> T) -> (Vec<u8>, T) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let result = call(listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let mut received = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept() {
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            stream.read_to_end(&mut received).unwrap();
+        }
+        (received, result)
+    }
+
+    #[test]
+    fn nothing_goes_out_after_a_stop_while_its_connection_opens() {
+        use std::sync::atomic::{AtomicIsize, Ordering};
+        // On one thread nobody hears that a connection stands before the first step is over.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // The first look comes before the request is made, the second before its connection opens.
+        for looks in [1, 2] {
+            let left = AtomicIsize::new(looks);
+            let current = || left.fetch_sub(1, Ordering::Relaxed) > 0;
+            let (received, choice) = unanswered(|address| {
+                runtime.block_on(choose(
+                    "custom",
+                    &format!("http://{address}/v1"),
+                    "fixture",
+                    fixture(&options()),
+                    &Vault::default(),
+                    current,
+                ))
+            });
+            assert_eq!((received.len(), choice), (0, -1), "the picture, {looks}");
+            left.store(looks, Ordering::Relaxed);
+            let (received, state) = unanswered(|address| {
+                runtime.block_on(super::super::check(
+                    "custom",
+                    &format!("http://{address}/v1"),
+                    "fixture",
+                    &["Saved".into()],
+                    &Vault::default(),
+                    current,
+                ))
+            });
+            assert_eq!((received.len(), state), (0, "unavailable"), "the labels, {looks}");
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_a_request_that_nobody_answers() {
+        use std::time::Instant;
+        // Without TLS the request is on its way. With it, the connection never gets that far.
+        for scheme in ["http", "https"] {
+            let (received, (choice, wait)) = unanswered(|address| {
+                let (address, vault) = (format!("{scheme}://{address}/v1"), Vault::default());
+                if scheme == "https" {
+                    super::super::store_key("custom", &address, &"x".repeat(12), &vault).unwrap();
+                }
+                let start = Instant::now();
+                let stop = Duration::from_millis(300);
+                let choice = tauri::async_runtime::block_on(choose(
+                    "custom",
+                    &address,
+                    "fixture",
+                    fixture(&options()),
+                    &vault,
+                    || start.elapsed() < stop,
+                ));
+                (choice, start.elapsed())
+            });
+            assert_eq!(choice, -1);
+            assert!(wait < TIMEOUT / 2, "{scheme}: {wait:?}");
+            assert_eq!(received.starts_with(b"POST /v1/chat/completions"), scheme == "http");
         }
     }
 
