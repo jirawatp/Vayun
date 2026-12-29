@@ -122,8 +122,15 @@ jobs:
       - run: cargo test --locked --quiet --manifest-path native/voice-session/Cargo.toml
       - run: cargo test --locked --quiet --manifest-path native/realtime/Cargo.toml
       - run: cargo test --locked --quiet --manifest-path native/speech/Cargo.toml
-      # The licence generator's tests build tiny fake crates with cargo, so they run in this job.
-      - run: python3 -m unittest discover -s scripts/tests
+      # The licence generator's tests build tiny fake crates with cargo, so they run in this job. Others start the
+      # bridge and its reference MCP server, so they need the bridge's test packages.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m venv bridge/.venv
+          bridge/.venv/bin/python -m pip install --quiet -e "bridge[dev]"
+      - run: bridge/.venv/bin/python -m unittest discover -s scripts/tests
 
   # The core's tests on Windows. A build there needs no Cargo feature: it is the app that ships, with its agent, voice
   # and desktop driver in Rust. Tests that need a Unix shell are marked #[cfg(unix)]. Tests that need the desktop for

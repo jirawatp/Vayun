@@ -39,6 +39,8 @@ READS = {
     "overlay-windows": OVERLAY,
     "core": (*CORE, "scripts/", "qa/compare_mcp_handoff.py", "qa/handoff/", "qa/check_mcp_handoff.py",
              "qa/bench_mcp_handoff.py", "bridge/openskydive_bridge/", "README.md", "bridge/tests/fake_app.py",
+             "bridge/pyproject.toml", "bridge/tests/__init__.py", "bridge/tests/mcp_reference/",
+             "bridge/tests/test_driving.py", "bridge/tests/test_window_frames.py",
              "qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_windows.py", "qa/phase_workloads.py",
              ".github/pull_request_template.md", ".github/workflows/build.yml"),
     "core-windows": CORE,

@@ -1213,7 +1213,8 @@ folder:
   GB with PyTorch. If you want to keep something from it, copy it before you update.
 
 For a link in `bridge\runtime` only the link goes, not the folder it leads to. A file that another program has open
-stays until the next update, or until you uninstall Vayun.
+stays until the next update. Uninstalling removes what is left of `bridge\runtime` and the two libraries, but not a
+Python file or driver program that was open during the last update. Delete the installation folder yourself then.
 
 An app installed elsewhere has its `bridge` folder there instead. Settings, keys, history and downloaded models are
 not in this folder and stay. The cleanup uses no network connection.

@@ -55,12 +55,13 @@ computer without that access, `-Wheel <file>` takes a wheel you copied there, wi
 fetch their packages the first time as well.
 
 The build reads the finished programs without starting them. It fails when `vayun.exe` does not hold its own desktop
-driver, when `vayun.exe` or `vayun-mcp.exe` still names a file of the Python worker or the C# driver of earlier versions
-(such as `python.exe`), when the installer would hold any file other than these eight, and when a program or library is
-not x64 machine code (a managed .NET image, for example). Files that an earlier version of the build left in
-`src-tauri\target\release\bridge` are moved to `build\retired`. The installer removes the files of earlier versions from
-an installation that it updates.
-`scripts\build-windows-app.ps1 -Package` builds only `vayun.exe` with its files beside it, without an installer.
+driver or is the offline Demo, when `vayun.exe` or `vayun-mcp.exe` still names a file of the Python worker or the C#
+driver of earlier versions (such as `python.exe`), when the installer would hold any file other than these eight, and
+when a program or library is not x64 machine code (a managed .NET image, for example). Files that an earlier version of
+the build left in `src-tauri\target\release\bridge` are moved to `build\retired`. The installer removes the files of
+earlier versions from an installation that it updates.
+Once that has run, `scripts\build-windows-app.ps1 -Package` builds `vayun.exe` again with its files beside it, without
+an installer. It uses the notices, `vayun-mcp.exe` and the speech libraries that are already in `build\`.
 
 `scripts\build-exe.ps1 -NativeRuntime` builds a separate test installer for an empty virtual machine. It is
 described in [Moving Vayun to Rust](rust-migration.md#isolated-native-windows-development-package).
