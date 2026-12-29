@@ -5,8 +5,8 @@ and gives a verdict for every metric. This page has the steps. The rule and how 
 [docs/performance.md](../../docs/performance.md#compare-two-builds-on-a-pc). No results are recorded here yet: the kit
 was written and tested without a Windows PC.
 
-It takes a few evenings. The PC has to be left alone while it measures: about 3.7 hours for the five workloads of
-Phase 1 and 4.3 hours for the six of Phase 2.
+It takes a few evenings. The PC has to be left alone while it measures: about 2.8 hours for the five workloads of
+Phase 1 and 3.3 hours for the six of Phase 2.
 
 ## What it does to the PC
 
@@ -124,7 +124,7 @@ files, but take the folder and not the setup file.
 ## 3. Try one block
 
 Close Vayun from its tray menu, and everything else that works in the background. On a laptop, plug in the charger. Keep
-the PC from sleeping. One block takes 7 to 14 minutes and shows whether both builds run. It is too little for a verdict.
+the PC from sleeping. One block takes 5 to 12 minutes and shows whether both builds run. It is too little for a verdict.
 
 ```powershell
 function Get-VayunFiles {
@@ -155,10 +155,10 @@ Windows build or another build folder starts a new report.
 ```powershell
 $Report = "$Work\report"
 $Run = "qa\phase_bench.py", "run", "--build", "reference=$Reference", "--build", "end=$End", "--out", $Report
-& $Py -I -B @Run --only mcp-handoff --only mcp-drive     # about 1.2 hours
-& $Py -I -B @Run --only mcp-decision --only worker       # about 1.3 hours
-& $Py -I -B @Run --only desktop-demo                     # about 1.1 hours
-& $Py -I -B @Run --only driver-pipe                      # about 0.6 hours in Phase 2, a second in Phase 1
+& $Py -I -B @Run --only mcp-handoff --only mcp-drive     # about 0.9 hours
+& $Py -I -B @Run --only mcp-decision --only worker       # about 1 hour
+& $Py -I -B @Run --only desktop-demo                     # about 1 hour
+& $Py -I -B @Run --only driver-pipe                      # about 0.5 hours in Phase 2, a second in Phase 1
 ```
 
 Ctrl+C stops the kit and what it started. The workloads that are done are kept. The open one is noted as interrupted,

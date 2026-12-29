@@ -117,9 +117,9 @@ class Plan(unittest.TestCase):
                 "assert not {'phase_windows', 'phase_workloads'} & set(sys.modules)")
         subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "qa")], capture_output=True, timeout=60, check=True)
 
-    def test_the_time_counts_every_launch_gap(self):
-        work = rules.WORKLOADS["mcp-drive"]
-        self.assertEqual(kit.minutes(["mcp-drive"], 5) * 60, 20 * (2 * kit.GAP_S + work.seconds))
+    def test_the_time_counts_the_gaps_that_no_work_fills(self):
+        for name, gaps in (("mcp-drive", 1), ("desktop-demo", 2)):
+            self.assertEqual(kit.minutes([name], 5) * 60, 20 * (gaps * kit.GAP_S + rules.WORKLOADS[name].seconds))
 
     def test_every_workload_has_its_work_and_every_metric_a_meaning(self):
         self.assertEqual(set(workloads.KINDS), set(rules.WORKLOADS))
@@ -543,6 +543,40 @@ class Arithmetic(unittest.TestCase):
             self.assertEqual(found, [kept] * 2, cost)
             self.assertAlmostEqual(values["cpu_active_ms"], 60.0)
         self.assertEqual(self.measure(gpu_percent=3.0)["gpu_active_percent"], 3.0)
+
+    def test_the_paced_work_already_fills_the_gap_before_the_warm_start(self):
+        clock, waited = self.clock, []
+
+        class Paced:
+            """The rule of qa/profile_mcp_calls.py: the next program starts 30 s after the last one was ready."""
+
+            ready = 0
+
+            async def wait(self):
+                waited.append(max(0, self.ready - clock.now))
+                clock.now += waited[-1]
+
+            def started(self):
+                self.ready = clock.now + 30
+
+        class Quick(workloads.Work):
+            async def start(self, job):
+                return 5.0
+
+            async def cycle(self):
+                clock.now += 0.01
+
+            async def close(self):
+                pass
+
+        gap = kit.Gap(Paced())
+
+        async def runs():
+            for _ in range(3):
+                await workloads.measure(Quick, None, Path("unused"), Computer(), gap)
+
+        asyncio.run(runs())
+        self.assertEqual([seconds > 0 for seconds in waited], [False, False, True, False, True, False])
 
     def test_a_process_that_stays_is_counted_and_waited_for_only_so_long(self):
         class Stays(Tree):

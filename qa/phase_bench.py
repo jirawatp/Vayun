@@ -86,7 +86,8 @@ def protocol():
 
 
 def minutes(names, blocks):
-    return sum((work.launches * GAP_S + work.seconds) * blocks * len(rules.ORDER)
+    """The work of a run lasts longer than one gap, so its warm start waits for nothing. Every other start does."""
+    return sum((max(1, work.launches - 1) * GAP_S + work.seconds) * blocks * len(rules.ORDER)
                for work in map(rules.WORKLOADS.get, names)) / 60
 
 
