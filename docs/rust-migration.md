@@ -887,7 +887,7 @@ In addition to clicks and focused keys or text, a local visual model can
 suggest a scroll or drag. Both require a named app and a current approved
 image for that proposal. The worker checks the image dimensions, scroll
 direction and page count or both drag endpoints. It presents the exact
-action before dispatch. Text-only and cloud planners reject these gestures.
+action before dispatch. A planner without pictures rejects these gestures.
 The existing driver checks foreground identity, pixels and focus again
 before dispatch. An interruption revokes pending work. The planner
 allows 90 seconds per call within 15 minutes of work. A question that waits
@@ -911,8 +911,8 @@ type, key, scroll and wait proposals. Every step needs a title and a
 check for a changed image or newly visible text. All input targets
 must have exact, unique labels that are already visible. The desktop rejects ambiguous
 labels, arbitrary code, coordinates, supplied element numbers and
-unverified actions. It does not offer this response format to Handoff,
-Drive, cloud, text-only or preview workers.
+unverified actions. In the isolated build a hosted model of the bar and a local
+visual Handoff can propose such a plan too. Text-only, background and preview workers cannot.
 
 1. The user decides whether to allow a separate local OCR read.
    The foreground window identifier and image digest must still match
@@ -931,9 +931,9 @@ Drive, cloud, text-only or preview workers.
    image to continue. A pause or an edit discards pending proposals.
    Resume starts with a fresh image request.
 
-The original 16-turn limit includes local proposals. With one initial
-image read and no other steps, there is room for up to six steps,
-seven local checks, a final image and the final response. Each wait
+The limit of 40 turns includes local proposals. A plan has up to seven
+steps. Each takes two turns, one for the input or wait and one for its
+check, so near the end of the limit a plan has to be shorter. Each wait
 uses the same budget as an input, keeps the original task deadline
 and loses its timer on interruption. The
 [synthetic comparison](../qa/windows-runtime/bar-plan.md) describes
@@ -1339,7 +1339,7 @@ disabled selection takes precedence.
   preference on. Use a task model that accepts images: a keyless local Ollama or LM Studio one, a
   hosted or custom one, Qwen Omni or Streaming. The model can propose an image read and a left click using
   that image. The worker pins window identity across the task. In Private mode it takes only a window of the
-  picked app. There is no batch, note sharing or remote start. The next request
+  picked app. There is no batch or remote start. The next request
   can continue the last one. It asks again, naming the previous request and
   summary, and starts with no picture, pinned window or used edit. The
   next step after input is a separate approval to verify by image.
@@ -1546,8 +1546,8 @@ question chooses the display and says that everything visible there is shared.
 The question of a click names the program of the window under the point. The app
 and the driver prove that window again before the click. A planner with
 pictures names it `*whole screen*`, which no app can be called. Text, keys,
-scrolls and drags without an app still go to the window in front. The default
-Windows build still reads only the window in front.
+scrolls and drags without an app still go to the window in front. A build without
+`native-runtime` still reads only the window in front.
 
 The earlier [foreground check](../qa/foreground/README.md) exercised real
 input on an earlier build. These new measurements use synthetic observations.

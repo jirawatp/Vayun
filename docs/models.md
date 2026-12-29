@@ -112,7 +112,7 @@ In the installed Mac app, what runs the model is built for macOS 26.2 or later.
 The Linux installer includes neither the model's files nor PyTorch, which only the local model uses.
 [docs/local-model.md](local-model.md#with-the-installed-app) gives the steps for both: PyTorch into the
 installed app's own runtime, then the same download. They have not been verified yet. The Windows app has its own
-[Rust search on the CPU](local-model.md#read-only-search-in-the-native-windows-build), off by default. It uses the
-same model files and no PyTorch.
+[Rust search on the CPU](local-model.md#read-only-search-in-the-native-windows-build), on when the same model files are
+there. It needs no PyTorch. Its repeated clicks are off by default.
 
 [The agent (v2), the classic agent (v1), `locate` and `watch_and_click`](jiuwen-agent.md) · [The local model's settings and limits](local-model.md)

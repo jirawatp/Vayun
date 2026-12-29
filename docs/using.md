@@ -128,7 +128,8 @@ While it is on:
 - **The window has to be in full view.** If another window covers it, or it moves or changes while a question is open,
   nothing is sent and Vayun looks again.
 - **The local search and its repeated clicks stay.** They [look at pictures alone](local-model.md), also without this
-  setting. You switch them on when you start Vayun.
+  setting. The search is on when the files of its model are on this PC. The repeated clicks need a switch when you
+  start Vayun.
 
 Vayun still uses the names of running apps, the titles of windows and the Start menu to find the app you name.
 [What was checked](../qa/windows-runtime/visible-pixels.md) lists each rule.

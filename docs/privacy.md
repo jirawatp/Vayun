@@ -452,14 +452,13 @@ earlier turns never go with it. The client that asked gets step titles and the
 answer or summary. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns these MCP tasks off,
 and Vayun then gives that as the reason. In Private mode the provider also gets the name of the app you picked.
 
-After a finished task in the personal bar, a separate
-approval can send the latest request and its summary with a new typed
-question to the same hosted provider and model, including Qwen Omni.
-These fields can contain text from the earlier task. The worker holds
-one digest in memory to check them against its completed task. It does
-not grant access to earlier images, notes, input permissions or action
-history. The new turn keeps the mode of the finished one and has the
-limits of that mode. A changed worker or an interrupted task requires a fresh request.
+After a task in the personal bar, also one that you stopped or that failed, a separate
+approval can send its request and summary with a new typed
+question to the hosted provider and model you saved, including Qwen Omni.
+These fields can contain text from the earlier task. Up to seven requests before it and
+the titles of the steps that ran [can go along](#bar-conversation), and the question says so. It does
+not grant access to earlier images, notes, window text or input permissions. The new turn has the
+limits of its mode. If you changed the model since, the question names the one that had the conversation.
 
 The [directed background option](rust-migration.md#directed-background-input-on-windows)
 can capture a covered window. A silent MCP client can receive approved images
@@ -799,8 +798,9 @@ the built-in provider list, except for the address of your own server.
 In Act up to 40 requests may incur charges. Each includes instructions, the
 model, the goal and up to 12 recent actions with brief results. This can include
 typed text, keys, coordinates, app names, a window number, dimensions and
-foreground status. Captures stay local. This planner receives no image,
-OCR output or accessibility tree. It disables redirects and automatic
+foreground status. In the compatibility build captures stay local, and this planner receives no image,
+OCR output or accessibility tree. In the build without Python it gets
+[pictures or the text of the window](#window-pictures-for-hosted-models) you approved. It disables redirects and automatic
 retries, and goes through [your proxy](#a-proxy-between-this-pc-and-a-hosted-service)
 if one is set. OpenAI requests set `store` to false. Provider policies
 still apply. A list of running app names goes to the provider only after
@@ -1032,8 +1032,7 @@ from the bar asks before sending text to the selected Ollama or LM Studio
 service on this PC. Review the provider, model, selected note count
 and any previous request and summary. The service can keep or forward
 the text. A correction or resume asks again. Stopping cannot recall a
-request already sent. If the previous worker or task changes, start
-a new request without that context. The planner receives no picture
+request already sent. The planner receives no picture
 or audio from the desktop. It may ask for one look at an app. If you
 allow it, the service gets the [text of that window](#text-of-a-window-for-models-without-pictures) once,
 or a short caption with `VAYUN_WINDOW_CONTROLS=0`. It shows a text
@@ -1095,7 +1094,7 @@ the updated request, any prior request and summary, and up to 12 recent
 actions. Act history can contain typed text. A pending action is discarded
 and any new window read needs separate permission. A change cannot grant
 input permission or reuse a previous image. This adds no stored file,
-destination or device access. Private tasks and MCP do not use this route.
+destination or device access.
 
 Choosing **My language** adds a fixed
 instruction naming your preferred answer language to the model
@@ -1151,6 +1150,7 @@ your new goal. This goes to the same local service. The two prior text
 fields can contain sensitive information. The new turn sends no previous
 images, window text, notes or permission.
 
+<a id="bar-conversation"></a>
 The bar's worker keeps the last conversation in memory so that a later
 request can go on from all of it. It keeps each request, how it ended, its
 mode and the title and app of each step that ran, or that you did in a guide, for up to eight requests:

@@ -61,7 +61,8 @@ The app without Python keeps the same limits, with these differences.
   fields and with known kinds of keys taken out. Text recognized in a picture is not sent under `tree`. With **Visible
   pixels only** on, no control is asked for its text, so only `image` works.
 * If you say no to a read, the model hears that and answers from what it has. No to the first question stops the task.
-* Your mouse or keyboard always pauses this task, whatever the setting for that says.
+* In Act your mouse or keyboard always pauses this task, whatever the setting for that says. It does not pause a Guide
+  or a Dry run, as with every other task.
 * After you stop a task, only a restart of Vayun allows a new one. The same is true if the worker was replaced, for
   example because you chose another model.
 * Voice conversations and dictation are off while the variable is set.
