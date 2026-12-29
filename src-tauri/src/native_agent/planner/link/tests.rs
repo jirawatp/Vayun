@@ -151,6 +151,37 @@ fn only_the_connection_stays_after_a_task() {
     assert!(tally::take(&counted).all_ended());
 }
 
+/// While the question of a follow-up is open, a driver is ready and the last connection waits. Both go at once, not
+/// with the worker, and the follow-up was never sent.
+#[test]
+fn a_stop_and_private_mode_let_go_of_the_driver_and_the_connection_that_wait() {
+    for end in [
+        json!({"type":"stop","task":"t"}),
+        json!({"type":"private_mode","on":true}),
+    ] {
+        let counted = tally::begin();
+        let (port, server) = keep(vec![stay(json!({"done":"Four"}))]);
+        let mut bar = Bar::new(&launch(LOCAL.0, LOCAL.1, port));
+        bar.told(ONE, None);
+        bar.asks(TWO, Some((ONE, "Four")));
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let limit = Instant::now() + WAIT;
+            while !done() {
+                assert!(Instant::now() < limit, "{what} {end}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait("a driver for each question", &|| counted.lock().unwrap().starts() == 2);
+        assert!(!server.is_finished(), "the connection waits");
+        bar.send(end.clone());
+        wait("the connection stays open", &|| server.is_finished());
+        assert!(tally::take(&counted).all_ended(), "{end}");
+        assert_eq!(server.join().unwrap().used(), [0]);
+        drop(bar);
+        tally::join(None);
+    }
+}
+
 #[test]
 fn a_new_conversation_a_stop_and_a_failure_begin_with_a_new_connection() {
     let four = || stay(json!({"done":"Four"}));
