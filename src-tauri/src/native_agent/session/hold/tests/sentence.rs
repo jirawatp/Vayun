@@ -10,9 +10,8 @@ thread_local! {
     static WARMED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn warm(_: Door, _: &Arc<AtomicBool>) -> Option<Desktop> {
+fn warm(_: &mut Option<Desktop>, _: Door, _: Side) {
     WARMED.set(WARMED.get() + 1);
-    None
 }
 
 fn request(text: &str, mode: &str) -> Value {
@@ -455,27 +454,35 @@ fn a_worker_that_cannot_hear_a_sentence_leaves_the_request_to_its_end() {
 }
 
 #[test]
-fn only_the_driver_of_an_ordinary_task_is_made_ready() {
-    for (args, mode, count) in [
-        (&["--local-visual"][..], "act", 1),
-        (&["--local-act"], "act", 1),
-        (&["--local-preview"], "guide", 0),
-        (&["--local-dry"], "dry", 0),
+fn the_driver_of_a_task_is_made_ready_once_its_question_is_asked_or_its_sentence_begins() {
+    for (args, mode) in [
+        (&["--local-visual"][..], "act"),
+        (&["--local-act"], "act"),
+        (&["--local-preview"], "guide"),
+        (&["--local-dry"], "dry"),
     ] {
         WARMED.set(0);
         let mut check = Check::new(args);
         check.engine.warm = warm;
         check.send(request(FIRST, mode));
-        assert_eq!(WARMED.get(), 0, "a request that comes whole asks first");
+        assert_eq!(kinds(&check.take()).last(), Some(&"confirm"));
+        assert_eq!(WARMED.get(), 1, "{args:?}");
+        WARMED.set(0);
         let mut check = Check::new(args);
         check.engine.warm = warm;
         let _heard = check.listen(false, false);
         check.send(early(mode));
         assert_eq!(kinds(&check.take()), ["thinking", "task_model"]);
-        assert_eq!(WARMED.get(), count, "{args:?}");
+        assert_eq!(WARMED.get(), 1, "{args:?}");
         pass_on(&mut check);
-        assert_eq!(WARMED.get(), count);
+        assert_eq!(WARMED.get(), 1);
     }
+    // A demo never asks a driver for anything.
+    WARMED.set(0);
+    let mut check = Check::new(&["--fake"]);
+    check.engine.warm = warm;
+    check.send(request(FIRST, "act"));
+    assert!(check.engine.task.is_some() && WARMED.get() == 0);
 }
 
 /// Background mode is known from the first words on, also for one that goes on from the last request.

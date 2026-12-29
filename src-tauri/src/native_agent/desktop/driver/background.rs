@@ -3,8 +3,7 @@
 use super::super::protocol::{complete, private_directory};
 use super::super::win32::BackgroundWindow;
 use super::{
-    check_cancel, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Path, Result, Value,
-    MAX_DIMENSION,
+    check_cancel, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Result, Value, MAX_DIMENSION,
 };
 
 const UNVERIFIED: &str = "The approved app and window could not be verified. No image was returned.";
@@ -154,10 +153,6 @@ impl Target {
 }
 
 impl Driver {
-    pub(in super::super) fn connect_background(exe: &Path, cancel: &Arc<AtomicBool>, door: Door) -> Result<Self> {
-        Self::connect_behind(exe, cancel, Access::Background, None, door)
-    }
-
     fn resolve_background(&mut self, app_name: &str, cancel: &Arc<AtomicBool>) -> Result<(Target, String)> {
         let root =
             json!({"session":self.session,"instance":null,"rootWindow":null,"surface":null,"node":null,"capture":null});

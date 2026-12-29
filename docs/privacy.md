@@ -835,11 +835,14 @@ follows no redirects. A server on your computer can still forward or log what it
 MCP Decision settings remain separate and can send screenshots to the selected
 provider as described below.
 
-A read starts the Windows driver on demand. It is a second process of `vayun.exe`. The adapter checks
+The Windows driver is a second process of `vayun.exe`. It starts together with a task, while you read the first
+question. Until you agree it is asked only what it can do: no list of apps, no window title and no picture. The same
+process then does every list, picture and input of that task. It ends when the task does, also with **Stop** or a
+no, and after a minute without commands. A local search or a run of clicks has a driver of its own. After that, and
+after such a minute, the task gets a new one while you read the question about its next picture. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
-a digest and target metadata for revalidation in memory. The worker releases
-the driver after a minute without commands. If `VAYUN_NATIVE_AGENT` is set, all tasks are off.
+a digest and target metadata for revalidation in memory. If `VAYUN_NATIVE_AGENT` is set, all tasks are off.
 
 The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)
 uses the same driver to sample an approved foreground window

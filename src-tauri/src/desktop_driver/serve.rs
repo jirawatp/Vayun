@@ -209,12 +209,12 @@ impl<W: Write> Host<W> {
     /// Everything the request held is released by now. The client may send
     /// its next request as soon as it sees the line, so the slot is freed first.
     fn publish(&self, id: u64, outcome: Result<Value>) {
-        let line: Arc<[u8]> = wire::reply(&self.session, id, outcome).into();
+        let line = wire::reply(&self.session, id, outcome);
         let mut gate = lock(&self.gate);
         gate.active = None;
         if let Some(known) = gate.known.iter_mut().find(|known| known.id == id) {
             known.reply = if line.len() <= REMEMBERED_BYTES {
-                Reply::Kept(line.clone())
+                Reply::Kept(line.as_slice().into())
             } else {
                 Reply::Dropped
             };

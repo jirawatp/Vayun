@@ -353,6 +353,7 @@ impl Monitor {
             .into_iter()
             .chain(engine.approval_timeout())
             .chain(engine.gate_timeout())
+            .chain(engine.spare_timeout(RETIRE))
             .min()
     }
 
@@ -384,6 +385,7 @@ impl Monitor {
         if engine.has_driver() && !engine.walking() && self.last_command.elapsed() >= RETIRE {
             engine.retire_driver();
         }
+        engine.end_old_spare(RETIRE);
         let now = Instant::now();
         let adrift = engine.adrift();
         engine.expire_approval(now);

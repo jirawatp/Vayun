@@ -224,6 +224,7 @@ fn the_three_directory_queries_are_exact() {
     let query = |query: Value| json!({"operation": operation, "target": nothing(), "query": query});
     for (good, kind) in [
         (json!({"kind": "applications"}), "applications"),
+        (json!({"kind": "applications", "soon": true}), "applications"),
         (json!({"kind": "applications", "windowTitle": "Draft"}), "applications"),
         (
             json!({"kind": "windowCatalogue", "appName": "notes"}),
@@ -239,6 +240,11 @@ fn the_three_directory_queries_are_exact() {
         ),
         (
             json!({"kind": "applications", "windowTitle": null}),
+            Code::InvalidRequest,
+        ),
+        (json!({"kind": "applications", "soon": 1}), Code::InvalidRequest),
+        (
+            json!({"kind": "applications", "windowTitle": "Draft", "soon": true}),
             Code::InvalidRequest,
         ),
         (

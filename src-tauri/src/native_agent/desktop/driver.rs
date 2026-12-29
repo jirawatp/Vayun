@@ -28,7 +28,11 @@ mod elements;
 #[cfg(test)]
 pub(super) mod joined;
 mod screen;
+mod spare;
+#[cfg(test)]
+pub(crate) mod tally;
 pub(super) use directed::{Directed, Pin};
+pub(super) use spare::Spare;
 
 const UNAVAILABLE: &str = "The Windows desktop driver could not be started.";
 const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
@@ -45,6 +49,8 @@ const BLOCKED: &str = "Window, focus or input state changed before dispatch. No 
 // Windows remembered per driver session.
 const KNOWN: usize = 32;
 const MAX_LINE: usize = 12 * 1024 * 1024;
+/// As much as one look at the pipe can bring. A picture is more than a megabyte.
+const PIPE: usize = 64 * 1024;
 const TIMEOUT_MS: u64 = 6_000;
 
 /// Lifetime of one consent. Keep the same bound through resolution, begin,
@@ -120,8 +126,8 @@ struct Packet {
     deadline: Instant,
 }
 
-// Keep ordinary Drive responses on the existing strict parser. Only the
-// dedicated input-disabled picker can pass a bounded line for typed decoding.
+// Keep ordinary responses on the existing strict parser. Only the answer to a
+// request for the names of running apps is a bounded line for typed decoding.
 enum Incoming {
     Frame(Value),
     Picker(Vec<u8>),
@@ -133,7 +139,7 @@ enum Response {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(super) enum Access {
     // Neither the picker nor the connection benchmark captures pixels.
     Metadata,
     Background,
@@ -148,6 +154,14 @@ enum Access {
 }
 
 impl Access {
+    /// The driver of a worker that keeps it for its task.
+    pub(super) fn start(self, exe: &Path, cancelled: &Arc<AtomicBool>, door: Door) -> Result<Driver> {
+        match self {
+            Self::Directed => Driver::connect_directed(exe, cancelled, door),
+            _ => Driver::connect_behind(exe, cancelled, self, None, door),
+        }
+    }
+
     // Only these two can resolve a covered window.
     fn window_only(self) -> bool {
         matches!(self, Self::Background | Self::Directed)
@@ -254,6 +268,20 @@ fn locator_write_permits(session: &str, approved: bool, method: &str, params: &V
         "finish" => params.as_object().is_some_and(|obj| obj.len() == 1) && token(&params["operation"]).is_ok(),
         _ => false,
     }
+}
+
+/// What names no window.
+fn directory(session: &str) -> Value {
+    json!({"session":session, "instance":null, "rootWindow":null, "surface":null, "node":null, "capture":null})
+}
+
+/// `soon`: a task that is about to start waits for them. It can do without a name that takes long.
+fn names_query(session: &str, operation: &str, soon: bool) -> Value {
+    let mut query = json!({"kind":"applications"});
+    if soon {
+        query["soon"] = json!(true);
+    }
+    json!({"operation":operation, "target":directory(session), "query":query})
 }
 
 fn single_left(intent: &Value, session: &str) -> bool {
@@ -365,12 +393,17 @@ pub(super) struct Driver {
     process: Child,
     /// The last request got no answer, so nobody knows how far it went.
     unanswered: bool,
+    /// The request under way is for the names of running apps.
+    naming: Arc<AtomicBool>,
     requests: SyncSender<Packet>,
     replies: Receiver<Result<Incoming>>,
     aborted: Arc<AtomicBool>,
     session: String,
     id: u64,
     pub(super) retired: bool,
+    /// It was asked for more than the names of running apps.
+    #[cfg(test)]
+    pub(super) looked: bool,
     // What this session bound while a window's title was its own. The driver
     // keeps the tokens of a handle, so they tell equal titles apart later.
     known: Vec<((usize, u32), Value)>,
@@ -429,8 +462,8 @@ fn parse_frame(line: &[u8]) -> Result<Option<Value>> {
     Ok((!notice).then_some(frame))
 }
 
-fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, picker: bool) {
-    let mut stream = BufReader::new(output);
+fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, naming: &AtomicBool) {
+    let mut stream = BufReader::with_capacity(PIPE, output);
     loop {
         let mut line = Vec::new();
         let complete = stream
@@ -442,7 +475,7 @@ fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, picker: b
             let _ = replies.try_send(Err(INVALID));
             return;
         }
-        let incoming = if picker {
+        let incoming = if naming.load(Ordering::Acquire) {
             Incoming::Picker(line)
         } else {
             match parse_frame(&line) {
@@ -505,14 +538,20 @@ impl Driver {
         result
     }
 
-    pub(super) fn start_behind(exe: &Path, cancelled: &Arc<AtomicBool>, door: Door) -> Result<Self> {
-        Self::connect_behind(exe, cancelled, Access::Foreground, None, door)
-    }
-
     /// For tests that also read the controls of a window.
     #[cfg(test)]
     pub(super) fn start(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
-        Self::start_behind(exe, cancelled, Door::Open)
+        Access::Foreground.start(exe, cancelled, Door::Open)
+    }
+
+    /// It is up and answers. False after a crash, a refusal or a stop in the middle of a request.
+    pub(super) fn works(&self) -> bool {
+        !self.retired
+    }
+
+    /// Its last request got an answer, if only to its cancellation.
+    pub(super) fn answers(&self) -> bool {
+        !self.unanswered
     }
 
     pub(super) fn start_locator(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
@@ -627,21 +666,27 @@ impl Driver {
         let mut command = driver_command(exe, dir);
         check_cancel(cancelled)?;
         let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
+        #[cfg(test)]
+        tally::start(access, child.id());
         let job = crate::child_job::attach_or_stop(&mut child).map_err(|_| UNAVAILABLE)?;
         let input = child.stdin.take().ok_or(UNAVAILABLE)?;
         let output = child.stdout.take().ok_or(UNAVAILABLE)?;
+        #[cfg(test)]
+        let output = tally::Counted::new(output);
         let (requests, queue) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::sync_channel(1);
         let failures = tx.clone();
         let aborted = Arc::new(AtomicBool::new(false));
         let writer_aborted = aborted.clone();
+        let naming = Arc::new(AtomicBool::new(false));
+        let names = naming.clone();
         thread::Builder::new()
             .name("desktop-driver-in".into())
             .spawn(move || write_loop(input, queue, failures, &writer_aborted))
             .map_err(|_| UNAVAILABLE)?;
         thread::Builder::new()
             .name("desktop-driver-out".into())
-            .spawn(move || read_loop(output, tx, access == Access::Metadata && until.is_some()))
+            .spawn(move || read_loop(output, tx, &names))
             .map_err(|_| UNAVAILABLE)?;
         let mut driver = Self {
             access,
@@ -654,12 +699,15 @@ impl Driver {
             job: Some(job),
             process: child,
             unanswered: false,
+            naming,
             requests,
             replies,
             aborted,
             session: String::new(),
             id: 0,
             retired: false,
+            #[cfg(test)]
+            looked: false,
             known: Vec::new(),
         };
         let hello = driver.call("hello", greeting(access.allows_input(), door), None, cancelled)?;
@@ -673,29 +721,44 @@ impl Driver {
         Ok(driver)
     }
 
-    /// Dedicated, short-lived read session for the Private mode picker and a task's first look.
-    /// Unlike a Drive command it has no input capability, target or capture.
+    /// Dedicated, short-lived read session for the Private mode picker. It has no input capability, target or
+    /// capture.
     pub(super) fn running_applications(
         exe: &Path,
         budget: Duration,
         cancelled: &Arc<AtomicBool>,
     ) -> Result<Vec<String>> {
         let until = Instant::now() + budget;
-        let mut driver = Self::connect_until(exe, cancelled, Access::Metadata, Some(until))?;
-        let target = json!({"session": driver.session, "instance":null, "rootWindow":null,
-            "surface":null, "node":null, "capture":null});
-        let operation = driver.begin(&target, None, cancelled)?;
-        let reply = driver.request(
-            "inspect",
-            json!({"operation":operation, "target":target, "query":{"kind":"applications"}}),
-            None,
-            cancelled,
-        )?;
-        driver.finish(&operation, cancelled)?;
-        match reply {
-            Response::Names(names) => Ok(names),
-            Response::Result(_) => Err(INVALID),
+        Self::connect_until(exe, cancelled, Access::Metadata, Some(until))?.names(until, false, cancelled)
+    }
+
+    /// The names of the running apps and nothing else: no title, window or picture. Only this call may ask for them,
+    /// whatever else the connection may do.
+    pub(super) fn names(&mut self, until: Instant, soon: bool, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+        if self.access.pinned_foreground() || self.scope.is_some() {
+            return Err(INVALID);
         }
+        self.until = Some(until);
+        let target = self.directory();
+        let names = self.begin(&target, None, cancelled).and_then(|operation| {
+            let params = names_query(&self.session, &operation, soon);
+            self.naming.store(true, Ordering::Release);
+            let reply = self.request("inspect", params, None, cancelled);
+            self.naming.store(false, Ordering::Release);
+            let reply = reply?;
+            self.finish(&operation, cancelled)?;
+            match reply {
+                Response::Names(names) => Ok(names),
+                Response::Result(_) => Err(INVALID),
+            }
+        });
+        self.until = None;
+        names
+    }
+
+    /// No window: the list of them.
+    fn directory(&self) -> Value {
+        directory(&self.session)
     }
 
     /// The titles of one app's windows, to find them in the list that Windows
@@ -704,8 +767,7 @@ impl Driver {
         if self.access != Access::Foreground || !super::activate::app_name(app) {
             return Err(INVALID);
         }
-        let target = json!({"session": self.session, "instance":null, "rootWindow":null,
-            "surface":null, "node":null, "capture":null});
+        let target = self.directory();
         let operation = self.begin(&target, None, cancel)?;
         let reply = self.call(
             "inspect",
@@ -719,8 +781,7 @@ impl Driver {
     }
 
     pub(super) fn empty_read(&mut self, cancel: &Arc<AtomicBool>) -> Result<()> {
-        let target = json!({"session": self.session, "instance":null, "rootWindow":null,
-            "surface":null, "node":null, "capture":null});
+        let target = self.directory();
         let operation = self.begin(&target, None, cancel)?;
         self.finish(&operation, cancel)
     }
@@ -790,7 +851,13 @@ impl Driver {
         self.unanswered = false;
         check_cancel(cancel)?;
         let hello = method == "hello";
-        if self.access == Access::Background && !background::permits(method, &params) {
+        let names = self.naming.load(Ordering::Acquire)
+            && params["operation"].as_str().is_some_and(|operation| {
+                [false, true]
+                    .map(|soon| names_query(&self.session, operation, soon))
+                    .contains(&params)
+            });
+        if self.access == Access::Background && !names && !background::permits(method, &params) {
             return Err(INVALID);
         }
         if self.access.locator()
@@ -809,6 +876,7 @@ impl Driver {
             }
         }
         if self.access == Access::Directed
+            && !names
             && !directed::permits(&self.session, self.click_contract, method, &params, guard.as_ref())
         {
             return Err(INVALID);
@@ -849,7 +917,7 @@ impl Driver {
         };
         // Background reads have no stream lease. Pin the approved input
         // tick across native lookup, queueing and the final pipe write.
-        let background_tick = if self.access.window_only() {
+        let background_tick = if self.access.window_only() && !hello {
             super::super::input_monitor::before_dispatch()?;
             // A look may go on while the hand moves off the button, an input not.
             let moving = guard.is_none() && super::super::input_monitor::hands_may_move();
@@ -886,6 +954,11 @@ impl Driver {
             return Err(INVALID);
         }
         line.push(b'\n');
+        #[cfg(test)]
+        {
+            tally::sent(method, &request["params"], line.len());
+            self.looked |= !names && !matches!(method, "hello" | "begin" | "finish");
+        }
         let mut motion = match &guard {
             Some(WriteGuard::Foreground(g)) => g.motion,
             _ => None,
@@ -899,6 +972,7 @@ impl Driver {
                 cancel: Some(cancel.clone()),
                 deadline,
             })
+            .inspect_err(|_| self.unanswered = true)
             .map_err(|_| UNAVAILABLE)?;
         let mut response = loop {
             if cancel.load(Ordering::Acquire)
@@ -933,7 +1007,7 @@ impl Driver {
             match self.replies.recv_timeout(Duration::from_millis(15)) {
                 Ok(reply) => match reply.inspect_err(|_| self.unanswered = true)? {
                     Incoming::Frame(value) => break value,
-                    Incoming::Picker(bytes) if self.until.is_some() && method == "inspect" => {
+                    Incoming::Picker(bytes) if names => {
                         let names =
                             crate::running_apps::picker::decode(&bytes, id, &self.session).map_err(|_| INVALID)?;
                         let Some(names) = names else { continue };
@@ -943,14 +1017,17 @@ impl Driver {
                         }
                         return Ok(Response::Names(names));
                     }
-                    Incoming::Picker(bytes) if self.until.is_some() => {
+                    // Something the driver said unasked, before the reader knew that the names were there.
+                    Incoming::Picker(bytes) => {
                         if let Some(value) = parse_frame(&bytes)? {
                             break value;
                         }
                     }
-                    Incoming::Picker(_) => return Err(INVALID),
                 },
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    #[cfg(test)]
+                    tally::idle("reply");
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     self.unanswered = true;
                     return Err(UNAVAILABLE);
@@ -1057,8 +1134,7 @@ impl Driver {
         } else if self.access != Access::Foreground {
             return Err(INVALID);
         }
-        let target = json!({"session": self.session, "instance":null, "rootWindow":null,
-            "surface":null, "node":null, "capture":null});
+        let target = self.directory();
         let operation = self.begin(&target, None, cancel)?;
         let params = |query| json!({"operation": operation, "target": target, "query": query});
         // These two narrow queries avoid the driver's UIA supplement to a
@@ -1561,7 +1637,7 @@ mod tests {
         let data = "{\"version\":6,\"id\":2,\"session\":\"s\",\"result\":{\"session\":\"s\",\
                     \"kind\":\"applications\",\"platform\":\"windows\",\"applications\":[],\"stopReasons\":[]}}\n";
         let input = format!("{notice}{data}{{");
-        read_loop(input.as_bytes(), tx, true);
+        read_loop(input.as_bytes(), tx, &AtomicBool::new(true));
         for expected in [None, Some(Vec::new())] {
             let Incoming::Picker(bytes) = rx.try_recv().unwrap().unwrap() else {
                 panic!("picker lines must reach the typed validator");
@@ -1575,12 +1651,37 @@ mod tests {
     fn a_pointer_notice_is_not_a_reply_and_a_truncated_line_is_invalid() {
         let (tx, rx) = mpsc::sync_channel(2);
         let input = b"{\"visualPointer\":{}}\n{\"id\":8}\r\n{\"id\":9}";
-        read_loop(input.as_slice(), tx, false);
+        read_loop(input.as_slice(), tx, &AtomicBool::new(false));
         let Incoming::Frame(frame) = rx.try_recv().unwrap().unwrap() else {
             panic!("a normal driver returned an unparsed line");
         };
         assert_eq!(frame, json!({"id":8}));
         assert!(rx.try_recv().unwrap().is_err());
+    }
+
+    /// The pipe never gives more than its own buffer holds.
+    struct Pipe<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+
+    impl Read for Pipe<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            let size = into.len().min(64 * 1024);
+            self.0.read(&mut into[..size])
+        }
+    }
+
+    #[test]
+    fn a_picture_takes_few_looks_at_the_pipe() {
+        let png = "x".repeat(1_300_000);
+        let line = format!("{}\n", json!({"id":8, "png":png}));
+        let (reads, (tx, rx)) = (std::cell::Cell::new(0), mpsc::sync_channel(2));
+        read_loop(Pipe(line.as_bytes(), &reads), tx, &AtomicBool::new(false));
+        let Incoming::Frame(frame) = rx.try_recv().unwrap().unwrap() else {
+            panic!("a normal driver returned an unparsed line");
+        };
+        assert_eq!(frame["png"], png);
+        // The last one finds the end. With a small buffer there were 160.
+        assert_eq!(reads.get(), 21);
     }
 
     /// A child that waits for its input, in the job of a driver.
@@ -1604,12 +1705,14 @@ mod tests {
             job: Some(crate::child_job::attach_or_stop(&mut process).unwrap()),
             process,
             unanswered: false,
+            naming: Arc::default(),
             requests,
             replies,
             aborted: Arc::default(),
             session: "s".into(),
             id: 0,
             retired: false,
+            looked: false,
             known: Vec::new(),
         };
         (driver, queue, sender, input)
