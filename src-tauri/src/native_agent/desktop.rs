@@ -363,9 +363,15 @@ impl Desktop {
     }
 
     /// The names of the running apps for a task that starts, or why there are none. Its driver goes on with the task.
+    /// `whole`: also the names that take long, which may be some seconds.
     #[cfg(windows)]
-    pub(super) fn names_at_start(&mut self, side: Side, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
-        self.names(side, true, cancelled)
+    pub(super) fn names_at_start(
+        &mut self,
+        side: Side,
+        whole: bool,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<String>> {
+        self.names(side, !whole, Duration::from_secs(5), cancelled)
     }
 
     /// The start of a driver that nobody has used yet.
@@ -966,15 +972,16 @@ impl Desktop {
     }
 
     /// What the running apps are called, from the driver that this task keeps. `soon`: the task is about to start.
-    fn names(&mut self, side: Side, soon: bool, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+    fn names(
+        &mut self,
+        side: Side,
+        soon: bool,
+        budget: Duration,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<String>> {
         if self.shared.is_some() {
             return Err(super::private_drive::REFUSAL);
         }
-        let budget = if soon {
-            Duration::from_secs(5)
-        } else {
-            crate::running_apps::TIMEOUT
-        };
         let until = Instant::now() + budget;
         let names = self
             .open_driver(cancelled, side.access())?

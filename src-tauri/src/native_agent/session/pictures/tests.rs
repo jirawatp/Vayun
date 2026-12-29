@@ -77,7 +77,7 @@ impl Case {
         });
         let mut engine = Engine::new(config, emit);
         engine.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
-        engine.running_apps = |_, _, _| Err("no list in this test");
+        engine.running_apps = |_, _, _, _| Err("no list in this test");
         engine.key_available = |_| true;
         if bar {
             engine.local_bar = Some(Arc::new(|_| false));

@@ -119,7 +119,7 @@ mod tests {
             let desktop = engine.desktop.as_mut().unwrap();
             // The first step takes it over.
             input_monitor::arm_for_test();
-            assert!(desktop.names_at_start(Side::Front, &Arc::default()).is_ok());
+            assert!(desktop.names_at_start(Side::Front, false, &Arc::default()).is_ok());
             assert!(engine.has_driver());
             engine.accept(end.clone(), &Arc::default());
             assert!(engine.task.is_none() && !engine.has_driver(), "{end}");

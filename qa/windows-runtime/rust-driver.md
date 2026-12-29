@@ -46,6 +46,8 @@ There is one Windows app, and it holds no code for the C# driver.
 - When it starts, it asks the shell for the name of a program that does not
   exist, so that the shell is ready for the real names. The list before a task
   waits 180 ms for such names, the one of the picker in Settings 2.5 seconds.
+  If the request names an app of the short list, the app asks for the long one
+  too: the app that is meant can be the one without a name.
 - Between two pictures it keeps the graphics device and the memory for the
   pixels. After 10 seconds without a picture it gives both back. A failure that
   can be the device's own ends them at once.

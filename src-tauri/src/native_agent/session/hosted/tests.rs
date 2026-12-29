@@ -459,10 +459,10 @@ fn every_worker_that_uses_the_window_in_front_waits_for_the_overlay() {
 #[cfg(windows)]
 #[test]
 fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_consent() {
-    fn running(_: &mut Desktop, _: Side, _: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
+    fn running(_: &mut Desktop, _: Side, _: bool, _: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
         Ok(vec!["Secret Diary".into(), "Notes".into()])
     }
-    fn paused(_: &mut Desktop, _: Side, stop: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
+    fn paused(_: &mut Desktop, _: Side, _: bool, stop: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
         stop.store(true, Ordering::Release);
         Ok(vec!["Notes".into()])
     }
@@ -475,7 +475,7 @@ fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_cons
     for (marker, mode) in workers() {
         let events = Events::default();
         let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
-        e.running_apps = |_, _, _| panic!("nothing is listed before the model is approved");
+        e.running_apps = |_, _, _, _| panic!("nothing is listed before the model is approved");
         e.accept(start(mode), &token());
         let ask = asked(&events);
         let answer = json!({"dir":"command","type":"answer","task":"t","id":ask["id"],"allow":true});
@@ -504,5 +504,30 @@ fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_cons
         e.running_apps = paused;
         run(&mut e, answer);
         assert!(events.take().iter().all(|event| event["type"] != "confirm"));
+    }
+}
+
+/// The shell can be slow to name a store app, and until then the list has its id.
+#[cfg(windows)]
+#[test]
+fn a_name_that_comes_late_does_not_turn_the_request_to_another_app() {
+    for (marker, mode) in workers() {
+        let events = Events::default();
+        let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
+        let mut command = start(mode);
+        command["text"] = json!("Export from Notes Pro");
+        e.accept(command, &token());
+        e.key_available = |_| true;
+        e.running_apps = |_, _, whole, _| {
+            let second = if whole { "Notes Pro" } else { "Vendor.NotesPro!App" };
+            Ok(vec!["Notes".into(), second.into()])
+        };
+        let command = json!({"dir":"command","type":"answer","task":"t","id":asked(&events)["id"],"allow":true});
+        let cancelled = token();
+        input_monitor::Monitor::new(&e.invocation)
+            .accept(&mut e, crate::native_agent::Message { command, cancelled });
+        let last = events.take().pop().unwrap();
+        let question = last["question"].as_str().unwrap();
+        assert!(question.starts_with("Capture Notes Pro for this step?"), "{question}");
     }
 }

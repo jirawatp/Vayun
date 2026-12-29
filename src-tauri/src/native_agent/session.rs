@@ -94,8 +94,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The third says whether to wait for names that take long.
 #[cfg(windows)]
-type RunningApps = fn(&mut Desktop, Side, &Arc<AtomicBool>) -> Result<Vec<String>, &'static str>;
+type RunningApps = fn(&mut Desktop, Side, bool, &Arc<AtomicBool>) -> Result<Vec<String>, &'static str>;
 
 const CAUTION: &str = "Potentially sensitive action. ";
 
@@ -1860,8 +1861,12 @@ impl<F: Fn(String)> Engine<F> {
             // The names are compared with the request here and dropped. Without them the model proposes its read.
             let side = self.side();
             let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
-            if let Ok(running) = (self.running_apps)(desktop, side, cancelled) {
-                planner.look_first(&running);
+            let list = self.running_apps;
+            let mut names = |whole| list(desktop, side, whole, cancelled).unwrap_or_default();
+            // Of "Notes" and "Notes Pro" the second can be the one that still has no name. So a match has to be
+            // one in the whole list too.
+            if planner.look_first(&names(false)) {
+                planner.look_first(&names(true));
             }
             if interrupted(cancelled) {
                 return true;

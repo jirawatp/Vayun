@@ -613,9 +613,11 @@ impl Planner {
             && self.conversation.private_app.is_none()
     }
 
+    /// Whether the request names one of these apps. A read of that one is then proposed first.
     #[cfg(windows)]
-    pub(super) fn look_first(&mut self, running: &[String]) {
+    pub(super) fn look_first(&mut self, running: &[String]) -> bool {
         self.first_app = first_look::named(&self.conversation.goal, running).map(Box::from);
+        self.first_app.is_some()
     }
 
     #[cfg(any(test, windows))]
