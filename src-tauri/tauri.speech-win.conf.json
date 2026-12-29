@@ -1,7 +1,0 @@
-{
-  "bundle": {
-    "resources": {
-      "../build/speech/release/vayun_speech.dll": "bridge/openskydive_bridge/vayun_speech.dll"
-    }
-  }
-}

@@ -7,8 +7,8 @@ $MetadataCommand = (Get-Command -Name Get-VayunCargoNoticeMetadata -CommandType 
 if (!$MetadataCommand.Contains('metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml')) {
     throw 'Not the offline Windows dependency graph.'
 }
-if (!$MetadataCommand.Contains('--features native-runtime,tauri/custom-protocol,mcp-launcher')) {
-    throw 'Native runtime features are missing from the metadata request.'
+if (!$MetadataCommand.Contains("' --features tauri/custom-protocol,mcp-launcher'")) {
+    throw 'The metadata request does not cover the app and its launcher.'
 }
 
 $Temporary = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -140,12 +140,45 @@ try {
         Write-VayunNativeNotices -Root $FixtureRoot -OutFile $RuntimeFile -RuntimeAssets @{}
         throw 'The default Cargo graph was used for the native runtime.'
     } catch {
-        if ($_.Exception.Message -cne 'Missing native runtime features in the Cargo notice graph.') { throw }
+        if ($_.Exception.Message -cne 'Missing the MCP launcher in the Cargo notice graph.') { throw }
     }
     if ($Count.Native -ne 1 -or [IO.File]::Exists($RuntimeFile)) { throw 'Incorrect native graph selection.' }
-    $FakeGraph['resolve']['nodes'][0]['features'] = @('native-runtime', 'native-drive', 'mcp-launcher')
+
+    # The crates of the agent and the voice, linked one after the other. The
+    # graph is refused until the last of them is a normal dependency.
+    $RuntimeGraph = ConvertFrom-VayunNoticeJson (@{
+        workspace_members = @('desktop')
+        packages = @(@{ id = 'desktop'; manifest_path = $FakeGraph['packages'][0]['manifest_path'] })
+        resolve = @{ nodes = @(@{ id = 'desktop'; features = @('mcp-launcher'); deps = @() }) }
+    } | ConvertTo-Json -Depth 6)
+    $OldGraph = $FakeGraph
+    $FakeGraph = $RuntimeGraph
+    $Deps = @()
+    foreach ($Name in 'vayun-realtime', 'vayun-speech', 'vayun-vision', 'vayun-voice-session') {
+        try {
+            [void]@(Get-VayunRustNoticePackages $FixtureRoot @{} -NativeRuntime)
+            throw 'A notice graph without the native crates was accepted.'
+        } catch {
+            if ($_.Exception.Message -cne "Missing $Name in the Cargo notice graph.") { throw }
+        }
+        Set-VayunNoticeFixture "$Name/Cargo.toml" '[package]'
+        $RuntimeGraph['packages'] += @{ id = $Name; name = $Name; version = '0.1.0'
+            license = 'MIT'; authors = @(); manifest_path = [IO.Path]::Combine($FixtureRoot, $Name, 'Cargo.toml') }
+        $RuntimeGraph['resolve']['nodes'] += @{ id = $Name; deps = @() }
+        # A crate that only the tests need brings nothing into the app.
+        $RuntimeGraph['resolve']['nodes'][0]['deps'] = @($Deps + @{ pkg = $Name; dep_kinds = @(@{ kind = 'dev' }) })
+        try {
+            [void]@(Get-VayunRustNoticePackages $FixtureRoot @{} -NativeRuntime)
+            throw 'A test dependency was taken for a linked crate.'
+        } catch {
+            if ($_.Exception.Message -cne "Missing $Name in the Cargo notice graph.") { throw }
+        }
+        $Deps += @{ pkg = $Name; dep_kinds = @(@{ kind = $null }) }
+        $RuntimeGraph['resolve']['nodes'][0]['deps'] = $Deps
+    }
     $Linked = @(Get-VayunRustNoticePackages $FixtureRoot @{} -NativeRuntime)
-    if ($Count.Native -ne 2 -or $Linked.Count -ne 3) { throw 'The runtime graph was not read.' }
+    if ($Count.Native -ne 10 -or $Linked.Count -ne 4) { throw 'The runtime graph was not read.' }
+    $FakeGraph = $OldGraph
 
     Set-VayunNoticeFixture 'scripts/license-overrides.json' '{"cargo":{"alpha 1.3":"MIT"},"npm":{}}'
     Assert-VayunNoticeFailure @('alpha 1.2: no licence identifier', '@scope/lib 2: no licence identifier')

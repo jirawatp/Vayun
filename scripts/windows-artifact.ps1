@@ -1,11 +1,12 @@
 # Shared Windows release checks. Inspect bytes only, never start the executable.
 
-# Names used by the retired interpreter and by both C# programs. The closed
-# inventories refuse any extra file. This list names what must never return.
+# Names used by the retired interpreter, its two Rust libraries and both C#
+# programs. The closed inventories refuse any extra file. This list names what
+# must never return.
 function Test-VayunRetiredName([string]$Name) {
     return $Name -match '(^|[/\\])(runtime|\.venv|__pycache__|windows-driver|screen-stream-win)([/\\]|$)' -or
         $Name -match 'python|\.py\w*$|\.(zip|cs)$|\.exe\.config$' -or
-        $Name -match '(^|[/\\])(computer-use-|Interop\.)[^/\\]*$|(^|[/\\])vayun-screen-stream\.exe$'
+        $Name -match '(^|[/\\])(computer-use-|Interop\.)[^/\\]*$|(^|[/\\])(vayun-screen-stream\.exe|vayun_(speech|vision)\.dll)$'
 }
 
 # Accept x64 PE32+ machine code only. Every managed program and each C#
@@ -21,7 +22,30 @@ function Assert-VayunNativeImage([byte[]]$Bytes) {
         [BitConverter]::ToUInt64($Bytes, $Offset + 248) -ne 0) { throw 'A managed .NET image cannot be packaged.' }
 }
 
-function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler) {
+# The mode switches of the desktop driver. Only a Windows build has them, and
+# vayun.exe starts itself with each of them.
+$VayunDesktopMarkers = @('--desktop-driver', '--desktop-stream')
+
+# Files, modules and variables that only a program for the retired Python worker
+# or C# driver has to name. No shipped program has a use for any of them.
+$VayunRetiredReferences = @(
+    'python.exe', 'pythonw.exe', 'python312', 'pyvenv.cfg', 'site-packages',
+    'openskydive_bridge/__main__', 'openskydive_bridge.__main__', 'openskydive_bridge.doctor',
+    'openskydive_bridge.runtime_probe', 'openskydive_bridge.voice_models', 'PYTHONUNBUFFERED', 'PYTHONNOUSERSITE',
+    'windows-driver', 'computer-use-driver', 'computer-use-capture', 'computer-use-child-session',
+    'Interop.NativeUIA', 'screen-stream-win', 'vayun-screen-stream', 'vayun_speech.dll', 'vayun_vision.dll'
+)
+
+# What Cargo reports for the desktop program: the release exe itself, without a
+# feature that turns it into the demo, a profiler or a partial test build.
+function Test-VayunDesktopArtifact($Artifact, [string]$Desktop) {
+    return $Artifact.executable -eq $Desktop -and $Artifact.profile.test -eq $false -and
+        $Artifact.features -is [array] -and !@($Artifact.features | Where-Object { $_ -cne 'default' }).Count
+}
+
+# -Desktop marks vayun.exe. It has to hold its own driver, so an app built for
+# the old worker cannot take its place even without one of the names above.
+function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler, [switch]$Desktop) {
     $Bytes = [IO.File]::ReadAllBytes($Path)
     Assert-VayunNativeImage $Bytes
 
@@ -29,6 +53,18 @@ function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler) {
     $Latin = [Text.Encoding]::GetEncoding(28591)
     $Text = $Latin.GetString($Bytes)
     if (!$AllowProfiler -and $Text.Contains('VAYUN_MCP_PROFILE')) { throw 'A profiling binary cannot be packaged.' }
+    foreach ($Marker in $VayunDesktopMarkers) {
+        if ($Desktop -and !$Text.Contains($Marker)) { throw "The app does not hold its desktop driver: $Marker" }
+    }
+    foreach ($Name in $VayunRetiredReferences) {
+        foreach ($Form in $Name, $Name.Replace('/', '\')) {
+            foreach ($Encoding in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
+                if ($Text.IndexOf($Latin.GetString($Encoding.GetBytes($Form)), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    throw "Application refers to the retired Python or C# runtime: $Name"
+                }
+            }
+        }
+    }
     $Checkout = Split-Path -Parent $PSScriptRoot
     foreach ($Prefix in $HOME, $Checkout) {
         if ($Prefix -eq [IO.Path]::GetPathRoot($Prefix)) { continue }

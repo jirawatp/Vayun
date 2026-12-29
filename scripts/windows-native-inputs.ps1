@@ -6,18 +6,12 @@ function Invoke-VayunNativeInputs {
     $Bundler = Join-Path $Root 'node_modules/vite/bin/vite.js'
     Assert-VayunPlainPath $Checker
     Assert-VayunPlainPath $Bundler
-    foreach ($Folder in 'dist', 'build/launcher', 'build/vision', 'build/vision/release',
-            'build/speech', 'build/speech/release') {
+    foreach ($Folder in 'dist', 'build/launcher') {
         $Path = Join-Path $Root $Folder
         if (Test-Path -LiteralPath $Path) { Assert-VayunPlainPath $Path -Directory }
     }
-    foreach ($InputPath in 'build/launcher/vayun-mcp.exe', 'build/vision/release/vayun_vision.dll',
-            'build/speech/release/vayun_speech.dll') {
-        $Path = Join-Path $Root $InputPath
-        if (Test-Path -LiteralPath $Path) { Assert-VayunPlainPath $Path -CargoFile:($Path.EndsWith('.dll')) }
-    }
-    . "$PSScriptRoot\windows-rustflags.ps1"
-    $PreviousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    $Launcher = Join-Path $Root 'build/launcher/vayun-mcp.exe'
+    if (Test-Path -LiteralPath $Launcher) { Assert-VayunPlainPath $Launcher }
     Push-Location -LiteralPath $Root
     try {
         # Local tools only. Do not install packages or run lifecycle hooks.
@@ -28,13 +22,7 @@ function Invoke-VayunNativeInputs {
         Assert-VayunPlainPath (Join-Path $Root 'dist/index.html')
 
         & "$PSScriptRoot\build-windows-mcp.ps1" -Stage -Isolated
-        $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
-        foreach ($Library in 'vision', 'speech') {
-            cargo build --offline --locked --release --jobs 1 --manifest-path "native/$Library/Cargo.toml" --target-dir "build/$Library"
-            if ($LASTEXITCODE) { throw "Windows $Library library build failed." }
-        }
     } finally {
-        $env:CARGO_ENCODED_RUSTFLAGS = $PreviousFlags
         Pop-Location
     }
 }

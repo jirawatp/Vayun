@@ -71,15 +71,11 @@ class WindowsPackage(unittest.TestCase):
                 if target is not None:
                     self.assertNotRegex(f"{source} {target}".lower(), r"python|\.py|\.zip|runtime/|driver|screen-stream", path.name)
 
-    def test_the_overlays_ship_the_rust_libraries_and_the_pinned_speech_pair(self) -> None:
-        speech = runpy.run_path(str(SCRIPTS / "prepare_windows_speech.py"))
-        folder = "bridge/openskydive_bridge"
+    def test_the_overlays_ship_the_launcher_and_the_pinned_speech_pair_and_no_library_of_ours(self) -> None:
         overlays = {
-            "tauri.speech-win.conf.json": {"../build/speech/release/vayun_speech.dll": f"{folder}/vayun_speech.dll"},
-            "tauri.vision-win.conf.json": {"../build/vision/release/vayun_vision.dll": f"{folder}/vayun_vision.dll"},
             "tauri.mcp-win.conf.json": {"../build/launcher/vayun-mcp.exe": "vayun-mcp.exe"},
-            "tauri.speech-libs-win.conf.json": {f"../build/windows-speech/{file}": f"bridge/windows-speech/{file}"
-                                                for file in speech["RETAINED"]},
+            "tauri.speech-libs-win.conf.json": {f"../build/windows-speech/lib/{file}": f"bridge/windows-speech/lib/{file}"
+                                                for file in ("onnxruntime.dll", "sherpa-onnx-c-api.dll")},
         }
         app = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
         installer = (SCRIPTS / "build-exe.ps1").read_text(encoding="utf-8").split("tauri.js bundle --bundles nsis", 1)[1]
@@ -88,12 +84,14 @@ class WindowsPackage(unittest.TestCase):
                 self.assertEqual(resources(name), expected)
                 self.assertIn(f"src-tauri/{name}", app)
                 self.assertIn(f"--config src-tauri/{name}", installer.split("if ($LASTEXITCODE)", 1)[0])
-        for name in ("tauri.conf.json", "tauri.windows.conf.json", "tauri.runtime.conf.json"):
-            self.assertNotIn(".dll", (SCRIPTS.parent / "src-tauri" / name).read_text(encoding="utf-8"))
-        for library in ("vision", "speech"):
-            build = f"cargo build --locked --release --manifest-path native/{library}/Cargo.toml --target-dir build/{library}"
-            self.assertEqual(app.count(build), 1)
-            self.assertLess(app.index(build), app.index("build --no-bundle @Options"))
+        # vayun.exe links the vision and speech crates itself, so no overlay and no script makes a library of them.
+        tauri = SCRIPTS.parent / "src-tauri"
+        self.assertEqual({path.name for path in tauri.glob("tauri.*win*.conf.json")}, {*overlays, "tauri.windows.conf.json"})
+        for path in tauri.glob("tauri*.conf.json"):
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"vayun_(speech|vision)", path.name)
+        for path in SCRIPTS.glob("*.ps1"):
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"native/(vision|speech|\$Library)/Cargo\.toml|build/(vision|speech)\b",
+                                path.name)
 
     def test_the_checkout_holds_no_managed_source_and_no_windows_python_build(self) -> None:
         root = SCRIPTS.parent
@@ -103,51 +101,6 @@ class WindowsPackage(unittest.TestCase):
             self.assertFalse((SCRIPTS / name).exists(), name)
         for folder in ("bridge/native", "native", "src-tauri/src", "src-tauri/windows", "scripts"):
             self.assertEqual([path for path in (root / folder).rglob("*.cs*") if path.suffix in {".cs", ".csproj"}], [])
-
-    def test_probe_stages_both_windows_adapters_beside_one_library(self) -> None:
-        with patch.object(sys, "path", [str(SCRIPTS.parent), *sys.path]):
-            from qa import bench_runtime_probe as bench
-
-        with tempfile.TemporaryDirectory() as folder, patch.object(bench, "ROOT", Path(folder)):
-            root = Path(folder)
-            prefix = "bridge/openskydive_bridge/"
-            source = root / prefix
-            windows = root / "bridge/windows"
-            manifest = root / "qa/windows-python-modules.json"
-            library = root / "build/vision/release/vayun_vision.dll"
-            for directory in (source, windows, manifest.parent, library.parent):
-                directory.mkdir(parents=True)
-            library.write_bytes(b"fixture only")
-            (source / "providers.json").write_text("{}", encoding="utf-8")
-            base = {f"../{prefix}{name}": prefix + name
-                    for name in ("__init__.py", "runtime_probe.py", "pixel_types.py")}
-            adapters = {f"../bridge/windows/{name}": prefix + name for name in ("pixels.py", "same_control.py")}
-            for target in (base | adapters).values():
-                (root / target).write_bytes(b"shared")
-            for target in adapters.values():
-                (windows / Path(target).name).write_bytes(b"windows")
-
-            def stage(label, resources):
-                dest = root / label
-                dest.mkdir()
-                manifest.write_text(json.dumps({"bundle": {"resources": resources}}), encoding="utf-8")
-                bench.stage_candidate(dest)
-                return dest / source.name
-
-            staged = stage("good", base | adapters)
-            self.assertEqual((staged / library.name).read_bytes(), library.read_bytes())
-            for key, target in adapters.items():
-                name = Path(target).name
-                self.assertEqual((staged / name).read_bytes(), b"windows")
-                other = {k: v for k, v in adapters.items() if k != key}
-                with self.assertRaisesRegex(ValueError, "Incomplete Windows vision"):
-                    stage("missing-" + name, base | other)
-                with self.assertRaisesRegex(ValueError, "Bad module"):
-                    stage("wrong-" + name, base | other | {"../" + target: target})
-            for name in ("region_guard.py", "voice_overlap.py", "voice_ledger.py"):
-                stale = prefix + name
-                with self.assertRaisesRegex(ValueError, "Bad module"):
-                    stage("stale-" + name, base | adapters | {"../" + stale: stale})
 
     def test_runtime_dependencies_are_checked_without_the_doctor_entry_point(self) -> None:
         package = ModuleType("openskydive_bridge")
@@ -159,34 +112,6 @@ class WindowsPackage(unittest.TestCase):
             check = runpy.run_path(str(SCRIPTS / "check_left_out.py"))
             self.assertIs(check["WALKED"], probe.WALKED)
             self.assertIs(check["CALL_TIME_PACKAGES"], probe.CALL_TIME_PACKAGES)
-
-    def test_the_lists_of_the_retired_runtime_stay_as_they_were(self) -> None:
-        rules = runpy.run_path(str(SCRIPTS / "prune_runtime.py"))
-        paths = {"DLLs/" + name for name in rules["WINDOWS_TEST_EXTENSIONS"]}
-        paths.update("Lib/site-packages/" + "/".join(parts) for parts in rules["WINDOWS_LINK_LIBRARIES"])
-        self.assertEqual(paths, {
-            "DLLs/_ctypes_test.pyd",
-            "DLLs/_testbuffer.pyd",
-            "DLLs/_testcapi.pyd",
-            "DLLs/_testclinic.pyd",
-            "DLLs/_testconsole.pyd",
-            "DLLs/_testimportmultiple.pyd",
-            "DLLs/_testinternalcapi.pyd",
-            "DLLs/_testmultiphase.pyd",
-            "DLLs/_testsinglephase.pyd",
-            "Lib/site-packages/numpy/_core/lib/npymath.lib",
-            "Lib/site-packages/numpy/random/lib/npyrandom.lib",
-            "Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-c-api.lib",
-            "Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-cxx-api.lib",
-        })
-        speech = runpy.run_path(str(SCRIPTS / "prepare_windows_speech.py"))
-        self.assertEqual(len(speech["RETIRED"]), 20)
-        self.assertFalse(set(speech["RETIRED"]) & set(speech["RETAINED"]))
-        self.assertEqual(len(speech["OPENCC"]), 67)
-        for path, fingerprint in speech["OPENCC"].items():
-            self.assertRegex(path, r"^(opencc|opencc\.libs|opencc-1\.4\.2\.dist-info)/[A-Za-z0-9_./-]+$")
-            self.assertNotIn("..", path)
-            self.assertRegex(fingerprint, r"^[0-9a-f]{64}$")
 
     def test_an_update_removes_the_python_runtime_and_elsewhere_only_files_that_vayun_shipped(self) -> None:
         root = SCRIPTS.parent
@@ -207,6 +132,9 @@ class WindowsPackage(unittest.TestCase):
             "computer-use-child-session.exe", "Interop.NativeUIA.dll"))
         expected.update('Delete "$INSTDIR\\bridge\\windows-driver\\' + path + '"' for path in old)
         expected.add(r'Delete "$INSTDIR\bridge\screen-stream-win\vayun-screen-stream.exe"')
+        # The two libraries that the Python worker loaded.
+        libraries = [rf'Delete "$INSTDIR\bridge\openskydive_bridge\vayun_{name}.dll"' for name in ("speech", "vision")]
+        expected.update(libraries)
         # The only pattern: compiled copies of the modules.
         expected.add(r'Delete "$INSTDIR\bridge\openskydive_bridge\__pycache__\*.cpython-312.pyc"')
         self.assertEqual(sum("*" in line for line in expected), 1)
@@ -226,14 +154,15 @@ class WindowsPackage(unittest.TestCase):
                          [r'RMDir /r "$LOCALAPPDATA\${BUNDLEID}\EBWebView"'])
         self.assertIn(r"kernel32::GetFileAttributesW(w r0) i .r3", hooks)
         uninstall = hooks.split("!macro NSIS_HOOK_POSTUNINSTALL", 1)[1].split("!macroend", 1)[0]
-        self.assertIn("\n    ".join(('  ${If} $UpdateMode <> 1', runtime[0], "Call un.VayunRemoveTree",
-                                     r'RMDir "$INSTDIR\bridge"', 'RMDir "$INSTDIR"')), uninstall)
+        self.assertIn("\n    ".join(('  ${If} $UpdateMode <> 1', runtime[0], "Call un.VayunRemoveTree", *libraries,
+                                     r'RMDir "$INSTDIR\bridge\openskydive_bridge"', r'RMDir "$INSTDIR\bridge"',
+                                     'RMDir "$INSTDIR"')), uninstall)
         for name in retired:
             self.assertFalse((root / "bridge/openskydive_bridge" / (name + ".py")).exists())
         # No file of the new package is among them.
         shipped = {target for name in ("tauri.conf.json", "tauri.licenses.conf.json", "tauri.mcp-win.conf.json",
-                                       "tauri.speech-win.conf.json", "tauri.vision-win.conf.json",
                                        "tauri.speech-libs-win.conf.json") for target in resources(name).values()}
+        self.assertEqual(len(shipped), 7 + 1)  # and the bridge's modules, which tauri.windows.conf.json takes out
         for path in shipped:
             target = "$INSTDIR\\" + path.replace("/", "\\")
             self.assertFalse([line for line in expected if fnmatch.fnmatch(target, line.split('"')[1])], path)
