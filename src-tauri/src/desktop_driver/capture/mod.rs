@@ -120,7 +120,8 @@ pub(super) fn window(cx: &mut Context, binding: &Binding, max: u32, request: &Re
 }
 
 /// Waits until our last input had its effect. `true` if there was something to
-/// wait for. Meanwhile the capture is made ready.
+/// wait for. Meanwhile the capture is made ready, and after a message to the
+/// window the thread looks for the effect.
 fn settled(cx: &mut Context, binding: &Binding, request: &Request) -> Result<bool> {
     let Some(settle) = cx.last_input.pending(request) else {
         return cx.last_input.settle(request);
@@ -130,10 +131,11 @@ fn settled(cx: &mut Context, binding: &Binding, request: &Request) -> Result<boo
     let window = cx.windows.resolve(binding);
     let eyes = cx.capture.eyes()?;
     let readable = |window: &Window| readable(&**cx.windows.system(), &*eyes.surface, window.hwnd());
-    if let Some(window) = window.ok().filter(|window| readable(window).is_ok()) {
-        eyes.worker.prepare(window, settle, request);
+    let window = window.ok().filter(|window| readable(window).is_ok());
+    if !window.is_some_and(|window| eyes.worker.prepare(window, settle, request)) {
+        cx.last_input.settle(request)?;
     }
-    cx.last_input.settle(request)?;
+    request.check()?;
     Ok(true)
 }
 

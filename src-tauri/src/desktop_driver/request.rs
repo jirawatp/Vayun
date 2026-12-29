@@ -236,45 +236,75 @@ impl Request {
 /// When Windows last accepted input from us. A capture right after it would
 /// show the window before the app has drawn the change.
 #[derive(Clone, Default)]
-pub(crate) struct LastInput(Arc<Mutex<Option<Instant>>>);
+pub(crate) struct LastInput(Arc<Mutex<Times>>);
+
+#[derive(Clone, Copy, Default)]
+struct Times {
+    /// Input that goes to whatever is there, or to a control in it.
+    desktop: Option<Instant>,
+    /// Messages to one window.
+    window: Option<Instant>,
+}
 
 /// An input whose effect may not be on the screen yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settle {
+    /// When Windows accepted the last of it.
+    pub(crate) input: Instant,
     /// Until then a picture has to wait.
     pub(crate) end: Instant,
+    /// Only messages to one window. The wait may end earlier when that window
+    /// shows an effect. After any other input it never does.
+    pub(crate) directed: bool,
 }
 
 impl LastInput {
     const SETTLE: Duration = Duration::from_millis(500);
 
+    fn times(&self) -> MutexGuard<'_, Times> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Call after every accepted event, releases and pointer moves included.
     pub(crate) fn note(&self, request: &Request) {
-        self.set(request.now());
+        let last = &mut self.times().desktop;
+        *last = (*last).max(Some(request.now()));
     }
 
     /// For a release that runs without a request, such as a drop guard.
     pub(crate) fn note_now(&self) {
-        self.set(Instant::now());
+        let last = &mut self.times().desktop;
+        *last = (*last).max(Some(Instant::now()));
     }
 
-    fn set(&self, at: Instant) {
-        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *last = Some(last.map_or(at, |old| old.max(at)));
+    /// As `note`, for a message to one window.
+    pub(crate) fn note_message(&self, request: &Request) {
+        let last = &mut self.times().window;
+        *last = (*last).max(Some(request.now()));
+    }
+
+    pub(crate) fn note_message_now(&self) {
+        let last = &mut self.times().window;
+        *last = (*last).max(Some(Instant::now()));
     }
 
     /// What there is to wait for now, if anything.
     pub(crate) fn pending(&self, request: &Request) -> Option<Settle> {
-        let last = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let end = last? + Self::SETTLE;
-        (end > request.now()).then_some(Settle { end })
+        let (now, last) = (request.now(), *self.times());
+        let open = |at: Option<Instant>| at.filter(|at| *at + Self::SETTLE > now);
+        let input = open(last.desktop.max(last.window))?;
+        Some(Settle {
+            input,
+            end: input + Self::SETTLE,
+            directed: open(last.desktop).is_none(),
+        })
     }
 
     /// Waits until our last input is 500 ms old. `true` if there was something
     /// to wait for: the caller then also waits for one composition.
     pub(crate) fn settle(&self, request: &Request) -> Result<bool> {
         request.check()?;
-        let Some(Settle { end }) = self.pending(request) else {
+        let Some(Settle { end, .. }) = self.pending(request) else {
             return Ok(false);
         };
         while request.now() < end {
@@ -523,5 +553,39 @@ mod tests {
         last.note(&request);
         clock.cancel_after(MS, &cancel);
         assert_eq!(last.settle(&request).unwrap_err().code, Code::Cancelled);
+    }
+
+    #[test]
+    fn only_a_wait_after_nothing_but_messages_may_end_early() {
+        let clock = fake::Manual::new();
+        let (request, _) = clock.request(5000 * MS);
+        let last = LastInput::default();
+        assert_eq!(last.pending(&request), None);
+        last.note(&request);
+        let start = clock.now();
+        let settle = |input: u32, directed| {
+            Some(Settle {
+                input: start + input * MS,
+                end: start + (input + 500) * MS,
+                directed,
+            })
+        };
+        clock.advance(100 * MS);
+        last.note_message(&request);
+        assert_eq!(last.pending(&request), settle(100, false));
+        clock.advance(399 * MS);
+        assert_eq!(last.pending(&request), settle(100, false));
+        // The other input is old enough now.
+        clock.advance(MS);
+        assert_eq!(last.pending(&request), settle(100, true));
+        clock.advance(50 * MS);
+        last.note(&request);
+        assert_eq!(last.pending(&request), settle(550, false));
+        // A message after it does not make it older.
+        last.note_message(&request);
+        assert_eq!(last.pending(&request), settle(550, false));
+        assert_eq!(last.settle(&request), Ok(true));
+        assert_eq!(clock.waits(), [500 * MS]);
+        assert_eq!(last.pending(&request), None);
     }
 }

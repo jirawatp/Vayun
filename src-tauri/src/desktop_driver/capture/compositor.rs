@@ -20,7 +20,10 @@ use crate::{
     },
     resample::Pixel,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// How long the window may take to send its first frame. A window that never
 /// draws anything new still sends one when the capture starts.
@@ -30,6 +33,9 @@ const FIRST_FRAME: Duration = Duration::from_millis(1500);
 const LOOK: Duration = Duration::from_millis(100);
 /// The same as `FIRST_FRAME` for the first frame and its pixels together.
 const PIXELS: Duration = Duration::from_millis(2000);
+
+/// After its last frame a window counts as quiet when this much time passed.
+const QUIET: Duration = Duration::from_millis(80);
 
 pub(super) const FAILED: Failure = unavailable("Windows could not capture this window.");
 const NO_FRAME: Failure = unavailable("The window sent no picture in time.");
@@ -84,12 +90,19 @@ struct Ready<C> {
     capture: C,
 }
 
+/// The window whose pixels are in the memory, and when they were read.
+struct Shown {
+    window: Window,
+    at: Instant,
+}
+
 /// The device and the memory for the pixels stay between pictures. Nothing
 /// else does: no capture runs while the client is not waiting for a picture.
 pub(super) struct Compositor<G: Graphics> {
     ready: Option<Ready<G::Capture>>,
     /// For a picture of this size. It is always written before it is read.
     memory: Option<(G::Memory, [u32; 2])>,
+    shown: Option<Shown>,
     device: Option<G::Device>,
     /// The last capture sent no frame at all.
     silent: bool,
@@ -108,10 +121,10 @@ fn missed(waited: Result<()>, late: Failure) -> Result<()> {
 }
 
 impl<G: Graphics> Source for Compositor<G> {
-    fn prepare(&mut self, window: &Window, _: &Settle, request: &Request) -> Result<()> {
+    fn prepare(&mut self, window: &Window, settle: &Settle, request: &Request) -> Result<bool> {
         self.forget();
         let Some(device) = &self.device else {
-            return Ok(());
+            return Ok(false);
         };
         let item = self.graphics.window(window.hwnd())?;
         let size = self.graphics.size(&item)?;
@@ -121,7 +134,17 @@ impl<G: Graphics> Source for Compositor<G> {
             size,
             capture: self.graphics.open(device, &item, size, request.bell())?,
         });
-        Ok(())
+        let seen = match self.before(window, settle)? {
+            Some(before) => self.watch(&item, size, before, settle, request),
+            None => Ok(false),
+        };
+        match seen {
+            Err(failure) if failure.stops() => {
+                self.forget();
+                Ok(false)
+            }
+            seen => seen,
+        }
     }
 
     fn forget(&mut self) {
@@ -134,7 +157,7 @@ impl<G: Graphics> Source for Compositor<G> {
         // The item first: a window that is gone then costs no device.
         let item = self.graphics.window(hwnd)?;
         let surface = self.surface.clone();
-        self.pixels(&item, ready, request, |size| {
+        self.pixels(&item, Some(window), ready, request, |size| {
             place(size, surface.frame(hwnd), surface.bounds(hwnd))
         })
     }
@@ -143,7 +166,7 @@ impl<G: Graphics> Source for Compositor<G> {
         self.forget();
         let (item, all) = self.graphics.display(area)?;
         // Otherwise a pixel of the picture is not a pixel of the screen.
-        self.pixels(&item, None, request, |size| {
+        self.pixels(&item, None, None, request, |size| {
             (all == area && all.size() == Some(size)).then_some(all).ok_or(GONE)
         })
     }
@@ -165,6 +188,7 @@ impl<G: Graphics> Compositor<G> {
         Self {
             ready: None,
             memory: None,
+            shown: None,
             device: None,
             silent: false,
             surface,
@@ -175,6 +199,7 @@ impl<G: Graphics> Compositor<G> {
     fn pixels(
         &mut self,
         item: &G::Item,
+        window: Option<&Window>,
         ready: Option<Ready<G::Capture>>,
         request: &Request,
         place: impl FnOnce([u32; 2]) -> Result<Rect>,
@@ -210,22 +235,128 @@ impl<G: Graphics> Compositor<G> {
             return Err(CHANGED);
         }
         let area = place(size)?;
+        self.copy(&frame, size)?;
+        let rgb = self.read(&pixels, |rows| opaque(rows, size))??;
+        self.shown = window.map(|window| Shown {
+            window: window.clone(),
+            at: request.now(),
+        });
+        Ok(Pixels { area, rgb })
+    }
+
+    /// Puts the frame into the memory.
+    fn copy(&mut self, frame: &G::Frame, size: [u32; 2]) -> Result<()> {
+        self.shown = None;
+        let device = self.device.as_ref().ok_or(FAILED)?;
         let memory = match &mut self.memory {
             Some((memory, room)) if *room == size => memory,
             other => {
                 // The old one first, so that there are never two.
                 *other = None;
-                &mut other.insert((graphics.memory(device, size)?, size)).0
+                &mut other.insert((self.graphics.memory(device, size)?, size)).0
             }
         };
-        graphics.copy(device, memory, &frame)?;
+        self.graphics.copy(device, memory, frame)
+    }
+
+    /// Reads the memory once the frame is in it.
+    fn read<T>(&mut self, limited: &Request, read: impl Fn(&mut dyn Iterator<Item = &[u8]>) -> T) -> Result<T> {
+        let device = self.device.as_ref().ok_or(FAILED)?;
+        let (memory, _) = self.memory.as_mut().ok_or(FAILED)?;
         loop {
-            if let Some(rgb) = graphics.rows(device, memory, |rows| opaque(rows, size))? {
-                return Ok(Pixels { area, rgb: rgb? });
+            if let Some(done) = self.graphics.rows(device, memory, &read)? {
+                return Ok(done);
             }
-            missed(pixels.wait(Duration::from_millis(2)), NO_PIXELS)?;
+            missed(limited.wait(Duration::from_millis(2)), NO_PIXELS)?;
         }
     }
+
+    /// The last picture as a digest, if it shows this window as it was before
+    /// a message to it. Without it the wait may not end early.
+    fn before(&mut self, window: &Window, settle: &Settle) -> Result<Option<u64>> {
+        let old = |shown: &Shown| shown.at < settle.input && shown.window.same(window);
+        if !settle.directed || !self.shown.as_ref().is_some_and(old) {
+            return Ok(None);
+        }
+        let (Some(device), Some((memory, _))) = (&self.device, &mut self.memory) else {
+            return Ok(None);
+        };
+        self.graphics.rows(device, memory, digest)
+    }
+
+    /// Looks at the window until the wait is over. `true`: it looks different
+    /// from `before` and drew nothing more for a while. What is seen here only
+    /// decides about the time. The picture comes from another capture, which
+    /// starts after all checks.
+    fn watch(
+        &mut self,
+        item: &G::Item,
+        size: [u32; 2],
+        before: u64,
+        settle: &Settle,
+        request: &Request,
+    ) -> Result<bool> {
+        let limited = request.until(settle.end);
+        let device = self.device.as_ref().ok_or(FAILED)?;
+        let mut heard = request.heard();
+        let capture = self.graphics.open(device, item, size, request.bell())?;
+        self.graphics.run(&capture)?;
+        // The newest frame that was not compared yet, and when it came. The
+        // pool has two buffers, so one frame may stay here.
+        let mut newest: Option<(G::Frame, Instant)> = None;
+        loop {
+            let now = request.now();
+            if now >= settle.end {
+                return Ok(false);
+            }
+            if self.graphics.ended(&capture) {
+                return Err(CLOSED);
+            }
+            while let Some(frame) = self.graphics.next(&capture)? {
+                if self.graphics.content(&frame)? != Some(size) {
+                    return Err(CHANGED);
+                }
+                newest = Some((frame, now));
+            }
+            let quiet = newest.as_ref().map_or(settle.end, |(_, at)| *at + QUIET);
+            if quiet > now {
+                request.listen(&mut heard, quiet.min(settle.end) - now)?;
+            } else if let Some((frame, _)) = newest.take() {
+                self.copy(&frame, size)?;
+                let seen = match self.read(&limited, digest) {
+                    // The wait was over first.
+                    Err(NO_PIXELS) => return Ok(false),
+                    seen => seen?,
+                };
+                if seen != before {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+}
+
+/// One number for all pixels, without their alpha, which no picture shows. Two
+/// different pictures can have the same one, by a rare chance. Then a wait is
+/// as long as it always was.
+fn digest(rows: &mut dyn Iterator<Item = &[u8]>) -> u64 {
+    const COLOURS: u64 = 0x00ff_ffff_00ff_ffff;
+    const ODD: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mix = |sum: u64, more: u64| (sum ^ more).wrapping_mul(ODD).rotate_left(23);
+    // Four sums side by side, because each step waits for the one before.
+    let mut sums = [1, 2, 3, 4];
+    for row in rows {
+        let (blocks, rest) = row.as_chunks::<32>();
+        for block in blocks {
+            for (sum, word) in sums.iter_mut().zip(block.as_chunks::<8>().0) {
+                *sum = mix(*sum, u64::from_le_bytes(*word) & COLOURS);
+            }
+        }
+        for pixel in rest.as_chunks::<4>().0 {
+            sums[0] = mix(sums[0], u64::from(u32::from_le_bytes(*pixel)) & COLOURS);
+        }
+    }
+    sums.into_iter().fold(0, mix)
 }
 
 fn opaque(rows: &mut dyn Iterator<Item = &[u8]>, size: [u32; 2]) -> Result<Vec<Pixel>> {

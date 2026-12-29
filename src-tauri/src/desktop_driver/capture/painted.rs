@@ -22,9 +22,9 @@ pub(super) struct Painted {
 }
 
 impl Source for Painted {
-    fn prepare(&mut self, window: &Window, settle: &Settle, request: &Request) -> Result<()> {
+    fn prepare(&mut self, window: &Window, settle: &Settle, request: &Request) -> Result<bool> {
         match wine() {
-            true => Ok(()),
+            true => Ok(false),
             false => self.real.prepare(window, settle, request),
         }
     }

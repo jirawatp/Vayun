@@ -51,8 +51,10 @@ pub(super) struct Pixels {
 pub(super) trait Source {
     /// A picture of this window is wanted at the end of the wait. Whatever is
     /// opened for it stays until `grab` or `forget`, and reads nothing yet.
-    fn prepare(&mut self, _window: &Window, _settle: &Settle, _request: &Request) -> Result<()> {
-        Ok(())
+    /// `true` after a wait: the effect of the input is there, and the picture
+    /// may be taken now. A stop is not a failure here.
+    fn prepare(&mut self, _window: &Window, _settle: &Settle, _request: &Request) -> Result<bool> {
+        Ok(false)
     }
 
     /// Closes what `prepare` opened.
@@ -96,7 +98,7 @@ pub(super) struct Picture {
 }
 
 enum Order {
-    Prepare(Window, Settle, Request, Answer<()>),
+    Prepare(Window, Settle, Request, Answer<bool>),
     Forget,
     Take(Job, Request, Answer<Result<Picture>>),
 }
@@ -162,23 +164,30 @@ impl Worker {
     }
 
     /// Opens a capture of this window for the picture that comes after the
-    /// wait. A failure shows only there. `forget` if no picture is taken.
-    pub(super) fn prepare(&mut self, window: Window, settle: Settle, request: &Request) {
+    /// wait. A failure shows only there. `true`: the wait is over already.
+    /// Call `forget` if no picture is taken.
+    pub(super) fn prepare(&mut self, window: Window, settle: Settle, request: &Request) -> bool {
         let limited = request.until(settle.end);
         let mut heard = limited.heard();
         let (answer, result) = Answer::new(&limited);
         self.open = self.send(Order::Prepare(window, settle, request.clone(), answer));
-        while self.open && matches!(result.try_recv(), Err(TryRecvError::Empty)) {
-            if limited.check().is_err() {
-                // The picture finds out whether the thread is stuck. A stop
-                // is answered when nothing is open any more.
-                if request.check().is_err() {
-                    let _ = result.recv_timeout(GRACE);
-                }
-                return;
-            }
-            limited.stand_by(&mut heard);
+        if !self.open {
+            return false;
         }
+        loop {
+            match result.try_recv() {
+                Ok(early) => return early,
+                Err(TryRecvError::Disconnected) => return false,
+                Err(TryRecvError::Empty) if limited.check().is_ok() => limited.stand_by(&mut heard),
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        // The picture finds out whether the thread is stuck. A stop is
+        // answered when nothing runs any more.
+        if request.check().is_err() {
+            let _ = result.recv_timeout(GRACE);
+        }
+        false
     }
 
     pub(super) fn forget(&mut self) {
@@ -249,11 +258,11 @@ fn serve(surface: &dyn Surface, make: &Make, orders: &Receiver<Order>, idle: Dur
             Ok(Order::Prepare(window, settle, request, answer)) => {
                 // Without a source there was no picture yet, and the next one
                 // starts from nothing.
-                let _ = call(&mut kept, |kept| match kept {
+                let early = call(&mut kept, |kept| match kept {
                     Some(source) => source.prepare(&window, &settle, &request),
-                    None => Ok(()),
+                    None => Ok(false),
                 });
-                answer.send(());
+                answer.send(early.unwrap_or(false));
             }
             Ok(Order::Forget) => {
                 let _ = call(&mut kept, |kept| {

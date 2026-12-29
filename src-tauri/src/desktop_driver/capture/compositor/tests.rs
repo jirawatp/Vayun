@@ -3,13 +3,12 @@
 //! somebody waits.
 use super::{super::tests::*, *};
 use crate::desktop_driver::{
-    capture::fake::Glass,
+    capture::{display, fake::Glass},
     directory::system::fake::Fake,
     request::{fake::Manual, Clock},
     screen::{Desktop, Layout, Lease},
 };
 use std::{
-    cell::Cell,
     collections::VecDeque,
     rc::Rc,
     sync::{Mutex, MutexGuard},
@@ -39,13 +38,12 @@ struct Desk {
     /// What the window shows now, as one grey for all of it.
     shade: u8,
     size: [u32; 2],
-    /// Frames wait here until they are taken.
-    pool: VecDeque<Shot>,
-    /// Captures that exist, and those of them that run.
-    open: u32,
-    running: u32,
+    /// Captures that exist now.
+    open: Vec<Pool>,
     opened_at: Vec<Instant>,
-    bell: Option<Bell>,
+    ran_at: Vec<Instant>,
+    /// Windows tells nobody about a frame.
+    mute: bool,
     /// The window is gone.
     ended: bool,
     /// The window sends nothing.
@@ -53,10 +51,52 @@ struct Desk {
     lost: bool,
 }
 
+/// The buffers of one capture. A frame that finds both of them full is lost.
+struct Pool {
+    id: u32,
+    runs: bool,
+    bell: Bell,
+    waiting: VecDeque<Shot>,
+    taken: usize,
+}
+
 impl Desk {
-    fn ring(&self) {
-        if let Some(bell) = &self.bell {
-            bell.ring();
+    fn pool(&mut self, id: u32) -> Option<&mut Pool> {
+        self.open.iter_mut().find(|pool| pool.id == id)
+    }
+
+    /// Every running capture, or only this one, gets a frame.
+    fn send(&mut self, only: Option<u32>) {
+        let shot = Shot {
+            shade: self.shade,
+            size: self.size,
+        };
+        if self.silent {
+            return;
+        }
+        let to = |pool: &&mut Pool| pool.runs && only.is_none_or(|id| id == pool.id);
+        for pool in self.open.iter_mut().filter(to) {
+            if pool.waiting.len() + pool.taken < 2 {
+                pool.waiting.push_back(shot);
+                if !self.mute {
+                    pool.bell.ring();
+                }
+            }
+        }
+    }
+}
+
+/// Takes up a buffer until it is dropped.
+struct Frame {
+    shot: Shot,
+    card: Card,
+    of: u32,
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if let Some(pool) = self.card.desk().pool(self.of) {
+            pool.taken -= 1;
         }
     }
 }
@@ -78,17 +118,12 @@ struct Memory {
 
 struct Capture {
     card: Card,
-    runs: Cell<bool>,
+    id: u32,
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let mut desk = self.card.desk();
-        desk.open -= 1;
-        if self.runs.get() {
-            desk.running -= 1;
-            desk.pool.clear();
-        }
+        self.card.desk().open.retain(|pool| pool.id != self.id);
     }
 }
 
@@ -99,11 +134,10 @@ impl Card {
             made: Made::default(),
             shade: 1,
             size: AREA.size().unwrap(),
-            pool: VecDeque::new(),
-            open: 0,
-            running: 0,
+            open: Vec::new(),
             opened_at: Vec::new(),
-            bell: None,
+            ran_at: Vec::new(),
+            mute: false,
             ended: false,
             silent: false,
             lost: false,
@@ -115,9 +149,10 @@ impl Card {
     }
 
     /// Captures that exist now, and those of them that run.
-    fn open(&self) -> [u32; 2] {
+    fn open(&self) -> [usize; 2] {
         let desk = self.desk();
-        [desk.open, desk.running]
+        let running = desk.open.iter().filter(|pool| pool.runs);
+        [desk.open.len(), running.count()]
     }
 
     /// Captures so far, and those of them that ran.
@@ -126,23 +161,21 @@ impl Card {
         (made.captures, made.runs)
     }
 
-    /// The window draws something. A running capture gets a frame of it.
-    fn draw(&self) {
-        let mut desk = self.desk();
-        if desk.running > 0 && !desk.silent {
-            let shot = Shot {
-                shade: desk.shade,
-                size: desk.size,
-            };
-            desk.pool.push_back(shot);
-            desk.ring();
-        }
+    /// From this moment on the window has this shade.
+    fn draws(&self, after: Duration, shade: u8) {
+        let card = self.clone();
+        let clock = self.desk().clock.clone();
+        clock.after(after, move || {
+            let mut desk = card.desk();
+            desk.shade = shade;
+            desk.send(None);
+        });
     }
 
     fn close(&self) {
         let mut desk = self.desk();
         desk.ended = true;
-        desk.ring();
+        desk.open.iter().for_each(|pool| pool.bell.ring());
     }
 
     fn scene(&self, mut scene: Scene) -> Scene {
@@ -158,7 +191,7 @@ impl Graphics for Card {
     type Item = ();
     type Device = ();
     type Capture = Capture;
-    type Frame = Shot;
+    type Frame = Frame;
     type Memory = Memory;
 
     fn window(&self, _: Hwnd) -> Result<()> {
@@ -185,35 +218,47 @@ impl Graphics for Card {
             return Err(FAILED);
         }
         desk.made.captures += 1;
-        desk.open += 1;
+        let id = desk.made.captures;
+        desk.open.push(Pool {
+            id,
+            runs: false,
+            bell,
+            waiting: VecDeque::new(),
+            taken: 0,
+        });
         let now = desk.clock.now();
         desk.opened_at.push(now);
-        desk.bell = Some(bell);
-        Ok(Capture {
-            card: self.clone(),
-            runs: Cell::new(false),
-        })
+        Ok(Capture { card: self.clone(), id })
     }
     fn run(&self, capture: &Capture) -> Result<()> {
-        assert!(!capture.runs.replace(true));
         let mut desk = self.desk();
         desk.made.runs += 1;
-        desk.running += 1;
-        let card = self.clone();
-        desk.clock.after(FIRST, move || card.draw());
+        assert!(!std::mem::replace(&mut desk.pool(capture.id).unwrap().runs, true));
+        let now = desk.clock.now();
+        desk.ran_at.push(now);
+        let (card, id) = (self.clone(), capture.id);
+        desk.clock.after(FIRST, move || card.desk().send(Some(id)));
         Ok(())
     }
     fn ended(&self, _: &Capture) -> bool {
         self.desk().ended
     }
-    fn next(&self, _: &Capture) -> Result<Option<Shot>> {
+    fn next(&self, capture: &Capture) -> Result<Option<Frame>> {
         let mut desk = self.desk();
-        let shot = desk.pool.pop_front();
-        desk.made.frames += u32::from(shot.is_some());
-        Ok(shot)
+        let pool = desk.pool(capture.id).unwrap();
+        let Some(shot) = pool.waiting.pop_front() else {
+            return Ok(None);
+        };
+        pool.taken += 1;
+        desk.made.frames += 1;
+        Ok(Some(Frame {
+            shot,
+            card: self.clone(),
+            of: capture.id,
+        }))
     }
-    fn content(&self, shot: &Shot) -> Result<Option<[u32; 2]>> {
-        Ok(Some(shot.size))
+    fn content(&self, frame: &Frame) -> Result<Option<[u32; 2]>> {
+        Ok(Some(frame.shot.size))
     }
     fn memory(&self, (): &(), size: [u32; 2]) -> Result<Memory> {
         self.desk().made.memories += 1;
@@ -223,10 +268,10 @@ impl Graphics for Card {
             size,
         })
     }
-    fn copy(&self, (): &(), memory: &mut Memory, shot: &Shot) -> Result<()> {
+    fn copy(&self, (): &(), memory: &mut Memory, frame: &Frame) -> Result<()> {
         let mut desk = self.desk();
         desk.made.copies += 1;
-        memory.shot = Some(*shot);
+        memory.shot = Some(frame.shot);
         memory.ready = Arc::default();
         let ready = memory.ready.clone();
         desk.clock.after(COPY, move || *ready.lock().unwrap() = true);
@@ -324,7 +369,7 @@ fn ten_pictures_after_input_open_their_captures_during_the_wait() {
     }
     let made = card.desk().made;
     assert_eq!((made.devices, made.captures, made.runs), (1, 11, 11));
-    assert_eq!(card.desk().open, 0);
+    assert_eq!(card.open(), [0, 0]);
 }
 
 #[test]
@@ -355,25 +400,243 @@ fn nothing_is_opened_or_stays_open_for_a_window_that_may_not_be_pictured() {
         (|_, fake| fake.change(WINDOW, |window| window.cloaked = None), true),
         (|_, fake| fake.destroy(WINDOW), false),
     ];
-    for (change, reply) in changes {
-        for during in [false, true] {
-            let (card, mut scene) = stage();
-            scene.take(1280).unwrap();
-            let request = scene.clock.request(LIMIT).0;
-            scene.cx.last_input.note(&request);
-            let (glass, fake) = (scene.glass.clone(), scene.fake.clone());
-            if during {
-                scene.clock.after(200 * MS, move || change(&glass, &fake));
-            } else {
-                change(&glass, &fake);
-            }
-            let taken = scene.take_with(1280, &request);
-            assert_eq!(taken.is_ok(), reply);
-            assert!(taken.is_err() || taken.unwrap()["image"]["png"].is_null());
-            soon("closed", || card.desk().open == 0);
-            let made = card.desk().made;
-            assert_eq!((made.captures, made.runs), (1 + u32::from(during), 1));
+    // Before the wait or during it, after any input or after a message. The
+    // message has its effect, so its wait ends early, and the checks refuse.
+    let turns = [(false, false), (true, false), (false, true), (true, true)];
+    for ((change, reply), (during, message)) in changes.into_iter().flat_map(|c| turns.map(|t| (c, t))) {
+        let (card, mut scene) = stage();
+        scene.take(1280).unwrap();
+        scene.clock.advance(MS);
+        let request = scene.clock.request(LIMIT).0;
+        match message {
+            true => scene.cx.last_input.note_message(&request),
+            false => scene.cx.last_input.note(&request),
         }
+        let start = scene.clock.now();
+        let (glass, fake) = (scene.glass.clone(), scene.fake.clone());
+        if during {
+            scene.clock.after(40 * MS, move || change(&glass, &fake));
+        } else {
+            change(&glass, &fake);
+        }
+        card.draws(50 * MS, 2);
+        let taken = scene.take_with(1280, &request);
+        assert_eq!(taken.is_ok(), reply);
+        assert!(taken.is_err() || taken.unwrap()["image"]["png"].is_null());
+        soon("closed", || card.open() == [0, 0]);
+        let look = during && message;
+        let wait = if look { 50 + 84 } else { 500 };
+        assert_eq!(scene.clock.now() - start, wait * MS);
+        let (during, look) = (u32::from(during), u32::from(look));
+        assert_eq!(card.captures(), (1 + during + look, 1 + look));
+    }
+}
+
+/// A picture, a message to the window and another picture. The answer is how
+/// long the second one waited before its capture ran, and its shade.
+fn step(card: &Card, scene: &mut Scene, script: impl FnOnce(&Card)) -> (u128, u8) {
+    scene.take(1280).unwrap();
+    scene.clock.advance(MS);
+    let request = scene.clock.request(LIMIT).0;
+    scene.cx.last_input.note_message(&request);
+    let start = scene.clock.now();
+    script(card);
+    let reply = scene.take_with(1280, &request).unwrap();
+    assert_eq!(card.open(), [0, 0]);
+    let ran = *card.desk().ran_at.last().unwrap();
+    ((ran - start).as_millis(), shade(&reply))
+}
+
+#[test]
+fn the_wait_after_a_message_ends_when_the_window_shows_an_effect_and_is_quiet() {
+    // When it draws and what, then the wait and what the picture shows. Four
+    // milliseconds go into reading the frame that is compared.
+    type Case = (&'static [(u32, u8)], u128, u8);
+    let cases: [Case; 9] = [
+        (&[(40, 2)], 124, 2),
+        // Drawn before anybody looked.
+        (&[(0, 2)], 104, 2),
+        (&[(40, 2), (100, 3)], 184, 3),
+        // Too late to be quiet before the end.
+        (&[(450, 2)], 500, 2),
+        (&[], 500, 1),
+        // It only flickered: a button that was pressed and let go.
+        (&[(40, 2), (90, 1)], 500, 1),
+        (&[(40, 2), (90, 1), (300, 2)], 384, 2),
+        // New frames that show nothing new.
+        (&[(40, 1), (200, 1)], 500, 1),
+        // What comes later is in the picture too.
+        (&[(40, 2), (130, 3)], 124, 3),
+    ];
+    for (draws, wait, shade) in cases {
+        let (card, mut scene) = stage();
+        let script = |card: &Card| draws.iter().for_each(|(at, shade)| card.draws(*at * MS, *shade));
+        assert_eq!(step(&card, &mut scene, script), (wait, shade), "{draws:?}");
+        assert_eq!(card.desk().made.devices, 1);
+    }
+}
+
+#[test]
+fn a_window_that_never_rests_gets_the_whole_wait() {
+    let (card, mut scene) = stage();
+    let (wait, _) = step(&card, &mut scene, |card| {
+        (0..60).for_each(|n| card.draws(n * 16 * MS, 2 + n as u8));
+    });
+    assert_eq!(wait, 500);
+    // Compared to nothing: it never was quiet.
+    assert_eq!(card.desk().made.copies, 2);
+}
+
+#[test]
+fn without_the_calls_of_windows_the_wait_is_whole() {
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    let (wait, shade) = step(&card, &mut scene, |card| {
+        card.desk().mute = true;
+        card.draws(40 * MS, 2);
+    });
+    assert_eq!((wait, shade), (500, 2));
+}
+
+#[test]
+fn only_a_picture_of_this_window_from_before_the_message_can_end_the_wait() {
+    let changed = |card: &Card, scene: &mut Scene, request: &Request| {
+        let start = scene.clock.now();
+        card.draws(40 * MS, 2);
+        scene.take_with(1280, request).unwrap();
+        let ran = *card.desk().ran_at.last().unwrap();
+        (ran - start).as_millis()
+    };
+    // Other input that is not half a second old.
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    scene.clock.advance(MS);
+    let request = scene.clock.request(LIMIT).0;
+    scene.cx.last_input.note(&request);
+    scene.clock.advance(300 * MS);
+    scene.cx.last_input.note_message(&request);
+    assert_eq!(changed(&card, &mut scene, &request), 500);
+    // The last picture showed a display.
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    let request = scene.clock.request(LIMIT).0;
+    let (name, area) = scene.cx.desktop.layout().unwrap().displays[0].clone();
+    card.desk().size = area.size().unwrap();
+    let reply = display::whole(&mut scene.cx, &name, 1280, &request).unwrap();
+    assert!(reply["image"]["png"].is_string());
+    card.desk().size = AREA.size().unwrap();
+    scene.clock.advance(MS);
+    scene.cx.last_input.note_message(&request);
+    assert_eq!(changed(&card, &mut scene, &request), 500);
+    // There was none at all since the device was made.
+    let (card, mut scene) = stage();
+    let request = scene.clock.request(LIMIT).0;
+    scene.cx.last_input.note_message(&request);
+    assert_eq!(changed(&card, &mut scene, &request), 500);
+}
+
+#[test]
+fn a_second_picture_after_the_same_message_waits_for_the_rest_of_the_time() {
+    let (card, mut scene) = stage();
+    let sent = scene.clock.now() + FIRST + 4 * MS + MS;
+    assert_eq!(step(&card, &mut scene, |card| card.draws(40 * MS, 2)), (124, 2));
+    let request = scene.clock.request(LIMIT).0;
+    scene.take_with(1280, &request).unwrap();
+    assert_eq!(*card.desk().ran_at.last().unwrap(), sent + 500 * MS);
+}
+
+#[test]
+fn a_window_that_changes_its_size_gets_the_whole_wait_and_a_new_capture() {
+    let (card, mut scene) = stage();
+    let wide = Rect {
+        right: AREA.right + 9,
+        ..AREA
+    };
+    let glass = scene.glass.clone();
+    let (wait, shade) = step(&card, &mut scene, |card| {
+        let other = card.clone();
+        let clock = card.desk().clock.clone();
+        clock.after(39 * MS, move || {
+            other.desk().size = wide.size().unwrap();
+            glass.facts().bounds = Some(wide);
+        });
+        card.draws(40 * MS, 2);
+    });
+    assert_eq!((wait, shade), (500, 2));
+    assert_eq!(card.desk().made.devices, 1);
+}
+
+#[test]
+fn a_window_that_closes_during_the_wait_is_refused_after_it() {
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    scene.clock.advance(MS);
+    let request = scene.clock.request(LIMIT).0;
+    scene.cx.last_input.note_message(&request);
+    let start = scene.clock.now();
+    let (other, fake) = (card.clone(), scene.fake.clone());
+    scene.clock.after(60 * MS, move || {
+        fake.destroy(WINDOW);
+        other.close();
+    });
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::StaleTarget);
+    assert_eq!(scene.clock.now() - start, 500 * MS);
+    soon("closed", || card.open() == [0, 0]);
+    assert_eq!(card.captures().1, 2, "no picture was begun");
+}
+
+#[test]
+fn a_stop_ends_the_look_at_once_and_nothing_runs_when_it_is_answered() {
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    scene.clock.advance(MS);
+    let (request, cancel) = scene.clock.request(LIMIT);
+    scene.cx.last_input.note_message(&request);
+    let start = scene.clock.now();
+    scene.clock.cancel_after(60 * MS, &cancel);
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::Cancelled);
+    assert_eq!(card.open(), [0, 0]);
+    assert_eq!(scene.clock.now() - start, 60 * MS);
+}
+
+#[test]
+fn ten_pictures_after_messages_that_each_change_the_window() {
+    let (card, mut scene) = stage();
+    let mut waited = 0;
+    for turn in 0..10 {
+        let (wait, shade) = step(&card, &mut scene, |card| card.draws(40 * MS, turn + 2));
+        assert_eq!(shade, turn + 2);
+        waited += wait;
+        scene.clock.advance(500 * MS);
+    }
+    assert_eq!(waited, 1240, "it was 5000 when the wait could not end early");
+    // For each message one picture before it, one after it and the look.
+    let made = Made {
+        devices: 1,
+        captures: 30,
+        runs: 30,
+        memories: 1,
+        frames: 40,
+        copies: 30,
+    };
+    assert_eq!(card.desk().made, made);
+}
+
+#[test]
+fn the_digest_sees_every_pixel_and_no_alpha() {
+    let rows = |change: Option<(usize, u8)>| {
+        let mut bytes: Vec<u8> = (0..3 * 44).map(|n| n as u8).collect();
+        if let Some((at, to)) = change {
+            bytes[at] = to;
+        }
+        digest(&mut bytes.chunks(44))
+    };
+    let same = rows(None);
+    assert_eq!(rows(None), same);
+    for at in 0..3 * 44 {
+        assert_eq!(rows(Some((at, 200))) == same, at % 4 == 3, "{at}");
     }
 }
 
@@ -403,8 +666,22 @@ fn a_screen_that_locks_during_the_wait_is_not_read() {
     scene.cx.desktop = Rc::new(Locking(scene.cx.desktop.clone(), scene.clock.clone(), at));
     let failure = click_and_take(&mut scene).unwrap_err();
     assert_eq!(failure.code, Code::DesktopUnavailable);
-    soon("closed", || card.desk().open == 0);
+    soon("closed", || card.open() == [0, 0]);
     assert_eq!(card.desk().made.runs, 1);
+
+    // The effect of a message ends the wait, and the lock is seen after it.
+    let (card, mut scene) = stage();
+    scene.take(1280).unwrap();
+    scene.clock.advance(MS);
+    let request = scene.clock.request(LIMIT).0;
+    scene.cx.last_input.note_message(&request);
+    let at = scene.clock.now() + 60 * MS;
+    scene.cx.desktop = Rc::new(Locking(scene.cx.desktop.clone(), scene.clock.clone(), at));
+    card.draws(50 * MS, 2);
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::DesktopUnavailable);
+    soon("closed", || card.open() == [0, 0]);
+    assert_eq!(card.desk().made.runs, 2, "the look, but no picture");
 }
 
 #[test]
@@ -416,7 +693,7 @@ fn a_stop_during_the_wait_closes_what_was_opened() {
     scene.clock.cancel_after(200 * MS, &cancel);
     let failure = scene.take_with(1280, &request).unwrap_err();
     assert_eq!(failure.code, Code::Cancelled);
-    soon("closed", || card.desk().open == 0);
+    soon("closed", || card.open() == [0, 0]);
     assert_eq!(card.captures(), (2, 1));
 }
 
@@ -441,14 +718,12 @@ fn memory_of_another_size_is_made_again() {
 #[test]
 fn a_frame_is_seen_when_it_arrives_and_also_if_nobody_tells() {
     let (card, mut scene) = stage();
-    let quick = card.clone();
-    scene.clock.after(7 * MS, move || quick.draw());
+    card.draws(7 * MS, 1);
     scene.take(1280).unwrap();
     assert_eq!(scene.clock.waits()[0], 7 * MS);
     // The call of Windows never comes.
     let (card, mut scene) = stage();
-    let deaf = card.clone();
-    scene.clock.after(MS, move || deaf.desk().bell = None);
+    card.desk().mute = true;
     scene.take(1280).unwrap();
     assert_eq!(scene.clock.waits()[0], LOOK);
 }
