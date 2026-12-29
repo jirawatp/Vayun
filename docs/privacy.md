@@ -940,78 +940,43 @@ no request bodies, credentials or personal data.
 
 ## Windows setup and local previews
 
-Windows builds include `bridge/openskydive_bridge/vayun_speech.dll`.
-The existing voice session passes mono PCM to this library in memory.
-It detects speech and uses the existing local model directory for
-transcription. It opens no microphone or connection of its own and
+The Windows app detects speech itself, in memory, and uses the local model directory for
+transcription. This part opens no microphone or connection of its own and
 creates no audio or transcript files. Voice permissions and the cloud
-provider's existing audio and text handling still apply. This library
-does not make a Cloud voice session local. In the `native-runtime` app the
-same code is part of the app, which reads the speech models itself.
+provider's audio and text handling still apply. It
+does not make a Cloud voice session local.
 
-The same Windows library checks spoken commands, recent playback text,
+The same code checks spoken commands, recent playback text,
 numbers, confirmation answers and local pause state. These inputs and
-the result stay in the existing process. For Chinese script comparisons,
-Rust reads four OpenCC 1.4.2 conversion tables compiled into the speech
-library. No converter process runs in the app. The policy has no file, audio
+the result stay in the process of the app. For Chinese script comparisons,
+it reads four OpenCC 1.4.2 conversion tables compiled into the app. The policy has no file, audio
 device, network or desktop input interface. For spoken comparisons, Rust normalizes text
 locally using Unicode 15 tables. A request can contain at most 512 fields
 and 1 MiB of unnormalized UTF-8, with at most 65,536 code points per field.
 The comparison still accepts at most 64 KiB after normalization.
 Action and answer labels stay exact. Partial speech is checked locally
-for holding words and enough content to start early. The offline test
-artifacts in `build/early-voice` contain synthetic phrases, timings,
-code and test libraries. A failed comparison cannot authorize a step.
+for holding words and enough content to start early. A failed comparison cannot authorize a step.
 The existing live voice sharing and history settings still apply.
-The local development checks use synthetic words and report timing,
-memory and fixed test fingerprints in `build/voice-policy`. They do
-not collect a microphone recording or the user's spoken commands.
 Maintainers can regenerate the text tables under `native/speech/t2s` with
-a pinned local wheel. The conversion check uses synthetic inputs in
-`build/voice-t2s`. A Windows build archives known old OpenCC files under
-`build/speech/retired/<sha256>` before removing those copies from the
-generated runtime. It refuses unknown files, links and changed contents.
-The Unicode tables in `native/speech/unicode` are generated from the
-local development interpreter. Offline parity tests and a development
-backup of the replaced adapters use `build/voice-unicode`.
+a pinned local wheel, and the Unicode tables in `native/speech/unicode` with a
+local development interpreter.
 
-When you speak during a reply, the same library checks microphone
+When you speak during a reply, the app checks microphone
 levels and lowers or interrupts playback. Each session holds its own
 playback clock and flags in memory. This adds no permission or network
-destination. A Windows upgrade removes the bundled `voice_overlap.py`.
-Development checks use generated audio and phrases. They save test
-results, timing and resource measurements in `build/voice-playback`
-and a copy of the previous development program and its bridge modules
-in `build/vision/beforeVoicePlayback`. These copies contain no recordings.
+destination.
 
-The Windows build uses the same package registry for the pinned Sherpa
-2.0.4 wheels. The two pinned C API and ONNX Runtime libraries move from
-the Python package into `bridge/windows-speech/lib` in the full Windows app.
-The installer removes the old DLL copies, Python binding, its sources
-and bytecode, and the unused C++ API DLL on upgrade. The loader verifies
-both files on use. No new network access or voice permissions are needed.
+The pinned C API and ONNX Runtime libraries of Sherpa 2.0.4 are in `bridge/windows-speech/lib`
+of the installed app. It verifies both files on use. No network access or voice permission is needed for that.
 
-The build places the pair in `build/windows-speech/lib` and archives
-retired generated files in `build/speech/retired` by content hash.
-Offline comparisons store counts and timings in `build/speech-layout`.
 The [offline Drive test](../qa/bench_quiet_drive.py) uses a temporary
 profile and records synthetic timings and process counters in
 `build/quiet-drive`. It sends no step to a device or model.
-The previous development binary and bridge modules are kept in
-`build/vision/beforeSpeechLayout`. No user cache, recording or locally
-downloaded model is archived.
 
 The [Windows voice ledger](../native/speech/src/budget.rs) receives
 timestamps, costs, a spending limit and the existing ledger path.
 It uses the same local file, with no additional log, network permission
-or change to when audio is sent. Temporary offline checks use synthetic
-records in an isolated directory. The build keeps timings, test reports
-and resource counters in `build/voice-budget` and a copy of the previous
-development executable and bridge modules in `build/vision/beforeVoiceBudget`.
-
-The Windows package excludes the Linux X11 and Apple silicon MLX
-modules. An upgrade removes only their old bundled copies from the
-installed bridge directory. The source files remain in the checkout.
+or change to when audio is sent.
 
 The Private mode chooser reads the existing Windows driver's application
 catalogue with global input disabled. The chooser keeps only the distinct names
@@ -1244,18 +1209,14 @@ temporary directory in `build/` and removes it after the worker exits.
 
 ## Windows pixel library
 
-The Windows installer packages `bridge/openskydive_bridge/vayun_vision.dll`.
-The library works in the agent process. For an authorized observation, pixel checks receive
+The pixel checks of the Windows app are a part of `vayun.exe`. For an authorized observation they receive
 decoded RGB buffers and coordinates. Checks for a changed control or new
 text also receive normalized text, a copy with numbers masked and line
-positions. Rust borrows these inputs during the call and returns numeric
-results, including which line triggered a warning. The worker uses its
-own copy when displaying a reason. The library has no capture or input
+positions. They return numeric results, including which line triggered a warning.
+This part has no capture or input
 interface. It saves no images or text and adds no process, network
 destination or permission. The worker still performs its normal focus,
 approval and human intervention checks.
-Failure to load the matching library stops these checks. No substitute
-image backend is selected.
 
 ## The Windows driver
 

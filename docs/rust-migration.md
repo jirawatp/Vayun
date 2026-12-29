@@ -375,48 +375,9 @@ earlier package records the removal of the Milvus client, pandas and grpcio.
 
 ### What still requires Python on Windows
 
-The native MCP server can discover tools without Python. The task selected
-after discovery determines which runtime is required. The Windows bridge
-source count excludes the interpreter and third-party dependencies.
-
-The standard installer no longer has that runtime. There, a request that no Rust route
-accepts is refused with a reason. The first two rows below therefore name
-what a build from source without `native-runtime` still sends to Python.
-
-| Area | What still uses Python in a build without `native-runtime` |
-|---|---|
-| Agent, Drive and Handoff | [Task selection](../src-tauri/src/agent.rs) can still select a process for unsupported profiles and follow-ups. [Handoff](../src-tauri/src/app/handoff.rs) enables only a subset by default. The [general worker](../bridge/openskydive_bridge/__main__.py) still runs Jiuwen or Classic, including actions beyond the native preview. |
-| Voice and live sessions | None in the package: [voice](#realtime-voice-and-task-planning-on-windows) runs in Rust there. A Cargo build without the feature still starts [live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) in the worker, with the [Windows adapter](../bridge/windows/speech_detect.py) for its audio. |
-| Diagnostics and distribution | None in the package. [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) check only native files there. The checks for Python components remain in the source for a Cargo build without the feature. |
-
-### Why an MCP connection can still need the interpreter
-
-[Core](../src-tauri/src/app.rs) can prepare a bridge at startup when no
-deferral rule applies. At task time, [Agent::dispatch](../src-tauri/src/agent.rs)
-selects the worker again. If no selector handles the request, the
-process worker starts the Python bridge. These are two separate checks
-when verifying a build without Python.
-
-For local foreground Act, the [bar selector](../src-tauri/src/app/handoff.rs)
-can pick the text worker without a visual opt-in. Only the visual worker
-shares an approved image with the model. The [visual planner](../src-tauri/src/native_agent/planner/visual.rs)
-can request a foreground read, propose one input or submit a checked
-sequence for one window. The
-[general agent](../bridge/openskydive_bridge/jiuwen_agent.py) offers
-`run_plan` and conditional local tools. The bar now supports a
-[checked subset](#checked-plans-on-the-windows-bar) of those plans.
-The isolated candidate also supports a checked `region_change` on foreground
-visual plans and the restricted background route below. Conditional local
-tools now include an optional [single verified click](local-model.md#single-verified-click-in-the-native-windows-build).
-A separate opt-in enables bounded repeated foreground clicks. Broader
-background input and returning search results to a continuing planner
-still require other paths.
-
-Before switching that profile, check permission for every read and
-input, freshness of the target, interruption between steps, per-task
-policies and ownership of follow-ups. Test both startup and the first
-actual task with the interpreter absent. Keep image sharing opt-in
-and verify Handoff separately.
+Nothing in the app. A request that no Rust route accepts is refused with [a reason](#choosing-a-worker-on-windows).
+[`scripts/test_windows.py`](../scripts/test_windows.py) and the benchmarks in `qa/` are development tools in Python.
+The bridge runs in a Windows checkout only for its tests and for some of those tools.
 
 ### Checking what remains
 
@@ -518,56 +479,33 @@ Each worker checks cancellation again before using a result.
 
 ### Local speech on Windows
 
-The packaged [Rust speech library](../native/speech/src/lib.rs) accepts
+The [Rust speech crate](../native/speech/src/lib.rs) is part of the app. It accepts
 16 kHz mono PCM16 and tracks 20 ms blocks across arbitrarily split
 chunks up to 1 MiB per call. It keeps the 300 ms preroll, two-block
 onset and default 500 ms quiet interval. The recognizer keeps the
 500 ms leading silence and 480 ms tail for short commands.
 
-The DLL opens the [Sherpa 2.0.4 C API](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/sherpa-onnx/c-api/c-api.h)
-and ONNX Runtime directly after checking file sizes and SHA-256. These
-are external native dependencies. The standard package still uses a Python
-session and four Windows adapters. The native build has neither, and the
-speech library is part of the app. Constructing an inactive voice session
-does not load the speech DLL. The floor and energy detectors create
-their listeners on first feed. Model-backed detectors still check
-readiness before activation. A checkout keeps the Python package for
-development and other platforms.
-
-The build uses the wheel for its pinned libraries. It first checks the
-checkout and then [stages both DLLs](../scripts/prepare_windows_speech.py)
-in `bridge/windows-speech/lib`, outside the embedded interpreter. A
-[separate resource map](../src-tauri/tauri.speech-libs-win.conf.json)
-ships the libraries only in full Windows packages. The Python adapter
-passes the native path to Rust. Setup and Doctor use a [shared file
-check](../src-tauri/src/speech_resources.rs) and still verify the live
-session dependencies. An older wheel cannot substitute for a missing DLL.
-See the [layout comparison](../qa/windows-runtime/speech-layout.md)
-and [offline voice checks](../qa/windows-runtime/speech.md) for measured
-paths and missing real-model evidence.
+It opens the [Sherpa 2.0.4 C API](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/sherpa-onnx/c-api/c-api.h)
+and ONNX Runtime directly after checking file sizes and SHA-256. These two
+DLLs in `bridge/windows-speech/lib` are external native dependencies.
+[Voice setup](../src-tauri/src/voice_setup/packaged.rs) and Doctor use a [shared file
+check](../src-tauri/src/speech_resources.rs) for them. A missing or changed DLL has no substitute.
+The [offline voice checks](../qa/windows-runtime/speech.md) say which evidence with real models is missing.
 
 ### Voice spending on Windows
 
 The [Rust ledger](../native/speech/src/budget.rs) handles the rolling
-hour, last charge, reservations and compaction for the Windows build.
-The `native-runtime` app links the speech crate and calls it directly.
-The [session](../bridge/openskydive_bridge/live_voice.py) still obtains
-the provider's usage and applies the configured limit. It reads both
-the total and the previous cost in one snapshot before a new turn.
-The adapter creates an opaque handle on first use. It serializes calls
-and closes the handle on release. Independent handles lock the same
-file during read, reservation and write.
-
-The [checkout ledger](../bridge/openskydive_bridge/voice_ledger.py)
-stays outside Windows packages. Both implementations use the same
-three numeric fields. The [offline comparison](../qa/windows-runtime/voice-budget.md)
-covers injected timestamps, charges and limits. Testing with real
+hour, last charge, reservations and compaction. The voice worker obtains
+the provider's usage and applies the configured limit. Independent handles lock the same
+file during read, reservation and write. The [ledger of the bridge](../bridge/openskydive_bridge/voice_ledger.py)
+on macOS and Linux writes the same three numeric fields. The [offline comparison](../qa/windows-runtime/voice-budget.md)
+of the two covers injected timestamps, charges and limits. Testing with real
 provider usage and checking a clean installation remain open.
 
 ### Spoken commands on Windows
 
-The Windows session sends intent tags, speech transcripts, evidence,
-the local hearing and pause and question state to the [Rust table](../native/speech/src/policy.rs).
+The [voice session core](../native/voice-session/src/lib.rs) gives intent tags, speech transcripts, evidence,
+the local hearing and pause and question state to one [table](../native/speech/src/policy.rs).
 The result is an action and a reason. The session checks the question
 owner and task again before acting. An echo cannot grant permission,
 a quiet answer cannot allow an action and a stop during an unpaused
@@ -575,43 +513,26 @@ task only pauses it. A spoken resume cannot undo a pause button.
 
 Rust also checks [numbers](../native/speech/src/numbers.rs), keeps
 account zeros, handles [unfinished spoken scales](../native/speech/src/uppercase.rs)
-and compares the local and remote hearings. The [Windows bridge](../bridge/windows/voice_numbers.py)
-passes the original spoken fields to the speech library. Rust applies
+and compares the local and remote hearings. It applies
 [Unicode 15 NFKC and full case folding](../native/speech/src/normalize.rs)
 in that order for comparisons. Intent names and answer codes keep their
-exact spelling. See the [comparison results](../qa/windows-runtime/voice-unicode.md).
-Rust handles
-[Chinese script comparisons](../native/speech/src/t2s.rs) without a Python
-callback. The four conversion tables come from the pinned OpenCC 1.4.2
-dictionaries. Windows build checks reject the old wheel. See the
-[comparison and package checks](../qa/windows-runtime/voice-t2s.md).
-The [second adapter](../bridge/windows/voice_decide.py) preserves the
-session's argument and result types. Neither adapter executes the result.
-The two older Python implementations stay in the development checkout.
+exact spelling. The four tables for [Chinese script comparisons](../native/speech/src/t2s.rs)
+come from the pinned OpenCC 1.4.2 dictionaries. Offline comparisons with the Python rules cover the
+[decision table](../qa/windows-runtime/voice-policy.md), [Unicode](../qa/windows-runtime/voice-unicode.md) and
+[Chinese script](../qa/windows-runtime/voice-t2s.md), independently of model accuracy.
 
-The [offline comparison](../qa/windows-runtime/voice-policy.md) checks
-the decision table and text handling independently of model accuracy.
-On Windows, [early-start decisions](../qa/windows-runtime/early-voice.md)
-also use Rust. One query checks the partial utterance for short holds
-and counts meaningful words. If the library is unavailable or text is
-invalid, the session waits. This decision grants no permission.
-Live session orchestration, transcript collection, provider events,
-hold lifetimes and executing a confirmed request still require Python.
+[Early start](../qa/windows-runtime/early-voice.md) checks the partial utterance for short holds
+and counts meaningful words. If the text is invalid, the session waits. This decision grants no permission.
 
 ### Speaking during a reply on Windows
 
-The [Rust playback controller](../native/speech/src/overlap.rs) tracks
+The [playback controller](../native/speech/src/overlap.rs) tracks
 queued speech for each session, lowers the volume while the person starts
 speaking and checks whether to interrupt playback. It checks the most
 recent microphone block and decides whether a short command stays
 local. These decisions cannot grant consent, release the hands or start
-a task. The live session still owns playback, permission checks and
-provider events.
-
-The Windows speech adapter borrows the caller's buffers for one call.
-Creating an idle session does not load the library. Windows builds omit
-`voice_overlap.py`. The checkout keeps it for other platforms and the
-[offline comparison](../qa/windows-runtime/voice-playback.md).
+a task. The [offline comparison](../qa/windows-runtime/voice-playback.md) has its results beside those of the
+bridge's `voice_overlap.py`.
 
 ### Standalone Windows driver
 
@@ -709,28 +630,15 @@ the executable separately from its dependencies. Keep an installed runtime separ
 
 ### Windows pixel checks in the packaged agent
 
-The Windows release now builds [vayun-vision](../native/vision/) as
-both a Rust library and a DLL for the remaining task worker. Its safe
-Rust functions operate on RGB buffers without knowing about a desktop
-or interpreter. A separate [adapter](../bridge/windows/pixels.py) takes
-the place of the checkout's pixel implementation in the Windows package.
-The Windows manifest lists 98 Python modules. It omits `appearance.py`,
-`color_block.py` and `region_guard.py`. It maps the Windows
-[control adapter](../bridge/windows/same_control.py) to `same_control.py`
-and uses `pixel_types.py` for shared value types, decoding and recognition
-coordinates. A checkout and other platforms retain the Pillow implementations.
-
-The package's `pixel_check` uses Rust to count and bound differences.
-The `watch_and_click` tool uses it for control shape, tone and the
-agreed block's colour, geometry, uniqueness and overlap with text.
-It also compares the control's position, label, row and window context,
-joins changed blocks within or around the agreed area, and flags new text.
-Recognition, decoding, orchestration, input monitoring, consent and click
-dispatch remain separate. Windows packaging checks both adapters, the
-shared value types and the versioned library. See the
+The app links [vayun-vision](../native/vision/). Its safe
+Rust functions operate on RGB buffers without knowing about a desktop.
+They count and bound differences, and check a control's shape, tone, position, label, row and window context, and
+the agreed block's colour, geometry, uniqueness and overlap with text.
+They join changed blocks within or around the agreed area and flag new text.
+Recognition, orchestration, input monitoring, consent and click
+dispatch remain separate. macOS and Linux keep the Pillow implementations in the bridge. See the
 [pixel comparison](../qa/windows-runtime/vision-library.md) and
-[control and area comparison](../qa/windows-runtime/region-checks.md).
-The [portable demo](#windows-portable-demo) does not need this library.
+[control and area comparison](../qa/windows-runtime/region-checks.md) of the two.
 
 ### Private Drive on Windows
 
