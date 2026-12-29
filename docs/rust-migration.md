@@ -63,11 +63,11 @@ SHA-256 pins. The remaining resources must still be provided by the current buil
 
 After staging the ordinary Windows release inputs and WebView distribution,
 run the offline [packager](../scripts/build-windows-native-runtime.ps1)
-with the Rust guard. Use an idle release cache. Choose unused names.
+in a PowerShell 7 window of your own. The compiler alone takes more memory than the
+[job runner](../native/guard/README.md) allows. Use an idle release cache. Choose unused names.
 
 ```powershell
-$PowerShellPath = (Get-Command pwsh.exe).Source
-& build/rust-guard/debug/vayun-guard.exe --idle --suite native-stage -- $PowerShellPath -NoProfile -NonInteractive -File scripts/build-windows-native-runtime.ps1 -Name native-runtime-08 -UseReleaseCache -DepsName native-deps-01
+scripts\build-windows-native-runtime.ps1 -Name native-runtime-08 -UseReleaseCache -DepsName native-deps-01
 ```
 
 The script snapshots

@@ -4,7 +4,8 @@
 # Usage: scripts\build-windows-app.ps1 [-Package]
 #   -Package  also stages what build-exe.ps1 prepares: the notices, the MCP
 #             launcher and the speech runtime libraries
-# Under the Windows guard, choose a fresh native package and reviewed inputs:
+# For a separate package in PowerShell 7, choose a fresh name and reviewed inputs.
+# Not under the Windows guard, whose memory limit is too low for the compiler:
 # -NativeRuntime -Name native-runtime-123 -DepsName native-deps-01 [-BuildInputs]
 [CmdletBinding(DefaultParameterSetName = 'Standard', PositionalBinding = $false)]
 param(

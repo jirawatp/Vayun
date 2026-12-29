@@ -1,5 +1,5 @@
 # Prepare the isolated Windows qualification installer from a verified stage.
-# Execute only under the Windows job guard. Never install or launch the result.
+# It compiles nothing. Never install or launch the result.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('\Anative-runtime(?:-[0-9]{1,6})?\z')]

@@ -4,7 +4,8 @@
 #   -Install  also runs the installer silently for the current user
 # For Windows PowerShell 5.1 and PowerShell 7. Needs Rust (https://rustup.rs), Node.js and the Visual Studio
 # C++ Build Tools. The installer is unsigned, so SmartScreen warns on first run: More info > Run anyway.
-# Isolated clean-VM installer only. Run under the Windows guard with PowerShell 7.
+# Isolated clean-VM installer only. Run it in your own PowerShell 7 window: the
+# compiler takes more memory than the Windows guard allows.
 # -NativeRuntime -Name native-runtime-123 -DepsName native-deps-01 [-BuildInputs | -FromStage]
 # The default native route builds a fresh stage. -FromStage re-audits an existing one.
 [CmdletBinding(DefaultParameterSetName = 'Standard', PositionalBinding = $false)]

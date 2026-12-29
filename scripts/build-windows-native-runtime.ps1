@@ -1,4 +1,5 @@
-# Offline Windows development package. Run inside the Windows resource guard.
+# Offline Windows development package. Run it in your own window: the compiler
+# takes more memory than the Windows resource guard allows.
 # Use the reviewed dist, staged launcher and speech library inputs.
 # -BuildInputs refreshes the first-party build outputs with local tools.
 # No installer. The optional release cache is exclusive for the duration.
