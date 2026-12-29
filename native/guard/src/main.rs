@@ -38,14 +38,18 @@ mod guard {
     const CHECK: Limits = Limits {
         memory: 1920 * MIB,
         seconds: 900,
+        cpu: 1000,
+        jobs: "1",
     };
-    /// Only for `--compile`: rustc alone needs about 3 GiB for this app.
+    /// Only for `--compile`: rustc alone needs about 3.5 GiB for this app. The owner of the PC
+    /// lifted the CPU limit for it. The priority stays below normal.
     const COMPILE: Limits = Limits {
         memory: 6144 * MIB,
         seconds: 3600,
+        cpu: 10_000,
+        jobs: "4",
     };
     const PROCESSES: u32 = 32;
-    const CPU_RATE: u32 = 1000; // Hundredths of one percent.
     const CPU_FLAGS: u32 =
         JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
     const JOB_FLAGS: u32 = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
@@ -61,6 +65,10 @@ mod guard {
     struct Limits {
         memory: usize,
         seconds: u64,
+        /// Hundredths of one percent of all processors.
+        cpu: u32,
+        /// How many compilers Cargo runs together. They share the memory.
+        jobs: &'static str,
     }
 
     struct Options {
@@ -180,7 +188,7 @@ mod guard {
 
     struct Job {
         handle: OwnedHandle,
-        memory: usize,
+        limits: Limits,
     }
 
     impl Job {
@@ -188,7 +196,7 @@ mod guard {
             self.handle.as_raw_handle()
         }
 
-        fn new(memory: usize) -> io::Result<Self> {
+        fn new(limits: Limits) -> io::Result<Self> {
             // SAFETY: unnamed job with default security and no inheritable handle.
             let handle = unsafe { CreateJobObjectW(null(), null()) };
             if handle.is_null() {
@@ -197,29 +205,31 @@ mod guard {
             // SAFETY: the successful API call transferred ownership of this handle.
             let job = Self {
                 handle: unsafe { OwnedHandle::from_raw_handle(handle) },
-                memory,
+                limits,
             };
-            let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+            let extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
                 BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
                     LimitFlags: JOB_FLAGS,
                     ActiveProcessLimit: PROCESSES,
                     PriorityClass: BELOW_NORMAL_PRIORITY_CLASS,
                     ..Default::default()
                 },
-                JobMemoryLimit: memory,
+                JobMemoryLimit: limits.memory,
                 ..Default::default()
             };
             let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
                 ControlFlags: CPU_FLAGS,
-                Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: CPU_RATE },
+                Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                    CpuRate: limits.cpu,
+                },
             };
             // SAFETY: the job is live. Both buffers match their respective classes.
             unsafe {
                 checked(SetInformationJobObject(
                     handle,
                     JobObjectExtendedLimitInformation,
-                    from_ref(&limits).cast(),
-                    size_of_val(&limits) as u32,
+                    from_ref(&extended).cast(),
+                    size_of_val(&extended) as u32,
                 ))?;
                 checked(SetInformationJobObject(
                     handle,
@@ -252,6 +262,20 @@ mod guard {
             unsafe { self.query(JobObjectExtendedLimitInformation) }
         }
 
+        /// Hundredths of one percent of all processors, as Windows applies it.
+        fn cpu_rate(&self) -> io::Result<u32> {
+            // SAFETY: this class returns CPU rate information. Hard-cap mode
+            // selects CpuRate in the anonymous union.
+            unsafe {
+                let cpu: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION =
+                    self.query(JobObjectCpuRateControlInformation)?;
+                if cpu.ControlFlags != CPU_FLAGS {
+                    return Err(io::Error::other("Windows did not apply the CPU limit"));
+                }
+                Ok(cpu.Anonymous.CpuRate)
+            }
+        }
+
         fn accounting(&self) -> io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
             // SAFETY: the return type is the basic accounting structure.
             unsafe { self.query(JobObjectBasicAccountingInformation) }
@@ -260,19 +284,14 @@ mod guard {
         fn verify(&self) -> io::Result<()> {
             let limits = self.limits()?;
             let basic = limits.BasicLimitInformation;
-            // SAFETY: this class returns CPU rate information. Hard-cap mode
-            // selects CpuRate in the anonymous union.
-            let cpu: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION =
-                unsafe { self.query(JobObjectCpuRateControlInformation)? };
             if basic.LimitFlags & JOB_FLAGS != JOB_FLAGS
                 || basic.LimitFlags
                     & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
                     != 0
                 || basic.PriorityClass != BELOW_NORMAL_PRIORITY_CLASS
                 || basic.ActiveProcessLimit != PROCESSES
-                || limits.JobMemoryLimit != self.memory
-                || cpu.ControlFlags != CPU_FLAGS
-                || unsafe { cpu.Anonymous.CpuRate } != CPU_RATE
+                || limits.JobMemoryLimit != self.limits.memory
+                || self.cpu_rate()? != self.limits.cpu
             {
                 return Err(io::Error::other(
                     "Windows did not apply the requested job limits",
@@ -509,7 +528,7 @@ mod guard {
 
     impl Monitor {
         fn new(options: Options) -> io::Result<Self> {
-            let job = Arc::new(Job::new(options.limits.memory)?);
+            let job = Arc::new(Job::new(options.limits)?);
             if !Path::new("src-tauri/Cargo.toml").is_file()
                 || !Path::new("native/guard/Cargo.toml").is_file()
             {
@@ -650,11 +669,12 @@ mod guard {
             return 2;
         };
         // Only this process and its child inherit the serial offline settings.
-        std::env::set_var("CARGO_BUILD_JOBS", "1");
+        std::env::set_var("CARGO_BUILD_JOBS", options.limits.jobs);
         std::env::set_var("RUST_TEST_THREADS", "1");
         std::env::set_var("VAYUN_LIVE", "0");
         std::env::set_var("OPENSKYDIVE_LIVE", "0");
         let memory = options.limits.memory / MIB;
+        let cpu = options.limits.cpu / 100;
         let mut monitor = match Monitor::new(options) {
             Ok(monitor) => monitor,
             Err(error) => {
@@ -662,7 +682,7 @@ mod guard {
                 return FAILED;
             }
         };
-        eprintln!("Windows job: CPU <= 10%, committed memory <= {memory} MiB, processes <= 32.");
+        eprintln!("Windows job: CPU <= {cpu}%, committed memory <= {memory} MiB, processes <= 32.");
         match monitor.supervise() {
             Ok(status) => status,
             Err(error) => {
@@ -864,17 +884,18 @@ mod guard {
         fn windows_limits_apply_to_an_empty_job_without_enrolling_the_test_process() {
             assert_eq!(CHECK.memory, 1920 * MIB);
             assert_eq!(COMPILE.memory, 6144 * MIB);
-            let compiler = Job::new(COMPILE.memory).unwrap();
+            let compiler = Job::new(COMPILE).unwrap();
             assert_eq!(compiler.limits().unwrap().JobMemoryLimit, 6144 * MIB);
             compiler.verify().unwrap();
-            let job = Job::new(CHECK.memory).unwrap();
+            assert_eq!(compiler.cpu_rate().unwrap(), 10_000);
+            let job = Job::new(CHECK).unwrap();
+            assert_eq!(job.cpu_rate().unwrap(), 1000);
             // SAFETY: pseudo-handle is valid in this process.
             assert!(!job.contains(unsafe { GetCurrentProcess() }).unwrap());
             assert_eq!(job.accounting().unwrap().TotalProcesses, 0);
             let limits = job.limits().unwrap();
             assert_eq!(limits.JobMemoryLimit, 1920 * MIB);
             assert_eq!(limits.BasicLimitInformation.ActiveProcessLimit, 32);
-            assert_eq!(CPU_RATE, 1000);
             job.verify().unwrap();
         }
     }

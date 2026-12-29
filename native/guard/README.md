@@ -23,8 +23,10 @@ $PowerShellPath = (Get-Command pwsh.exe).Source
   letter. It appears in the [local CSV](../../docs/privacy.md#windows-test-runner).
 * The job has a 10% CPU cap, 1,920 MiB aggregate commit, below-normal
   priority, at most 32 processes and a maximum 900 second deadline.
-  `--compile` raises only the memory to 6 GiB and the deadline to 3,600
-  seconds, because one `rustc` needs about 3.5 GiB for the app. It takes only
+  `--compile` raises the memory to 6 GiB and the deadline to 3,600 seconds,
+  because one `rustc` needs about 3.5 GiB for the app, and it has no CPU cap
+  and up to four compilers together.
+  The owner of the PC allowed both for compiling. It takes only
   `cargo.exe` with `build`, `check`, `clippy`, `test --no-run` or
   `bench --no-run`, or a script `scripts\build-*.ps1` without `-Install`.
   Tests and measurements run without it. The
