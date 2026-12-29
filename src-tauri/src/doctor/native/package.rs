@@ -215,4 +215,55 @@ mod tests {
         fs::remove_file(dir.join(crate::speech_resources::DLLS[0].0)).unwrap();
         assert_eq!(inspect(dir), Err(BAD_RUNTIME));
     }
+
+    /// Moves what stands at `path` and leaves a link to it. False if the system made none.
+    fn put_behind_a_link(path: &Path, original: &Path) -> bool {
+        use std::process::{Command, Stdio};
+        let folder = path.is_dir();
+        fs::rename(path, original).unwrap();
+        if folder {
+            // A junction needs no right of its own, unlike a symbolic link.
+            let _ = Command::new(std::env::var_os("COMSPEC").unwrap())
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([path, original])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        } else {
+            let _ = std::os::windows::fs::symlink_file(original, path);
+        }
+        fs::symlink_metadata(path).is_ok_and(|meta| linked(&meta))
+    }
+
+    #[test]
+    fn valid_contents_through_links_are_not_a_package() {
+        let temp = fixture();
+        let dir = temp.path();
+        let original = dir.join("original");
+        let library = crate::speech_resources::DLLS[0].0;
+        for (name, refusal) in [
+            ("windows-speech", BAD_RUNTIME),
+            ("windows-speech/lib", BAD_RUNTIME),
+            (library, BAD_RUNTIME),
+            ("openskydive_bridge", BAD_CATALOG),
+            (CATALOG, BAD_CATALOG),
+        ] {
+            // cmd takes a slash for an option.
+            let path: std::path::PathBuf = dir.join(name).components().collect();
+            if put_behind_a_link(&path, &original) {
+                assert!(path.exists(), "{name}: the link leads nowhere");
+                assert_eq!(inspect(dir), Err(refusal), "{name}");
+                let _ = fs::remove_dir(&path).or_else(|_| fs::remove_file(&path));
+            } else {
+                // Windows makes a junction for everyone. Only a link to a file needs a right.
+                assert!(
+                    original.is_file() || crate::desktop_driver::testbed::wine(),
+                    "{name}: no link"
+                );
+                eprintln!("Not checked: {name} behind a link. This system or account makes none.");
+            }
+            fs::rename(&original, &path).unwrap();
+            assert_eq!(inspect(dir), Ok(()));
+        }
+    }
 }
