@@ -32,7 +32,7 @@ const ACTS: [(&[&str], &str); 13] = [
     (&[REALTIME_HANDOFF, CONTROLS], "qwen-omni"),
 ];
 
-fn config(args: &[&str], model: &str) -> Invocation {
+pub(super) fn config(args: &[&str], model: &str) -> Invocation {
     if model != "qwen-omni" {
         return launch(args, model, None);
     }
@@ -487,6 +487,7 @@ fn only_a_worker_for_text_starts_with_lists() {
         &[LISTS, "--local-act"][..],
         &[KEEP_ON, LISTS, "--local-act"],
         &[LISTS, "--local-preview"],
+        &[LISTS, "--local-dry"],
         &[LISTS, "--private-text", "Notes"],
         &[LISTS, "--private-guide", "Notes"],
         &[LISTS, MULTI_EDITOR_BAR],
@@ -502,7 +503,6 @@ fn only_a_worker_for_text_starts_with_lists() {
         &[LISTS, KEEP_ON, "--local-act"],
         &[LISTS, "--local-visual"],
         &[LISTS, "--private-visual", "Notes"],
-        &[LISTS, "--local-dry"],
         &[LISTS],
     ] {
         assert!(!starts(bad, LOCAL), "{bad:?}");

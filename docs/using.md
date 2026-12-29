@@ -48,6 +48,12 @@ click or keystroke*. With it on, every step that changes anything waits for you.
 For your first try, open an app with nothing sensitive in it. Before you allow a step that sends, pays or deletes, check
 the target and the content yourself.
 
+### A dry run on Windows
+
+The model may look at one app before it plans. Vayun asks first, and the question says what the model gets. Say no, and
+the plan is made from your request alone. Each step in the bar shows the app, the kind of step and the model's own words
+in quotes. A step without such words shows the text it would type or the keys it would press. Nothing is clicked or typed.
+
 ### A guide on Windows
 
 The first look at an app asks. That yes also covers up to 15 more looks at the same app within five minutes, one after

@@ -45,7 +45,7 @@ fn profiles() -> Vec<Profile> {
     let paid = "openai/chosen";
     let input = &["Each read and input needs separate approval"][..];
     let captions = &["No screenshots or OCR", "Each read and input needs separate approval"][..];
-    let nothing = &["No desktop access or input"][..];
+    let nothing = &["One look at an app may come first", "No input."][..];
     let mut all = vec![
         of(From::Bar, &["--local-visual"], local, "act", input),
         of(From::Bar, &["--local-act"], local, "act", captions),
@@ -64,7 +64,7 @@ fn profiles() -> Vec<Profile> {
             &["--cloud-handoff", hosted::DRY],
             paid,
             "dry",
-            &["One paid request"],
+            &["Up to 3 paid requests"],
         ),
         of(
             From::Hosted,
@@ -114,7 +114,7 @@ fn profiles() -> Vec<Profile> {
             &["--cloud-bar", hosted::DRY],
             paid,
             "dry",
-            &["One paid request"],
+            &["Up to 3 paid requests"],
         ),
         of(From::Bar, &["--realtime-bar"], "omni", "act", &["paid requests"]),
         of(
@@ -122,7 +122,7 @@ fn profiles() -> Vec<Profile> {
             &["--realtime-bar", hosted::DRY],
             "omni",
             "dry",
-            &["One paid request"],
+            &["Up to 3 paid requests"],
         ),
     ]);
     for flag in [

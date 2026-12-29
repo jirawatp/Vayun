@@ -114,8 +114,13 @@ fn guide_and_dry_answers_use_the_same_decoders_as_other_hosted_models() {
     let mut budget = Budget::new(1.0);
     let plan = said(r#"{"plan":[{"version":1,"kind":"read","app":"A"},{"version":1,"kind":"read","app":"B"}]}"#);
     let steps = said(r#"{"app":"A","step":{"kind":"click","title":"Click File","x":1,"y":2}}"#);
+    let ask = |look| super::super::super::dry::Ask { only: None, look };
+    let (open, seen) = (
+        super::super::super::dry::Look::Open,
+        super::super::super::dry::Look::Taken,
+    );
     let dry = with(
-        Request::Dry(body("Plan it"), None),
+        Request::Dry(body("Plan it"), ask(open)),
         Endpoint::gemini(),
         &[READY, &plan, DONE],
         &mut budget,
@@ -128,18 +133,12 @@ fn guide_and_dry_answers_use_the_same_decoders_as_other_hosted_models() {
         &mut budget,
         None,
     );
-    let read = with(
-        Request::Dry(body("Plan it"), None),
-        Endpoint::gemini(),
-        &[
-            READY,
-            &said(r#"{"action":{"version":1,"kind":"read","app":"A"}}"#),
-            DONE,
-        ],
-        &mut budget,
-        None,
-    );
-    assert!(read.result.is_err(), "a dry run cannot ask for the desktop");
+    for (look, allowed) in [(open, true), (seen, false)] {
+        let read = said(r#"{"action":{"version":1,"kind":"read","app":"A"}}"#);
+        let request = Request::Dry(body("Plan it"), ask(look));
+        let read = with(request, Endpoint::gemini(), &[READY, &read, DONE], &mut budget, None);
+        assert_eq!(read.result.is_ok(), allowed, "a dry run may ask for one look");
+    }
     assert!(matches!(dry.result, Ok(Turn::DryPlan(steps)) if steps.len() == 2));
     // Without a picture a point means nothing.
     assert!(matches!(guide.result, Ok(Turn::GuideStep(step))

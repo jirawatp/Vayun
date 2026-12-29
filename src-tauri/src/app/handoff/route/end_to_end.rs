@@ -171,7 +171,7 @@ fn hosted_tasks() -> Vec<(Settings, &'static str, bool, Vec<&'static str>)> {
                 private(model),
                 "guide",
                 false,
-                vec![model, APP, "a picture of the window you approve"],
+                vec![model, APP, "a picture of the app you approve"],
             ),
             (private(model), "dry", false, vec![model, APP, "one dry run"]),
             (private(model), "act", true, vec![model, APP, PICTURE, ONE]),

@@ -301,10 +301,11 @@ fn a_guide_gets_a_list_for_each_step_and_its_rules_say_so() {
 }
 
 #[test]
-fn pictures_dry_runs_and_other_workers_get_no_lists() {
+fn pictures_and_other_workers_get_no_lists() {
     for args in [
         &["--local-act"][..],
         &["--local-preview"],
+        &["--local-dry"],
         &["--handoff-text"],
         &[BAR],
         &[HANDOFF_MULTI_EDITOR],
@@ -312,8 +313,7 @@ fn pictures_dry_runs_and_other_workers_get_no_lists() {
         assert!(works_with(&launch(args)), "{args:?}");
     }
     for args in [
-        &["--local-dry"][..],
-        &["--local-visual"],
+        &["--local-visual"][..],
         &["--restricted"],
         &["--fake"],
         &["--cloud-bar"],
@@ -324,10 +324,6 @@ fn pictures_dry_runs_and_other_workers_get_no_lists() {
     ] {
         assert!(!works_with(&launch(args)), "{args:?}");
     }
-    let dry = Planner::new(&launch(&["--local-dry"]), "Save the note")
-        .unwrap()
-        .enable_lists();
-    assert!(dry.is_err());
     let mut late = planner(&["--local-act"]);
     action(step(&mut late, None, read_notes()).0);
     assert!(late.enable_lists().is_err());

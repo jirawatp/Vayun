@@ -3,7 +3,7 @@
 //! newest one along and drops it, and the history never gets it. A model that
 //! takes none goes on with short captions. The session asks before all of it.
 use super::{
-    batch, failure::TOO_LARGE, guide, instructions, interrupted, parse_json, proposal_with, restart, visual,
+    batch, dry, failure::TOO_LARGE, guide, instructions, interrupted, parse_json, proposal_with, restart, visual,
     AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, INVALID, LOCAL, READ_FIRST, STOPPED,
 };
 use crate::native_agent::hosted;
@@ -283,11 +283,15 @@ fn to_pixels(action: &mut Value, points: Points) -> Option<()> {
 pub(super) struct Seen {
     frame: visual::Frame,
     guide: bool,
+    dry: Option<dry::Ask>,
     points: Points,
 }
 
 impl Seen {
     pub(super) fn read(&self, content: &str) -> Option<Turn> {
+        if let Some(ask) = &self.dry {
+            return dry::decode(content, ask);
+        }
         if self.guide {
             let size = self.frame.size();
             let there = |at, axis: usize| self.points.there(at, axis).filter(|at| *at < u64::from(size[axis]));
@@ -305,7 +309,9 @@ impl Seen {
 
     /// The same turn without the picture.
     pub(super) fn captions(&self) -> Expect {
-        if self.guide {
+        if let Some(ask) = &self.dry {
+            Expect::Dry(ask.clone())
+        } else if self.guide {
             Expect::Guide(Some(self.frame.app.clone()))
         } else {
             Expect::Step
@@ -493,9 +499,10 @@ impl Planner {
         remaining: usize,
     ) -> Result<Request, &'static str> {
         let c = &self.conversation;
-        let (captions, guided) = match request {
-            Request::Json(body) => (body, None),
-            Request::Guide(body, app) => (body, Some(app)),
+        let (captions, guided, planned) = match request {
+            Request::Json(body) => (body, None, None),
+            Request::Guide(body, app) => (body, Some(app), None),
+            Request::Dry(body, ask) => (body, None, Some(ask)),
             _ => return Err(LOCAL),
         };
         // In the background, and in the app picked in Private mode, an input is followed by a read of the same
@@ -532,6 +539,8 @@ impl Planner {
                 &visual::background_rules(self.background_gestures, &self.background_editor)?,
                 self.sight.grid,
             )
+        } else if let Some(ask) = &planned {
+            dry::rules(ask.look, dry::PICTURE)
         } else {
             rules(guided.as_ref().map(Option::is_some), self.sight.grid)
         };
@@ -569,14 +578,16 @@ impl Planner {
         self.sight.size = shown.as_ref().map(|(_, frame)| frame.size());
         self.sight.points = points;
         let Some((png, frame)) = shown else {
-            return Ok(match guided {
-                None => Request::Json(body),
-                Some(app) => Request::Guide(body, app),
+            return Ok(match (guided, planned) {
+                (_, Some(ask)) => Request::Dry(body, ask),
+                (Some(app), None) => Request::Guide(body, app),
+                (None, None) => Request::Json(body),
             });
         };
         let seen = Seen {
             frame,
             guide: guided.is_some(),
+            dry: planned,
             points,
         };
         Ok(Request::Picture(Box::new(Shown {

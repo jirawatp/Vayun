@@ -40,7 +40,7 @@ can save, on this PC or elsewhere, for tasks from the bar and from another agent
   model that accepts images gets that window as a picture, and so does a local one in Act from the bar or in
   a background window. Any other model gets the controls of that window
   [as text](privacy.md#text-of-a-window-for-models-without-pictures). In a guide one yes covers up to 16 looks at the
-  picked app within five minutes, as its question says. A Dry run looks at nothing.
+  picked app within five minutes, as its question says. A Dry run looks at it once at most.
 - **A step for another app is refused**, and it is not shown. A plan with one such step is refused whole.
 - **Background input and Background mode work here too.** They use only a window of the picked app.
 - **No realtime task model runs.** Qwen Omni and Streaming are set aside, and the chat model saved in

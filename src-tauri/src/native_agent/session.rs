@@ -611,6 +611,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.gives_lists()
             || self.cloud_bar()
             || self.text_act()
+            || self.dry_plan()
     }
 
     fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, &'static str> {
@@ -882,13 +883,18 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    fn event(&self, task: &Task, kind: &str, mut fields: Value) {
-        fields["dir"] = json!("event");
-        fields["type"] = json!(kind);
-        fields["task"] = json!(task.id);
+    fn event(&self, task: &Task, kind: &str, fields: Value) {
         if let ("step", Some(title)) = (kind, fields["title"].as_str()) {
             self.follow_step(task, title);
         }
+        self.show(task, kind, fields);
+    }
+
+    /// The event alone. Voice hears nothing of it.
+    fn show(&self, task: &Task, kind: &str, mut fields: Value) {
+        fields["dir"] = json!("event");
+        fields["type"] = json!(kind);
+        fields["task"] = json!(task.id);
         (self.emit)(scrub::line(fields));
     }
 
@@ -1322,9 +1328,14 @@ impl<F: Fn(String)> Engine<F> {
                     Approval::Operation(op) if allow && self.local_guide(&task) => {
                         self.guide_look(&mut task, op, cancelled)
                     }
+                    // Only a look. The person may go on with their mouse and keyboard.
+                    Approval::Operation(op) if allow && self.dry_plan() => {
+                        input_monitor::alongside(|| self.execute(&mut task, op, cancelled))
+                    }
                     Approval::Operation(op) if allow => self.execute(&mut task, op, cancelled),
                     // The step stays on screen. Without a yes nothing looks.
                     Approval::Operation(_) if task.has_step() => self.end_walk(&mut task),
+                    Approval::Operation(_) if self.dry_plan() => self.plan_unseen(&mut task, cancelled),
                     Approval::Operation(op) if task.drive() => {
                         self.invalidate(&mut task);
                         self.simple(&task, "thinking");
@@ -1741,13 +1752,13 @@ impl<F: Fn(String)> Engine<F> {
                 let next = planner.text_handoff_fixture(feedback, fixture, cancelled);
                 return self.planned(task, next, cancelled);
             }
-            assert!(feedback.is_none() && image.is_none());
+            assert!((feedback.is_none() || self.dry_plan()) && image.is_none());
             #[cfg(all(windows, feature = "native-runtime"))]
             if self.planner_locator && !self.dry_plan() {
                 let next = planner.lookup_fixture(fixture, cancelled);
                 return self.planned(task, next, cancelled);
             }
-            let next = planner.dry_fixture(fixture, cancelled);
+            let next = planner.dry_fixture(feedback, fixture, cancelled);
             return self.planned(task, next, cancelled);
         }
         if let Some(image) = image.as_ref().filter(|_| self.controls.wants_shot()) {
@@ -2087,7 +2098,7 @@ impl<F: Fn(String)> Engine<F> {
         data: Value,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
-        if self.dry_plan()
+        if (self.dry_plan() && !self.dry_look(task, id.as_deref(), &data))
             || (self.text_handoff && (id.is_some() || step.is_some() || !self.text_operation(task, &data)))
         {
             return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -2299,7 +2310,7 @@ impl<F: Fn(String)> Engine<F> {
         };
         // Match the private form's byte limit after adding the prompt. The
         // action parser separately limits the input in UTF-16 code units.
-        let question = question + &self.walk_question(task, target);
+        let question = question + &self.walk_question(task, target) + self.dry_look_note();
         if question.len() > 4096 {
             let long = matches!(kind, "type" | "paste");
             return self.refuse(task, id.as_deref(), if long { LONG } else { INVALID });
@@ -2318,7 +2329,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn execute(&mut self, task: &mut Task, op: Operation, cancelled: &Arc<AtomicBool>) -> bool {
-        if self.dry_plan()
+        if (self.dry_plan() && !self.dry_look(task, op.id.as_deref(), &op.data))
             || (self.text_handoff && (op.id.is_some() || op.stream.is_some() || !self.text_operation(task, &op.data)))
         {
             return self.refuse(task, op.id.as_deref(), RESTRICTED);
@@ -2400,7 +2411,7 @@ impl<F: Fn(String)> Engine<F> {
             && (!input_monitor::armed()
                 || !matches!(task.route, Route::Model(_))
                 || (guide && (!read || id.is_some() || op.stream.is_some()))
-                || (!guide && task.mode != "act"))
+                || (!guide && task.mode != "act" && !self.dry_plan()))
         {
             return self.refuse(task, id, RESTRICTED);
         }

@@ -228,8 +228,9 @@ impl<F: Fn(String)> Engine<F> {
         if !dry {
             planner.set_notes(task.notes.take());
         } else {
-            // A correction or resume gets one freshly approved text request.
-            // There is no observation to repeat and no operation to approve.
+            // A correction or resume starts the plan again under this new
+            // yes. An earlier look at an app is not sent again.
+            planner.plan_afresh();
             return self.plan(task, None, None, cancelled);
         }
         // Replace the discarded proposal. Even an approved correction

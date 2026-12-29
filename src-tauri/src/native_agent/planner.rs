@@ -3,6 +3,9 @@
 mod batch;
 mod cloud;
 mod dry;
+#[cfg(test)]
+pub(super) use dry::written as dry_plan;
+pub(super) use dry::Step as Planned;
 mod failure;
 mod first_look;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -96,7 +99,7 @@ pub(super) enum Turn {
     #[cfg(all(windows, feature = "native-runtime"))]
     Tool(tools::Proposal),
     Action(Value),
-    DryPlan(Vec<String>),
+    DryPlan(Vec<dry::Step>),
     GuideStep(guide::Step),
     Batch(crate::mcp_native::VisualBatch),
     // Local queue state only, never a model response or driver operation.
@@ -126,6 +129,8 @@ pub(super) struct Planner {
     allow_batch: bool,
     batch: Option<batch::Active>,
     dry: bool,
+    /// The one look of this dry run was refused or did not work.
+    unseen: bool,
     model: String,
     options: options::Options,
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -145,8 +150,7 @@ enum Request {
     Json(Value),
     /// With the controls of the window that was just read, or the rules for them.
     Listed(Value),
-    /// With the app picked in Private mode, which every step must name.
-    Dry(Value, Option<Box<str>>),
+    Dry(Value, dry::Ask),
     /// With the app of the approved read, once there is one.
     Guide(Value, Option<String>),
     LocalVisual(Vec<u8>, Option<visual::Frame>),
@@ -159,7 +163,7 @@ enum Request {
 enum Expect {
     Step,
     Listed,
-    Dry(Option<Box<str>>),
+    Dry(dry::Ask),
     Guide(Option<String>),
     #[cfg(all(windows, feature = "native-runtime"))]
     Picture(pictures::Seen),
@@ -170,7 +174,7 @@ impl Expect {
         match self {
             Self::Step => proposal(content),
             Self::Listed => proposal_with(content, listed::valid),
-            Self::Dry(app) => dry::decode(content, app.as_deref()),
+            Self::Dry(ask) => dry::decode(content, ask),
             Self::Guide(None) => proposal_with(content, |action| action["kind"] == "read" && valid_action(action)),
             Self::Guide(Some(app)) => {
                 guide::decode(content, app, guide::no_point).or_else(|| proposal_with(content, |_| false))
@@ -187,7 +191,7 @@ impl Request {
         match self {
             Self::Json(body) => Ok((body, Expect::Step)),
             Self::Listed(body) => Ok((body, Expect::Listed)),
-            Self::Dry(body, app) => Ok((body, Expect::Dry(app))),
+            Self::Dry(body, ask) => Ok((body, Expect::Dry(ask))),
             Self::Guide(body, app) => Ok((body, Expect::Guide(app))),
             Self::LocalVisual(..) => Err(LOCAL),
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -500,6 +504,7 @@ impl Planner {
             allow_batch: false,
             batch: None,
             dry,
+            unseen: false,
             options: options::Options::new(provider, &model, &crate::login_env::lookup),
             #[cfg(all(windows, feature = "native-runtime"))]
             sight: pictures::Sight::new(invocation),
@@ -555,7 +560,7 @@ impl Planner {
     pub(super) fn sees(&self) -> bool {
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.sight.on() {
-            return !self.dry;
+            return true;
         }
         self.visual && !self.elsewhere()
     }
@@ -569,8 +574,7 @@ impl Planner {
     /// window comes first, since only that request can ask for one. Private has its own app and matcher.
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn may_look_first(&self) -> bool {
-        !self.dry
-            && !self.lookup
+        !self.lookup
             && self.remaining == MAX_TURNS
             && self.conversation.history.is_empty()
             && self.conversation.private_app.is_none()
@@ -673,14 +677,15 @@ impl Planner {
     #[cfg(test)]
     pub(super) fn dry_fixture(
         &mut self,
+        feedback: Option<&str>,
         response: fn(&Value) -> Vec<u8>,
         cancelled: &AtomicBool,
     ) -> Result<Turn, &'static str> {
-        self.next_with(None, None, cancelled, async |_, destination, request, _| {
-            let (Destination::Local(_), Request::Dry(body, app)) = (destination, request) else {
+        self.next_with(feedback, None, cancelled, async |_, destination, request, _| {
+            let (Destination::Local(_), Request::Dry(body, ask)) = (destination, request) else {
                 panic!("unexpected transport");
             };
-            decode_with(&response(&body), |content| dry::decode(content, app.as_deref())).ok_or(INVALID)
+            decode_with(&response(&body), |content| dry::decode(content, &ask)).ok_or(INVALID)
         })
     }
 
@@ -733,12 +738,7 @@ impl Planner {
         let running = self.first_app.take();
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let running: Option<Box<str>> = None;
-        if !self.dry
-            && remaining == MAX_TURNS
-            && self.conversation.history.is_empty()
-            && feedback.is_none()
-            && image.is_none()
-        {
+        if remaining == MAX_TURNS && self.conversation.history.is_empty() && feedback.is_none() && image.is_none() {
             let goal = &self.conversation.goal;
             let private = self
                 .conversation
@@ -821,21 +821,23 @@ impl Planner {
                 instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
             Request::Guide(self.shaped(body), app)
         } else if self.dry {
-            if feedback.is_some() || image.is_some() {
+            if image.is_some() || self.visual {
                 return Err(LOCAL);
             }
             let c = &self.conversation;
-            let rules = match c.private_app {
-                Some(_) => format!("{}{PRIVATE}", dry::RULES).into(),
-                None => std::borrow::Cow::Borrowed(dry::RULES),
-            };
+            let look = c.dry_look(self.unseen)?;
+            let mut rules = dry::rules(look, if c.lists { dry::LIST } else { dry::CAPTION });
+            if c.private_app.is_some() {
+                rules.push_str(PRIVATE);
+            }
             body["messages"][0]["content"] =
                 instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
             // A user correction may interrupt the one in-flight response.
             // Keep its original deadline and charge every request, including
             // the interrupted one. Only the UI can approve a fresh request.
             self.remaining = remaining - 1;
-            Request::Dry(self.shaped(body), self.conversation.private_app.clone())
+            let only = self.conversation.private_app.clone();
+            Request::Dry(self.shaped(body), dry::Ask { only, look })
         } else if self.visual {
             if !matches!(self.destination, Destination::Local(_)) {
                 return Err(LOCAL);
@@ -940,7 +942,7 @@ impl Planner {
                 Turn::Done(_) => {}
                 // The words of a step come from a look at this app alone.
                 Turn::GuideStep(_) if self.guide => {}
-                // Titles of kinds of steps. Each step was for this app.
+                // Words to show. Each step was for this app.
                 Turn::DryPlan(_) if self.dry => {}
                 Turn::Action(action) if super::private_drive::allowed(app, action) => {}
                 _ => return Err(INVALID),
@@ -985,10 +987,17 @@ impl Planner {
             return Err(INVALID);
         }
         if self.dry {
-            if matches!(turn, Turn::Action(_) | Turn::Batch(_)) {
-                return Err(INVALID);
-            }
-            return Ok(turn);
+            self.remaining = remaining.saturating_sub(1);
+            return match turn {
+                Turn::DryPlan(_) | Turn::Done(_) => Ok(turn),
+                // Only the first answer can be one, see `dry::decode`. The session asks before it looks.
+                Turn::Action(action) if feedback.is_none() && action["kind"] == "read" => {
+                    let look = Turn::Action(self.conversation.look(&action["app"]));
+                    self.conversation.check(&look, remaining)?;
+                    Ok(look)
+                }
+                _ => Err(INVALID),
+            };
         }
         if let Turn::Batch(batch) = turn {
             return self.begin_batch(batch, remaining, cancelled);

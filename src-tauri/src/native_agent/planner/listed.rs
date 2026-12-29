@@ -127,7 +127,7 @@ impl Planner {
         let pictures = self.sight.on();
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let pictures = false;
-        if pictures || self.dry || self.allow_batch || !self.conversation.history.is_empty() {
+        if pictures || self.allow_batch || !self.conversation.history.is_empty() {
             return Err(LOCAL);
         }
         self.visual = false;
@@ -249,6 +249,7 @@ pub(in crate::native_agent) fn works_with(kind: &Invocation) -> bool {
         && (crate::native_agent::text_handoff_profile(kind)
             || overlay_model(kind, "--local-act").is_some()
             || overlay_model(kind, "--local-preview").is_some()
+            || overlay_model(kind, "--local-dry").is_some()
             || crate::native_agent::private_bar::plain(kind).is_some()
             || (background_drive::planner(kind) && visual_model(kind).is_some()))
 }

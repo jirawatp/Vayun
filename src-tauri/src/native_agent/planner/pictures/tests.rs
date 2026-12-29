@@ -221,7 +221,7 @@ fn only_a_marked_worker_shows_pictures() {
             .into(),
         ..launch("--cloud-bar", "openai", "sees-all")
     };
-    assert!(!takes(&dry) && Planner::new(&dry, "Save the note").is_err());
+    assert!(takes(&dry) && Planner::new(&dry, "Save the note").unwrap().sees());
     let env = ModelRef::parse("ollama/llama3.2-vision").unwrap().env().into();
     let local = Invocation {
         env,

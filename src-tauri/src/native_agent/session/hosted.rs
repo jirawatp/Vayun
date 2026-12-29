@@ -107,8 +107,10 @@ impl<F: Fn(String)> Engine<F> {
                  needs separate approval. No screenshots or OCR go to it. No input."
             ),
             Mode::Dry => format!(
-                "Send the text of this {what}{before} to {name}{link} for one dry run? One {paid}request. No desktop \
-                 access or input. Only the proposed steps or a text answer will be shown."
+                "Send the text of this {what}{before} to {name}{link} for one dry run? Up to {} {paid}requests. {} No \
+                 input. Only the proposed steps or a text answer will be shown.",
+                dry::REQUESTS,
+                self.dry_sends(task)
             ),
         };
         let notes = match &task.notes {

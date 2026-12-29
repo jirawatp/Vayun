@@ -770,14 +770,18 @@ voice, early start, realtime brain, external policy and worker overrides
 off. MCP can be on or off. Other profiles retain their original routing.
 
 The bar names the model and asks before sharing text on loopback.
-One approved request can return a text answer or a proposed sequence
-of 1 to 16 steps. The worker validates every step before showing fixed
-titles and a count. It cannot read windows or send input. It discards
-the proposed coordinates, app names, keys and typed content. A preview
+As in the Python bridge, the model may look first. It can propose one read of one
+app, or Vayun does if the request names one running app, and that look has a question of its own. After a no, or
+if the window has nothing to read, the plan is made from the request alone, and the summary says so. One yes to the
+model covers up to 3 requests, which return a text answer or a proposed sequence
+of 1 to 16 steps. The worker validates every step before it shows any. At the bar a step
+shows the app, the kind and the model's title in quotes, or what it would type if it has no title. An MCP client
+and a task in Private mode get the title alone, or a fixed one. Titles are one line of at most 160 characters. The
+worker cannot send input, and it discards the proposed coordinates. A preview
 does not establish that the task succeeded.
 
 A correction can interrupt the request before the first step is shown.
-Resuming or revising it requires fresh consent. Only requests issued count
+Resuming or revising it requires fresh consent, and a look is asked about again. Only requests issued count
 toward the original limit of 40 calls. See the
 [offline comparison](../qa/windows-runtime/dry-plan.md) for the
 isolated session and the checks still needed before installation.
@@ -1114,7 +1118,7 @@ Ollama or LM Studio task model. For a Private task a hosted model works as well.
   Act shares approved pictures with a model that accepts images and the
   [controls as text](#work-without-pictures) with any other. Guide shares such a list for each step and sends no input. A hosted
   model that accepts images gets a picture in Guide too.
-  Dry run looks at no window. Changing the scope, the mode or an input
+  Dry run looks at the picked app once at most. Changing the scope, the mode or an input
   setting retires the task. A change of the request in mid-task keeps the
   same app and asks again. A follow-up in the same mode asks before it shares the previous
   request and summary. No stream, notes, batch or realtime model may enter
@@ -1593,9 +1597,9 @@ the compatibility worker. See the [offline checks](../qa/windows-runtime/migrati
 In a default build the local Dry worker can accept an authenticated
 MCP `run_task` for Ollama or LM Studio, with pause on input enabled and
 spoken approvals disabled. Keep the preview and agent overrides unset.
-The worker asks before sending one request to the local model. It can
-return an answer or preview 1 to 16 proposed steps. It has no capture
-source, no input and no access to the bar's notes, previous requests
+The worker asks before sending the request to the local model. It can
+return an answer or preview 1 to 16 proposed steps, after one look at an app that has a question of its
+own. It has no input and no access to the bar's notes, previous requests
 or foreground hint. Start a new task for another request. A refusal,
 scope change or stop never sends the same request to a second planner.
 The [offline measurements](../qa/windows-runtime/dry-handoff.md)

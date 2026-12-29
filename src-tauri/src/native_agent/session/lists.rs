@@ -38,9 +38,9 @@ impl<F: Fn(String)> Engine<F> {
             && self.captures.is_none()
     }
 
-    /// The modes for lists. A dry run reads nothing, and the older preview worker shows captions.
+    /// The modes for lists. The older preview worker shows captions.
     pub(super) fn lists_fit(&self, task: &Task) -> bool {
-        !self.gives_lists() || task.mode == "act" || self.local_guide(task)
+        !self.gives_lists() || task.mode == "act" || self.local_guide(task) || self.dry_plan()
     }
 
     /// The input is for a control in the last list, or for what has the focus.
@@ -58,6 +58,11 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             &CONTROLS
         }
+    }
+
+    /// What one approved read gives away.
+    pub(super) fn list_text(&self) -> &'static str {
+        self.words().text
     }
 
     /// The part of the first question that says what every request may have.
@@ -229,6 +234,8 @@ impl<F: Fn(String)> Engine<F> {
         let list = match list {
             Ok(list) if background && list.empty() => return self.refuse(task, id, UNREADABLE),
             Ok(list) => list.scrubbed(|text| self.scrubber.text(text)),
+            // The request alone still makes a plan.
+            Err(UNREADABLE) if self.dry_plan() => return self.plan_unseen(task, cancelled),
             // Another read of the same window would find no more.
             Err(UNREADABLE) => return self.refuse(task, id, UNREADABLE),
             Err(reason) if crate::native_agent::desktop::behind(reason) && self.can_reach(task, &op.data) => {
