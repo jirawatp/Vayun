@@ -634,10 +634,12 @@ whenever the question can hold words of that window. In doubt it asks in Vayun.
 | All questions once you changed the task in Vayun | Vayun |
 
 The form does not get the words that the model uses for a click, a scroll or a key. The panel in Vayun shows them beside
-the question, and the client gets them in the title of the step once you allowed it. A warning that they bring is in both.
+the question. Once you allowed the step they are in its title, which [every connected agent](privacy.md#other-agents-the-update-check-and-start-at-login)
+gets. A warning that they bring is in both.
 
 A handoff whose model gets only short captions has read no window. There the form can show proposed text too.
-The first question of each handoff says which of the two applies.
+The first question of each handoff says which of the two applies. It holds for the whole task, also if the model refuses
+a picture on the way.
 
 If the form cannot be shown or times out, review the question in Vayun. Click the question
 next to the mascot to open the panel. A decline, cancellation or unchecked answer skips the

@@ -767,7 +767,7 @@ in its form, for a local or hosted model that sees windows. They name the model,
 with text to type, the name of a control or text found in a window
 [stays in Vayun](mcp.md#where-to-answer-a-permission-question), and so does the one for the looks of a guide and every
 question in Private mode, about a background window or after you changed the task. The model's own words for a step are
-not in the form. The client gets them in the title of a step that you allowed.
+not in the form. Every connected agent gets them in the title of a step that you allowed.
 The text and pixels obtained for the checks stay in memory on this PC.
 In the compatibility build, enabling client forms can also send the
 approval question, including text proposed for typing, to the requesting

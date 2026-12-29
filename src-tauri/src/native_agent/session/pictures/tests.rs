@@ -371,6 +371,32 @@ fn a_model_that_refuses_the_picture_is_asked_about_captions_from_then_on() {
     }
 }
 
+/// What the model read in the pictures it took stays in its conversation, so its words may still be a window's.
+#[test]
+fn a_model_that_took_a_picture_and_then_refuses_one_keeps_its_words_out_of_the_clients_form() {
+    let typed = json!({"action":{"version":1,"kind":"type","app":"Notes","text":"From the letter"}});
+    let mut case = Case::new(
+        &["--cloud-handoff", PICTURES],
+        "custom/takes-one-only",
+        vec![
+            act("read"),
+            act("read"),
+            ("400 Bad Request", NONE.to_owned()),
+            says("custom", &typed),
+        ],
+        vec![Ok("Notes, first"), Ok("Notes, second")],
+    );
+    let (ask, _) = case.start("act");
+    let (ask, _) = asked(&case.yes(&ask));
+    let (ask, question) = asked(&case.yes(&ask));
+    assert!(question.contains("send this one picture"), "{question}");
+    let events = case.yes(&ask);
+    let ask = events.last().unwrap();
+    assert!(ask["question"].as_str().unwrap().contains("From the letter"), "{events:?}");
+    assert!(ask["id"].as_str().unwrap().starts_with("native-private-"), "{ask}");
+    assert_eq!(case.sent(), [false, true, true, false]);
+}
+
 #[test]
 fn a_guide_sends_one_picture_and_no_input() {
     let step = json!({"app":"Notes","step":{"title":"Click File","x":1,"y":1}});

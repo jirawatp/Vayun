@@ -7,9 +7,14 @@ const SOME: &str = " Client forms can show only the questions that hold no words
 const TYPED: &str = " Client forms can show proposed text before approval.";
 
 impl<F: Fn(String)> Engine<F> {
-    /// The model gets pictures or the text of a window, so a step that it proposes can repeat them.
+    /// The model gets pictures or the text of a window, so a step that it proposes can repeat them. It still can after
+    /// it refused a picture, because it may have read the ones before.
     pub(super) fn model_sees(&self, task: &Task) -> bool {
-        self.visual_handoff || self.hosted_pictures(task) || self.gives_lists() || self.background_worker()
+        self.visual_handoff
+            || self.hosted_pictures(task)
+            || matches!(&task.route, Route::Model(planner) if planner.began_with_pictures())
+            || self.gives_lists()
+            || self.background_worker()
     }
 
     /// What the first question says of the client's form. Nothing where every question stays here.

@@ -143,6 +143,8 @@ fn along(axis: usize, at: u64, map: impl FnOnce([u32; 2]) -> Option<[u32; 2]>) -
 
 pub(super) struct Sight {
     on: bool,
+    /// What the first question said of this task. A refused picture does not change it.
+    began_on: bool,
     grid: bool,
     /// The model is Anthropic's own, also behind a router.
     anthropic: bool,
@@ -155,8 +157,10 @@ pub(super) struct Sight {
 
 impl Sight {
     pub(super) fn new(launch: &Invocation) -> Self {
+        let on = takes(launch);
         Self {
-            on: takes(launch),
+            on,
+            began_on: on,
             grid: hosted::worker(launch).is_some_and(|worker| worker.origin.realtime()),
             // The provider's name, or the start of the model's name at a router.
             anthropic: launch
@@ -174,6 +178,10 @@ impl Sight {
 
     pub(super) fn on(&self) -> bool {
         self.on
+    }
+
+    pub(super) fn began_on(&self) -> bool {
+        self.began_on
     }
 
     /// The pixels of the picture that goes with the next request.
