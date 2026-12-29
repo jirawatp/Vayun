@@ -374,7 +374,7 @@ impl<F: Fn(String)> Engine<F> {
         if !current() || !local::enabled() {
             return Err(INTERRUPTED);
         }
-        let image = Desktop::with_door(&self.invocation.cwd, Door::Closed).locator_image(&request.app, cancelled)?;
+        let image = Desktop::with_door(Door::Closed).locator_image(&request.app, cancelled)?;
         if !current() {
             return Err(INTERRUPTED);
         }

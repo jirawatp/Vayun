@@ -37,10 +37,10 @@ notes change no confirmation. *Never send notes* keeps them stored and sends non
 
 ### How sure is "asks first"?
 
-**In the Windows app** (the build without Python) every step asks: each look at a window, and each click, keystroke
+**In the Windows app** every step asks: each look at a window, and each click, keystroke
 or text. No setting turns that off, so Settings → Privacy shows the two confirmation switches on and fixed. A yes
 covers one step. Only an agreement for repeated clicks covers more, and it names its area and limits. In the Demo,
-which sends no input, you can change both switches. What follows about them is for the other builds.
+which sends no input, you can change both switches. What follows about them is for macOS and Linux.
 “Pause when I use the mouse or keyboard” works in all of them.
 
 In Settings → Privacy, the two confirmation switches and “Pause when I use the mouse or keyboard”
@@ -102,7 +102,7 @@ the agent needs your help. Keep the window open and restored. Apps may bring the
 **Pause when I use the mouse or keyboard** still pauses the task in Act mode if enabled. In Background mode you
 can go on working: only a step for the very window you are using is held back, and the agent looks at it and asks
 again. This switch is
-off by default and leaves your confirmation settings unchanged. In the isolated native Windows build it works with
+off by default and leaves your confirmation settings unchanged. It works with
 every task model. One that accepts no images gets the controls of the window
 [as text](privacy.md#text-of-a-window-for-models-without-pictures). If a window reports none, the task ends with a
 message instead of taking your mouse.
@@ -113,7 +113,7 @@ Vayun normally asks Windows for the buttons, fields and text that an app reports
 does. Turn on **Settings → Privacy and safety → Visible pixels only (Windows)** to stop that. Vayun then works from a
 picture of the window in front, with the text that Windows recognizes in it on this PC. A step that names no app uses
 [a picture of the whole screen](privacy.md#one-whole-screen-on-windows), with a question of its own. The switch is off
-by default and is shown only in the Windows build without Python. Changing it ends a running task.
+by default and is shown only in the Windows app. Changing it ends a running task.
 
 While it is on:
 

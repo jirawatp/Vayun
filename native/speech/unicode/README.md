@@ -17,5 +17,3 @@ Ordinary builds compile the checked-in text. To verify the tables under
 the Windows resource guard, use the development interpreter with
 `-I -B -S scripts/voice_unicode.py --check`. Omit `--check` only to
 regenerate the file. The reported SHA-256 uses UTF-8 and LF line endings.
-Run `-I -B -S qa/check_voice_unicode.py` with the release speech DLL
-under the same guard to compare the native implementation with CPython.

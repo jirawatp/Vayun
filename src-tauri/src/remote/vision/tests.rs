@@ -13,7 +13,7 @@ const CAPTION: &str =
 
 fn input() -> VisionCheck {
     let request = parse_action(FIXTURE.lines().next().unwrap()).unwrap();
-    assert!(request.overlay_request().is_none() && request.bridge_line().is_none());
+    assert!(request.overlay_request().is_none() && request.worker_line().is_none());
     let RemoteAction::Vision(check) = request else { panic!() };
     check
 }

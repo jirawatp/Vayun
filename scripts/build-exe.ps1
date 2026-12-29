@@ -1,10 +1,11 @@
-# Builds the Vayun installer for Windows (an NSIS setup .exe). It holds ten
+# Builds the Vayun installer for Windows (an NSIS setup .exe). It holds eight
 # files and no interpreter, script or managed program.
 # Usage: scripts\build-exe.ps1 [-Install]
 #   -Install  also runs the installer silently for the current user
 # For Windows PowerShell 5.1 and PowerShell 7. Needs Rust (https://rustup.rs), Node.js and the Visual Studio
 # C++ Build Tools. The installer is unsigned, so SmartScreen warns on first run: More info > Run anyway.
-# Isolated clean-VM installer only. Run under the Windows guard with PowerShell 7.
+# Isolated clean-VM installer only. Run it in your own PowerShell 7 window: the
+# compiler takes more memory than the Windows guard allows.
 # -NativeRuntime -Name native-runtime-123 -DepsName native-deps-01 [-BuildInputs | -FromStage]
 # The default native route builds a fresh stage. -FromStage re-audits an existing one.
 [CmdletBinding(DefaultParameterSetName = 'Standard', PositionalBinding = $false)]
@@ -45,7 +46,7 @@ $Started = [DateTime]::UtcNow
 
 # The notice writer reads Cargo's graph offline. Let Cargo fetch exactly that
 # graph first, so a clean machine works too.
-cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml --features 'native-runtime,tauri/custom-protocol,mcp-launcher' | Out-Null
+cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml --features 'tauri/custom-protocol,mcp-launcher' | Out-Null
 if ($LASTEXITCODE) { throw 'Fetching the Rust crates failed.' }
 $Assets = @{}
 foreach ($File in 'bridge/windows-speech/lib/onnxruntime.dll', 'bridge/windows-speech/lib/sherpa-onnx-c-api.dll') {
@@ -60,8 +61,7 @@ Write-VayunNativeNotices -Root $Root -OutFile $Fresh -RuntimeAssets $Assets
 & "$PSScriptRoot\build-windows-mcp.ps1" -Stage
 & "$PSScriptRoot\build-windows-app.ps1" -Package
 node node_modules/@tauri-apps/cli/tauri.js bundle --bundles nsis --config src-tauri/tauri.licenses.conf.json `
-  --config src-tauri/tauri.mcp-win.conf.json --config src-tauri/tauri.speech-win.conf.json `
-  --config src-tauri/tauri.speech-libs-win.conf.json --config src-tauri/tauri.vision-win.conf.json
+  --config src-tauri/tauri.mcp-win.conf.json --config src-tauri/tauri.speech-libs-win.conf.json
 if ($LASTEXITCODE) { throw 'Building the installer failed.' }
 
 # Check what Tauri packed: the script it gave to NSIS and every source in it.
@@ -73,7 +73,7 @@ Assert-VayunStandardManifest -Lines ([IO.File]::ReadAllLines((Join-Path $Root 's
 foreach ($File in $Sources.Keys) {
     if ($File -match '\.(exe|dll)$') { Assert-VayunNativeImage ([IO.File]::ReadAllBytes($Sources[$File])) }
 }
-Assert-VayunExecutable $Desktop
+Assert-VayunExecutable $Desktop -Desktop
 Assert-VayunExecutable $Sources['vayun-mcp.exe']
 Assert-VayunNativeProductVersion $Version ([Diagnostics.FileVersionInfo]::GetVersionInfo($Desktop).ProductVersion)
 

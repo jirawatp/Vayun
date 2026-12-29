@@ -1,15 +1,10 @@
 //! The setup report, and the built app binary run with `--doctor` and a stand-in Python in a checkout's `.venv`.
-
-use std::ffi::OsString;
+#![cfg(not(windows))]
 
 use vayun_lib::doctor::*;
 use vayun_lib::keys::KeySource;
 use vayun_lib::model_ref::ModelRef;
 use vayun_lib::permissions::Permissions;
-
-fn words(words: &[&str]) -> Vec<OsString> {
-    words.iter().map(OsString::from).collect()
-}
 
 fn model(provider: &str) -> ModelRef {
     ModelRef {
@@ -54,43 +49,6 @@ fn statuses(facts: &Facts) -> Vec<(Status, String)> {
 
 fn fixes(facts: &Facts) -> Vec<String> {
     lines(facts).into_iter().filter_map(|l| l.fix).collect()
-}
-
-#[test]
-fn only_the_doctor_flag_starts_the_check_and_ping_is_opt_in() {
-    assert_eq!(options(&words(&["--doctor"])), Some(Ok(Options::default())));
-    assert_eq!(
-        options(&words(&["--doctor", "--ping"])),
-        Some(Ok(Options { ping: true, json: false }))
-    );
-    assert_eq!(options(&words(&["--mcp"])), None);
-    assert_eq!(options(&[]), None);
-}
-
-#[test]
-fn json_is_opt_in_and_combines_with_ping_in_either_order() {
-    assert_eq!(
-        options(&words(&["--doctor", "--json"])),
-        Some(Ok(Options { ping: false, json: true }))
-    );
-    let both = Some(Ok(Options { ping: true, json: true }));
-    assert_eq!(options(&words(&["--doctor", "--ping", "--json"])), both);
-    assert_eq!(options(&words(&["--doctor", "--json", "--ping"])), both);
-}
-
-#[test]
-fn anything_else_after_the_flag_is_refused_with_the_usage() {
-    for arguments in [
-        vec!["--doctor", "--pong"],
-        vec!["--doctor", "--json", "--json"],
-        vec!["--doctor", "--ping", "--ping"],
-        vec!["--doctor", "--json", "--pong"],
-    ] {
-        let Some(Err(message)) = options(&words(&arguments)) else {
-            panic!("expected a refusal for {arguments:?}");
-        };
-        assert!(message.contains("--doctor --ping --json"), "{message}");
-    }
 }
 
 #[test]
@@ -264,15 +222,6 @@ fn wayland_fails_and_says_how_to_switch_while_x11_passes() {
 }
 
 #[test]
-fn windows_has_no_desktop_line() {
-    let facts = Facts {
-        desktop: Desktop::Windows,
-        ..facts()
-    };
-    assert!(statuses(&facts)[0].1.starts_with("Model:"));
-}
-
-#[test]
 fn a_missing_key_names_its_variable_and_both_ways_to_add_it() {
     let facts = Facts {
         key: Some(("OPENROUTER_API_KEY", None)),
@@ -401,10 +350,8 @@ fn the_probe_line_is_found_among_other_output() {
     assert_eq!(parse_probe("Traceback (most recent call last):"), None);
 }
 
-#[cfg(unix)]
 mod common;
 
-#[cfg(unix)]
 mod binary {
     use super::common::write_script;
     use std::path::Path;

@@ -80,7 +80,7 @@ fn only_the_last_edit_that_never_began_gives_its_slot_back() {
     assert!(off == Editor::Off);
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn both_profiles_require_an_independent_read_per_edit_and_stop_on_interruption() {
     use crate::native_agent::planner::{Planner, Request, Turn, WindowImage, INVALID};

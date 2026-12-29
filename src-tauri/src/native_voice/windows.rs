@@ -56,9 +56,9 @@ fn pin(path: &Path) -> Option<File> {
     (info.is_file() && info.len() > 0 && info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(file)
 }
 
-fn model(bridge: &Path, key: &str, default: &str) -> Option<PathBuf> {
+fn model(dir: &Path, key: &str, default: &str) -> Option<PathBuf> {
     let path = match std::env::var_os(key).filter(|v| !v.is_empty()) {
-        Some(path) => bridge.join(path),
+        Some(path) => dir.join(path),
         None => {
             let profile = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()).or_else(|| {
                 let mut drive = std::env::var_os("HOMEDRIVE")?;
@@ -115,15 +115,15 @@ struct Installed {
 
 /// The Silero model, held open against replacement while it is loaded. Its
 /// runtime libraries are here, and `vayun_speech` checks their hashes on use.
-fn vad_files(bridge: &Path) -> Option<(PathBuf, Vec<File>)> {
+fn vad_files(dir: &Path) -> Option<(PathBuf, Vec<File>)> {
     if !cfg!(target_arch = "x86_64") {
         return None;
     }
-    local(bridge)?;
-    if !crate::speech_resources::installed(bridge) {
+    local(dir)?;
+    if !crate::speech_resources::installed(dir) {
         return None;
     }
-    let vad = model(bridge, "VAYUN_VAD_MODEL", VAD)?;
+    let vad = model(dir, "VAYUN_VAD_MODEL", VAD)?;
     let detector = pin(&vad)?;
     if detector.metadata().ok()?.len() > 16 * 1024 * 1024 {
         return None;
@@ -131,39 +131,39 @@ fn vad_files(bridge: &Path) -> Option<(PathBuf, Vec<File>)> {
     Some((vad, vec![detector]))
 }
 
-fn installed(bridge: &Path) -> Option<Installed> {
-    let (_, mut files) = vad_files(bridge)?;
-    let folder = model(bridge, "VAYUN_VOICE_MODEL", ASR)?;
+fn installed(dir: &Path) -> Option<Installed> {
+    let (_, mut files) = vad_files(dir)?;
+    let folder = model(dir, "VAYUN_VOICE_MODEL", ASR)?;
     files.extend(check_models(&folder)?);
     Some(Installed { folder, _files: files })
 }
 
 /// Metadata and readable files only, like [`models_ready`]. It tells which of the two models is missing.
-pub(super) fn vad_ready(bridge: &Path) -> bool {
-    vad_files(bridge).is_some()
+pub(super) fn vad_ready(dir: &Path) -> bool {
+    vad_files(dir).is_some()
 }
 
 /// Metadata and readable files only. Loading and hash/version checks
 /// belong to an explicitly requested local session, never a status poll.
-pub(crate) fn models_ready(bridge: &Path) -> bool {
-    installed(bridge).is_some()
+pub(crate) fn models_ready(dir: &Path) -> bool {
+    installed(dir).is_some()
 }
 
 /// Silero alone: where an utterance starts and ends, and nothing about its
 /// words.
-pub(super) fn silero(bridge: &Path) -> Option<Silero> {
-    let bridge = bridge.to_owned();
+pub(super) fn silero(dir: &Path) -> Option<Silero> {
+    let dir = dir.to_owned();
     Silero::open(move || {
-        let (path, _files) = vad_files(&bridge)?;
-        let mut vad = sherpa::Vad::new(&bridge.join(API), &path)?;
+        let (path, _files) = vad_files(&dir)?;
+        let mut vad = sherpa::Vad::new(&dir.join(API), &path)?;
         Some(Box::new(move |pcm| vad.voiced(pcm)))
     })
 }
 
 /// The recognizer of short commands. It takes some seconds to load.
-pub(super) fn commands(bridge: &Path) -> Option<Commands> {
-    let files = installed(bridge)?;
-    Some(Commands(sherpa::Spotter::new(&bridge.join(API), &files.folder)?))
+pub(super) fn commands(dir: &Path) -> Option<Commands> {
+    let files = installed(dir)?;
+    Some(Commands(sherpa::Spotter::new(&dir.join(API), &files.folder)?))
 }
 
 /// Seconds since 1970 and since this computer started, as every writer of
@@ -188,9 +188,9 @@ mod tests {
     #[test]
     fn a_folder_without_the_packaged_speech_files_opens_no_detector_or_recognizer() {
         let folder = tempfile::tempdir().unwrap();
-        for bridge in [folder.path(), Path::new("relative")] {
-            assert!(!vad_ready(bridge) && !models_ready(bridge));
-            assert!(silero(bridge).is_none() && commands(bridge).is_none());
+        for dir in [folder.path(), Path::new("relative")] {
+            assert!(!vad_ready(dir) && !models_ready(dir));
+            assert!(silero(dir).is_none() && commands(dir).is_none());
         }
     }
 

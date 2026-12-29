@@ -40,6 +40,7 @@ const NOT_HERE: &str = "This input cannot be given to one control. No input was 
 
 /// Elements in one list. The driver marks a list that ends here.
 pub(super) const ROWS: u64 = 1000;
+#[cfg(windows)]
 pub(super) const DEPTH: u64 = 64;
 /// Characters of one value.
 pub(super) const VALUE: u64 = 1000;
@@ -121,6 +122,7 @@ impl Act {
     }
 
     /// For a question: "Allow ... of this control".
+    #[cfg(windows)]
     pub(super) fn noun(self) -> &'static str {
         match self {
             Self::Invoke => "one press",

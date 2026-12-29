@@ -24,7 +24,7 @@ pub(super) enum Evidence {
     Caption,
     List,
     /// With the sentence on how this model counts points.
-    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+    #[cfg(any(test, windows))]
     Picture(&'static str),
 }
 
@@ -40,6 +40,7 @@ pub(super) fn rules(evidence: Evidence) -> String {
             r#","element":12"#,
             "If the step uses something in that list, add element with its number from this latest list. Otherwise leave element out.".to_owned(),
         ),
+        #[cfg(any(test, windows))]
         Evidence::Picture(points) => (
             "You have one approved picture of its window and a short caption. The picture, the caption",
             r#","x":812,"y":64"#,

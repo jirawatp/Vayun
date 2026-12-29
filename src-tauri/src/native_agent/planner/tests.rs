@@ -29,7 +29,7 @@ fn configured(provider: &str, base: Option<&str>) -> Invocation {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn only_a_hosted_bar_turn_can_send_a_recap_and_it_never_inherits_input_or_notes() {
     let mut launch = configured("openai", None);

@@ -110,7 +110,7 @@ fn joined(mut turns: Vec<Exchange>, last: Exchange) -> Vec<Exchange> {
 pub(super) struct Earlier {
     pub(super) turns: Vec<Exchange>,
     /// Another worker of the app held it: a changed model or mode, or a restart of the worker.
-    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+    #[cfg(any(test, windows))]
     pub(super) moved: bool,
     /// Whom it went to before, when that is somebody else.
     from: Option<String>,
@@ -195,7 +195,7 @@ impl Seat {
     }
 
     /// As the Agent does when the page names the stopped task.
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     pub(super) fn renamed(&self, before: &str, task: &str) {
         rename(&self.shelf, before, task);
     }
@@ -215,6 +215,7 @@ impl Seat {
         });
         Some(Earlier {
             turns: kept.turns,
+            #[cfg(any(test, windows))]
             moved: kept.owner != self.id,
             from,
             recipient: kept.recipient,
@@ -271,12 +272,12 @@ impl Seat {
 /// Whether a new worker with this launch can go on from the bar's last turn.
 /// Core asks this before it refuses a follow-up on a changed model or mode.
 /// The worker checks it again and asks the person first.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn remembers(launch: &Invocation, command: &Value) -> bool {
     can_go_on(&SHARED, launch, command)
 }
 
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn can_go_on(shelf: &Shelf, launch: &Invocation, command: &Value) -> bool {
     let launch = super::without_tools(launch);
     // A background window has turns of its own, whatever model works in it.
@@ -286,12 +287,12 @@ fn can_go_on(shelf: &Shelf, launch: &Invocation, command: &Value) -> bool {
 }
 
 /// The page gave the conversation of a stopped task a new id.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn renamed(before: &str, task: &str) {
     rename(&SHARED, before, task);
 }
 
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn rename(shelf: &Shelf, before: &str, task: &str) {
     if let Some(kept) = &mut open(shelf).kept {
         if !kept.runs && kept.task == before {
@@ -301,12 +302,12 @@ fn rename(shelf: &Shelf, before: &str, task: &str) {
 }
 
 /// The app itself reports a failure. If the worker of that task was lost, it can say no more what the task was about.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn lost(event: &str) {
     lose(&SHARED, event);
 }
 
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn lose(shelf: &Shelf, event: &str) {
     let Ok(event) = serde_json::from_str::<Value>(event) else {
         return;
@@ -326,12 +327,12 @@ fn lose(shelf: &Shelf, event: &str) {
 
 /// A request of the bar that got no worker, because of `reason`. The next one may go on from it once that is settled.
 /// Never called in Private mode or for a background window, which keep nothing.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn refused(command: &Value, pending: Option<&str>, reason: &str) {
     refuse(&SHARED, command, pending, reason);
 }
 
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn refuse(shelf: &Shelf, command: &Value, pending: Option<&str>, reason: &str) {
     let selected = pending.and_then(|line| serde_json::from_str::<Value>(line).ok());
     let mode = selected.as_ref().unwrap_or(command)["mode"].as_str().unwrap_or("act");
@@ -351,7 +352,7 @@ fn refuse(shelf: &Shelf, command: &Value, pending: Option<&str>, reason: &str) {
 }
 
 /// As if a worker with this launch had finished the turn.
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) fn finished(launch: &Invocation, task: &str, mode: &str, request: &str, summary: &str) {
     Seat::shared().keep(
         &launch.env,

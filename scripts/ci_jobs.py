@@ -20,8 +20,7 @@ NO_JOB_READS = ("docs/", "assets/", "qa/local-model/", "qa/screen_probe/", ".git
 PAGE = ("src/", "public/", "brand/", "index.html", "package.json", "package-lock.json", "tsconfig.json",
         "vite.config.ts", "bridge/openskydive_bridge/providers.json")
 OVERLAY = (*PAGE, "tests/", "protocol/", "qa/overlay-webkit/")
-CORE = ("src-tauri/", "protocol/", "qa/replay/duplex_native.rs", "qa/replay/duplex_windows.rs",
-        "qa/picker_reference.py", "qa/bench_picker.py", "qa/bench_ui_demo.py",
+CORE = ("src-tauri/", "protocol/", "qa/replay/duplex_native.rs", "qa/bench_picker.py", "qa/bench_ui_demo.py",
         "bridge/openskydive_bridge/providers.json", "bridge/openskydive_bridge/languages.py")
 BRIDGE_CODE = ("bridge/openskydive_bridge/", "bridge/native/", "bridge/pyproject.toml")
 BRIDGE = ("bridge/", "protocol/")
@@ -40,6 +39,8 @@ READS = {
     "overlay-windows": OVERLAY,
     "core": (*CORE, "scripts/", "qa/compare_mcp_handoff.py", "qa/handoff/", "qa/check_mcp_handoff.py",
              "qa/bench_mcp_handoff.py", "bridge/openskydive_bridge/", "README.md", "bridge/tests/fake_app.py",
+             "bridge/pyproject.toml", "bridge/tests/__init__.py", "bridge/tests/mcp_reference/",
+             "bridge/tests/test_driving.py", "bridge/tests/test_window_frames.py",
              "qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_windows.py", "qa/phase_workloads.py",
              ".github/pull_request_template.md", ".github/workflows/build.yml"),
     "core-windows": CORE,

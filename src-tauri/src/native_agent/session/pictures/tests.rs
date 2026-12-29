@@ -77,12 +77,12 @@ impl Case {
         });
         let mut engine = Engine::new(config, emit);
         engine.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
-        engine.running_apps = |_, _| Err("no list in this test");
+        engine.running_apps = |_| Err("no list in this test");
         engine.key_available = |_| true;
         if bar {
             engine.local_bar = Some(Arc::new(|_| false));
         }
-        let mut desktop = Desktop::new(std::path::Path::new("absent"));
+        let mut desktop = Desktop::new();
         desktop.script = Some(desktop::Script {
             steps: vec![Ok(Reach::Front)].into(),
             acts: acts.into(),

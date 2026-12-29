@@ -19,7 +19,7 @@ pub static PROVIDERS: LazyLock<Vec<Provider>> = LazyLock::new(|| {
         .expect("providers.json lists the providers")
 });
 
-/// The variable that gives the bridge the address of a server of the person's own.
+/// The variable that gives the worker the address of a server of the person's own.
 pub const ADDRESS_VARIABLE: &str = "VAYUN_API_BASE";
 
 /// The variable a task cannot start without: the key, or the address of a server of the person's own, whose key is

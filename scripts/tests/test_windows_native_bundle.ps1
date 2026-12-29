@@ -10,7 +10,7 @@ function Read-VayunBundleResources([string]$Suffix) {
 
 $Maps = @((Read-VayunBundleResources ''), (Read-VayunBundleResources '.windows'))
 $Files = @('vayun.exe', 'bridge/openskydive_bridge/providers.json')
-foreach ($Group in 'licenses','mcp-win','speech-libs-win','speech-win','vision-win') {
+foreach ($Group in 'licenses','mcp-win','speech-libs-win') {
     $Files += @( (Read-VayunBundleResources ".$Group").Values )
 }
 $Name = 'native-runtime-123'
@@ -24,7 +24,7 @@ foreach ($Map in ($Maps + @($Decoded.bundle.resources))) {
 }
 if ($Decoded.productName -cne "Vayun Native QA $Name" -or
     $Decoded.identifier -cne "com.jirawatp.vayun.qa.$Name" -or $Decoded.mainBinaryName -cne 'vayun' -or
-    $Final.Count -ne 9 -or $Decoded.bundle.targets.Count -ne 1 -or $Decoded.bundle.targets[0] -cne 'nsis' -or
+    $Final.Count -ne 7 -or $Decoded.bundle.targets.Count -ne 1 -or $Decoded.bundle.targets[0] -cne 'nsis' -or
     $Decoded.bundle.externalBin.Count -or $Decoded.bundle.createUpdaterArtifacts -or
     $Decoded.bundle.windows.webviewInstallMode.type -cne 'skip' -or
     $Decoded.bundle.windows.nsis.installMode -cne 'currentUser' -or
@@ -47,10 +47,11 @@ function Assert-VayunBundleRejected([string]$Stage, [string[]]$Resources) {
     throw 'Accepted an invalid stage or unexpected resource.'
 }
 Assert-VayunBundleRejected '../release' $Files
-Assert-VayunBundleRejected $Name $Files[1..9]
+Assert-VayunBundleRejected $Name $Files[1..7]
 foreach ($Bad in 'bridge/runtime/x.exe','bridge/worker.PY','pyThon312.dll','a/../b','a//b','x.zip',
     'x/.venv/env','C:/outside', 'a\file', '/outside', 'VAYUN.EXE', 'bridge/computer-use-driver.exe',
-    'bridge/Interop.NativeUIA.dll', 'bridge/windows-driver/backend.json', 'bridge/screen-stream-win/a.exe', 'Capture.cs') {
+    'bridge/Interop.NativeUIA.dll', 'bridge/windows-driver/backend.json', 'bridge/screen-stream-win/a.exe', 'Capture.cs',
+    'bridge/openskydive_bridge/vayun_speech.dll', 'bridge/openskydive_bridge/vayun_vision.dll') {
     $BadList = $Files.Clone()
     $BadList[1] = $Bad
     Assert-VayunBundleRejected $Name $BadList
@@ -101,7 +102,7 @@ Assert-VayunManifestRejected ($Lines + @('!include "' + (Join-Path (Split-Path -
 $Release = [IO.Path]::GetFullPath((Join-Path $Root 'src-tauri/target/release/vayun.exe'))
 $Hooks = [IO.Path]::GetFullPath((Join-Path $Root 'src-tauri/windows/installer-hooks.nsh'))
 $Sources = [ordered]@{ 'bridge/openskydive_bridge/providers.json' = (Join-Path $Root 'bridge/openskydive_bridge/providers.json') }
-foreach ($Group in 'licenses','mcp-win','speech-libs-win','speech-win','vision-win') {
+foreach ($Group in 'licenses','mcp-win','speech-libs-win') {
     $Map = Read-VayunBundleResources ".$Group"
     foreach ($Key in $Map.Keys) { $Sources[$Map[$Key]] = Join-Path (Join-Path $Root 'src-tauri') $Key }
 }
@@ -128,7 +129,8 @@ function Assert-VayunStandardRejected([string[]]$Invalid, $Map = $Sources, [stri
     throw 'Invalid standard installer manifest was accepted.'
 }
 foreach ($Line in 'File "other.exe"', 'File /a "/oname=bridge\runtime\python.exe" "C:\old\python.exe"', $Standard[-1],
-    'File /a "/oname=bridge\openskydive_bridge\session.py" "C:\old\session.py"', '!define PRODUCTNAME "Vayun"',
+    'File /a "/oname=bridge\openskydive_bridge\session.py" "C:\old\session.py"',
+    'File /a "/oname=bridge\openskydive_bridge\vayun_speech.dll" "C:\old\vayun_speech.dll"', '!define PRODUCTNAME "Vayun"',
     ('!include "' + $Hook + '"'), ('!include "' + $Hooks + '"')) {
     Assert-VayunStandardRejected ($Standard + @($Line))
 }
@@ -141,14 +143,16 @@ Assert-VayunStandardRejected ($Standard -replace 'com\.jirawatp\.vayun"', 'com.j
 Assert-VayunStandardRejected ($Standard -replace 'downloadBootstrapper', 'offlineInstaller')
 Assert-VayunStandardRejected ($Standard -notmatch 'INSTALLWEBVIEW2MODE')
 Assert-VayunStandardRejected ($Standard -notmatch 'installer-hooks')
-Assert-VayunStandardRejected ($Standard -replace 'speech([\\/])release', 'speech$1debug')
+Assert-VayunStandardRejected ($Standard -replace 'build([\\/])windows-speech', 'build$1debug-speech')
 Assert-VayunStandardRejected $Standard $Sources $Hook
 $Fewer = [ordered]@{}
 foreach ($Key in $Sources.Keys) { if ($Key -cne 'NOTICE') { $Fewer[$Key] = $Sources[$Key] } }
 Assert-VayunStandardRejected ($Standard -notmatch 'oname=NOTICE"') $Fewer
-$More = [ordered]@{ 'bridge/windows-driver/backend.json' = (Join-Path $Root 'build/windows-driver/backend.json') }
-foreach ($Key in $Sources.Keys) { $More[$Key] = $Sources[$Key] }
-Assert-VayunStandardRejected ($Standard + @('File /a "/oname=bridge\windows-driver\backend.json" "' + $More['bridge/windows-driver/backend.json'] + '"')) $More
+foreach ($File in 'bridge/windows-driver/backend.json', 'bridge/openskydive_bridge/vayun_speech.dll', 'bridge/openskydive_bridge/vayun_vision.dll') {
+    $More = [ordered]@{ $File = (Join-Path $Root "build/old/$File") }
+    foreach ($Key in $Sources.Keys) { $More[$Key] = $Sources[$Key] }
+    Assert-VayunStandardRejected ($Standard + @('File /a "/oname=' + $File.Replace('/', '\') + '" "' + $More[$File].Replace('/', $Slash) + '"')) $More
+}
 $Main = Join-Path $Scripts 'build-windows-native-installer.ps1'
 $ParseIssues = $null
 $null = [Management.Automation.Language.Parser]::ParseFile($Main, [ref]$null, [ref]$ParseIssues)
@@ -162,4 +166,4 @@ foreach ($Marker in 'AuditOnly = $true', 'build-windows-native-runtime.ps1', 'if
 if ($Source -match '(?im)^\s*(Start-Process|Invoke-Expression|npm|npx|cargo|python|Remove-Item)\b') {
     throw 'Unexpected process or change to an existing install.'
 }
-Write-Output 'Clean-machine native bundle controls passed. Exactly 9 mapped resources.'
+Write-Output 'Clean-machine native bundle controls passed. Exactly 7 mapped resources.'

@@ -41,7 +41,7 @@ pub(crate) struct Context {
     /// Closed in a session that sees pixels only.
     pub(crate) door: Door,
     /// The thread that listens to Windows. `None` in tests without a desktop.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(crate) observer: Option<std::sync::Arc<super::observer::Observer>>,
 }
 
@@ -58,7 +58,7 @@ impl Context {
             directed: directed::State::default(),
             elements: elements::State::default(),
             door: Door::Open,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             observer: None,
         }
     }

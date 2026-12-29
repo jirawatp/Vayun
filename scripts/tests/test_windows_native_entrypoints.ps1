@@ -116,7 +116,7 @@ $Launcher = Read-VayunBuildSource 'build-windows-mcp.ps1'
 if ($Runtime.IndexOf('stage-windows-native-deps.ps1') -lt 0 -or
     $Runtime.IndexOf('stage-windows-native-deps.ps1') -ge $Runtime.IndexOf('Invoke-VayunNativeInputs') -or
     !$Runtime.Contains('Assert-VayunNativeProductVersion $AppVersion $Info.ProductVersion') -or
-    !$Inputs.Contains('cargo build --offline --locked --release --jobs 1') -or
+    !$Runtime.Contains('cargo build --offline --locked --release --jobs 1') -or $Inputs -match '\bcargo\b' -or
     !$Inputs.Contains('build-windows-mcp.ps1" -Stage -Isolated') -or
     !$Launcher.Contains("'build/native-runtime-cargo'") -or
     !$Launcher.Contains("'--offline', '--jobs', '1', '--target-dir', " + '$Target')) {

@@ -1,5 +1,5 @@
 # Prepare the isolated Windows qualification installer from a verified stage.
-# Execute only under the Windows job guard. Never install or launch the result.
+# It compiles nothing. Never install or launch the result.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('\Anative-runtime(?:-[0-9]{1,6})?\z')]
@@ -49,7 +49,7 @@ if (!$Bundle) {
 }
 
 # Use the checked-out CLI directly. Do not invoke the package manager or
-# the compatibility build. Require cached installer tools before starting.
+# the standard build. Require cached installer tools before starting.
 $Cli = Join-Path $Root 'node_modules/@tauri-apps/cli/tauri.js'
 Assert-VayunPlainPath $Cli
 foreach ($InputFile in 'NSIS-3.13/makensis.exe','NSIS-plugins/nsis_tauri_utils-0.6.1/Plugins/x86-unicode/nsis_tauri_utils.dll',

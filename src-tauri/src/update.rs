@@ -280,11 +280,12 @@ pub fn open_link(url: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+// A console program started by a GUI program gets a console window of its own unless this flag is set.
 #[cfg(windows)]
-pub(crate) fn hide_console(command: &mut Command) {
+fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
-    command.creation_flags(crate::backend::CREATE_NO_WINDOW);
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-pub(crate) fn hide_console(_command: &mut Command) {}
+fn hide_console(_command: &mut Command) {}

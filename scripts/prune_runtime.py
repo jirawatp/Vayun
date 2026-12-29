@@ -1,13 +1,12 @@
 """Deletes the files of the bundled Python runtime that nothing the app runs reads."""
 
 # Usage: <runtime's own python> -B -s scripts/prune_runtime.py <runtime root>
-# The root must be the runtime of the Python that runs this script: its folders come from sysconfig, so one rule
-# set serves the Windows layout (Lib, Scripts, DLLs) and the POSIX one (lib/python3.12, bin).
+# The root must be the runtime of the Python that runs this script: its folders come from sysconfig. Only the macOS
+# and Linux packages have one. The Windows app holds no Python.
 # Every rule must delete at least one file and the files the app needs must exist afterwards, or the run fails.
 
 import os
 import re
-import stat
 import subprocess
 import sys
 import sysconfig
@@ -27,35 +26,8 @@ STDLIB_TOOLS = ("tkinter", "idlelib", "turtledemo", "lib2to3", "pydoc_data", "en
 NATIVE_HELPER: Parts = ("computer_use", "_resources")
 # MLX compiles kernels against these headers: nothing under them is deleted either.
 MLX_HEADERS: Parts = ("mlx", "include")
-# win32com stays: model-written Python drives Excel, Word and Outlook through win32com.client.
-PYWIN32_UNUSED: tuple[Parts, ...] = (
-    ("pythonwin",), ("win32comext",), ("adodbapi",), ("isapi",), ("PyWin32.chm",), ("win32com", "demos"),
-    ("win32com", "libs"), ("win32", "Demos"), ("win32", "test"), ("win32", "scripts"), ("win32", "include"),
-    ("win32", "libs"),
-)
-# Installed packages such as mcp and portalocker import the win32 modules; pywintypes and pythoncom also need
-# pywin32_system32, which no rule names.
-PYWIN32_NEEDED: tuple[Parts, ...] = (
-    ("win32", "win32api.pyd"), ("win32", "win32job.pyd"), ("win32", "win32file.pyd"), ("win32", "win32cred.pyd"),
-    ("win32", "lib", "pywintypes.py"), ("pythoncom.py",), ("win32com", "__init__.py"),
-    ("win32com", "client", "__init__.py"),
-)
-# Tcl/Tk and its bundled extensions under lib/ on POSIX: tcl9.0, tcl9, tk9.0, itcl4.3.9, thread3.0.7.
-POSIX_TCL_DIR = re.compile(r"(tcl|tk|itcl|thread|tdbc)\d[\w.]*")
-WINDOWS_TCL_DLL = re.compile(r"(tcl|tk)\d\w*\.dll")
-# CPython test modules and linker inputs have no role in the Windows
-# application. Only match these exact paths. Runtime DLLs and third-party
-# extension modules, including ctypes and speech inference, must stay.
-WINDOWS_TEST_EXTENSIONS = frozenset({
-    "_ctypes_test.pyd", "_testbuffer.pyd", "_testcapi.pyd", "_testclinic.pyd", "_testconsole.pyd",
-    "_testimportmultiple.pyd", "_testinternalcapi.pyd", "_testmultiphase.pyd", "_testsinglephase.pyd",
-})
-WINDOWS_LINK_LIBRARIES = frozenset({
-    ("numpy", "_core", "lib", "npymath.lib"),
-    ("numpy", "random", "lib", "npyrandom.lib"),
-    ("sherpa_onnx", "lib", "sherpa-onnx-c-api.lib"),
-    ("sherpa_onnx", "lib", "sherpa-onnx-cxx-api.lib"),
-})
+# Tcl/Tk and its bundled extensions under lib/: tcl9.0, tcl9, tk9.0, itcl4.3.9, thread3.0.7.
+TCL_DIR = re.compile(r"(tcl|tk|itcl|thread|tdbc)\d[\w.]*")
 STAR_IMPORT = "from numpy import *"
 
 
@@ -71,7 +43,6 @@ class Layout:
     include: Path
     scripts: Path
     python: Path
-    windows: bool
 
 
 @dataclass(frozen=True)
@@ -133,56 +104,29 @@ def rules_for(layout: Layout) -> list[Rule]:
     def source(entry: Entry) -> bool:
         return entry.parts[: len(sp)] == sp and not entry.folder_link and Path(entry.parts[-1]).suffix in SOURCE_SUFFIXES
 
-    rules: list[Rule] = []
-    if layout.windows:
-        rules += [Rule(f"pywin32 {'/'.join(part)}", "pywin32 extras", under(sp + part)) for part in PYWIN32_UNUSED]
-    rules += [
+    rules = [
         Rule("pip", "pip", pip),
         Rule("test suites in site-packages", "test suites", test_suite),
         Rule("stubs and C sources in site-packages", "stubs and C sources", source),
     ]
     rules += [Rule(f"standard library {tool}", "standard library tools", under(stdlib + (tool,))) for tool in STDLIB_TOOLS]
     rules.append(Rule("C headers", "headers and import libraries", under(relative(layout, layout.include))))
-    if layout.windows:
-        rules += [
-            Rule("CPython test extensions", "test suites", in_folder(("DLLs",), WINDOWS_TEST_EXTENSIONS.__contains__)),
-            Rule("package linker inputs", "headers and import libraries",
-                 lambda entry: not entry.folder_link and entry.parts[:len(sp)] == sp
-                 and entry.parts[len(sp):] in WINDOWS_LINK_LIBRARIES),
-            Rule("Tcl/Tk folder", "Tcl/Tk", under(("tcl",))),
-            Rule("Tcl/Tk libraries", "Tcl/Tk", in_folder(("DLLs",), lambda name: bool(WINDOWS_TCL_DLL.fullmatch(name)))),
-            Rule("_tkinter module", "Tcl/Tk", in_folder(("DLLs",), lambda name: name.startswith("_tkinter."))),
-            Rule("import libraries", "headers and import libraries", under(("libs",))),
-            Rule("launchers", "launchers", under(scripts)),
-        ]
-    else:
-        rules += [
-            Rule("Tcl/Tk folders", "Tcl/Tk", folder_under(lib, lambda name: bool(POSIX_TCL_DIR.fullmatch(name)))),
-            Rule("Tcl/Tk libraries", "Tcl/Tk", in_folder(lib, lambda name: name.startswith(("libtcl", "libtk")))),
-            Rule("_tkinter module", "Tcl/Tk", in_folder(stdlib + ("lib-dynload",), lambda name: name.startswith("_tkinter."))),
-            Rule("build configuration", "headers and import libraries", folder_under(stdlib, lambda name: name.startswith("config-"))),
-            Rule("pkg-config files", "headers and import libraries", under(lib + ("pkgconfig",))),
-            # bin/python3.12 has the interpreter built in, and no module in the runtime links libpython.
-            Rule("libpython", "headers and import libraries", in_folder(lib, lambda name: name.startswith("libpython"))),
-            # bin/python3 is what the app starts; on macOS it is a symlink to bin/python3.12.
-            Rule("launchers", "launchers", in_folder(scripts, lambda name: not name.startswith("python"))),
-        ]
+    rules += [
+        Rule("Tcl/Tk folders", "Tcl/Tk", folder_under(lib, lambda name: bool(TCL_DIR.fullmatch(name)))),
+        Rule("Tcl/Tk libraries", "Tcl/Tk", in_folder(lib, lambda name: name.startswith(("libtcl", "libtk")))),
+        Rule("_tkinter module", "Tcl/Tk", in_folder(stdlib + ("lib-dynload",), lambda name: name.startswith("_tkinter."))),
+        Rule("build configuration", "headers and import libraries", folder_under(stdlib, lambda name: name.startswith("config-"))),
+        Rule("pkg-config files", "headers and import libraries", under(lib + ("pkgconfig",))),
+        # bin/python3.12 has the interpreter built in, and no module in the runtime links libpython.
+        Rule("libpython", "headers and import libraries", in_folder(lib, lambda name: name.startswith("libpython"))),
+        # bin/python3 is what the app starts; on macOS it is a symlink to bin/python3.12.
+        Rule("launchers", "launchers", in_folder(scripts, lambda name: not name.startswith("python"))),
+    ]
     return rules
 
 
 def must_exist(layout: Layout) -> list[Path]:
-    paths = [layout.python, layout.site_packages / "numpy" / "testing" / "__init__.py"]
-    if layout.windows:
-        paths += [layout.site_packages.joinpath(*part) for part in PYWIN32_NEEDED]
-    return paths
-
-
-def is_link(path: str) -> bool:
-    """A symlink, or on Windows any reparse point such as a junction."""
-    info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode):
-        return True
-    return os.name == "nt" and bool(info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return [layout.python, layout.site_packages / "numpy" / "testing" / "__init__.py"]
 
 
 def walk(root: Path) -> list[Entry]:
@@ -194,7 +138,7 @@ def walk(root: Path) -> list[Entry]:
         with os.scandir(folder) as items:
             for item in items:
                 path = Path(item.path)
-                link = is_link(item.path)
+                link = item.is_symlink()
                 if item.is_dir(follow_symlinks=False) and not link:
                     folders.append(path)
                     continue
@@ -208,7 +152,7 @@ def local_wheel_records(site_packages: Path) -> list[Path]:
     return [
         file
         for info in site_packages.glob("openjiuwen_computeruse-*.dist-info")
-        if not is_link(str(info)) and info.is_dir()
+        if not info.is_symlink() and info.is_dir()
         for name in ("direct_url.json", "uv_cache.json")
         if (file := info / name).is_file()
     ]
@@ -241,11 +185,7 @@ def plan(layout: Layout, entries: list[Entry]) -> dict[Rule, list[Entry]]:
 def delete(layout: Layout, entries: list[Entry]) -> None:
     parents: set[Path] = set()
     for entry in entries:
-        # os.rmdir removes a Windows folder link or junction without touching its target.
-        if entry.folder_link and os.name == "nt":
-            os.rmdir(entry.path)
-        else:
-            os.unlink(entry.path)
+        os.unlink(entry.path)
         parents.add(entry.path.parent)
     # Folders the prune emptied go too, deepest first; the walk up stops at the first folder that still holds files.
     for folder in sorted(parents, key=lambda path: len(path.parts), reverse=True):
@@ -296,18 +236,15 @@ def prune(layout: Layout, python: Path) -> None:
 
 def own_layout() -> Layout:
     """The layout of the runtime that runs this script, from sysconfig."""
-    # Resolved, the paths carry the names on disk: sysconfig says Include where the Windows runtime has include.
     root = Path(sys.prefix).resolve()
     paths = {name: Path(path).resolve() for name, path in sysconfig.get_paths().items()}
-    windows = os.name == "nt"
     return Layout(
         root=root,
         stdlib=paths["stdlib"],
         site_packages=paths["purelib"],
         include=paths["include"],
         scripts=paths["scripts"],
-        python=root / "python.exe" if windows else paths["scripts"] / "python3",
-        windows=windows,
+        python=paths["scripts"] / "python3",
     )
 
 

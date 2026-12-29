@@ -42,10 +42,10 @@ current user. It needs Windows x64, [Rust](https://rustup.rs), [Node.js](https:/
 C++ Build Tools. The script is written for Windows PowerShell 5.1, which comes with Windows, and for PowerShell 7.
 It needs no Python, uv or .NET SDK.
 
-The installer holds ten files: `vayun.exe` (the app, its agent and its desktop driver, built with the Cargo feature
-`native-runtime`), `vayun-mcp.exe`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, the provider list
-`providers.json`, the Rust libraries `vayun_speech.dll` and `vayun_vision.dll`, and the speech engine's two
-libraries, `onnxruntime.dll` and `sherpa-onnx-c-api.dll`. The app's web pages are inside `vayun.exe`.
+The installer holds eight files: `vayun.exe` (the app, its agent, its voice and its desktop driver), `vayun-mcp.exe`,
+`LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, the provider list `providers.json`, and the speech engine's two
+libraries, `onnxruntime.dll` and `sherpa-onnx-c-api.dll`. The app's web pages are inside `vayun.exe`. There is one
+Windows app: `cargo build`, `cargo test` and `cargo clippy` in `src-tauri` need no Cargo feature on Windows.
 
 The two speech engine libraries come from one Python wheel, `sherpa-onnx-core` 2.0.4.
 [`provision-windows-native-deps.ps1`](../scripts/provision-windows-native-deps.ps1) downloads it from
@@ -54,10 +54,14 @@ after checking their own pinned hashes. Later builds use the checked copies in `
 computer without that access, `-Wheel <file>` takes a wheel you copied there, with the same checks. Cargo and npm
 fetch their packages the first time as well.
 
-The build fails when `vayun.exe` was built without `native-runtime`, when the installer would hold any file other than
-these ten, and when a program or library is not x64 machine code (a managed .NET image, for example). Files that an
-earlier version of the build left in `src-tauri\target\release\bridge` are moved to `build\retired`.
-`scripts\build-windows-app.ps1 -Package` builds only `vayun.exe` with its files beside it, without an installer.
+The build reads the finished programs without starting them. It fails when `vayun.exe` does not hold its own desktop
+driver or is the offline Demo, when `vayun.exe` or `vayun-mcp.exe` still names a file of the Python worker or the C#
+driver of earlier versions (such as `python.exe`), when the installer would hold any file other than these eight, and
+when a program or library is not x64 machine code (a managed .NET image, for example). Files that an earlier version of
+the build left in `src-tauri\target\release\bridge` are moved to `build\retired`. The installer removes the files of
+earlier versions from an installation that it updates.
+Once that has run, `scripts\build-windows-app.ps1 -Package` builds `vayun.exe` again with its files beside it, without
+an installer. It uses the notices, `vayun-mcp.exe` and the speech libraries that are already in `build\`.
 
 `scripts\build-exe.ps1 -NativeRuntime` builds a separate test installer for an empty virtual machine. It is
 described in [Moving Vayun to Rust](rust-migration.md#isolated-native-windows-development-package).
@@ -90,8 +94,7 @@ After reviewing the local release build, add `--run` to the final command for
 one offline `--check-demo` run. It requires byte equality with the local
 build. A Windows job limits it to the checker and one Demo process. It checks
 the synthetic confirmations, skipped steps, a stale answer and stop. It never
-opens a window. The old ignored `portable_demo` Rust integration test is
-for archived CPython previews only.
+opens a window.
 
 Keep the directory together. Open `vayun.exe` or `Start-Vayun-Demo.cmd`.
 Use the tray or Ctrl+Shift+Space and enter a made-up request. If another app

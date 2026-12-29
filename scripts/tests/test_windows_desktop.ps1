@@ -104,13 +104,24 @@ try {
     Assert-Case (Invoke-Case -Listed ($Tests | Where-Object { !$_.StartsWith($Modules[-1]) })) 1 "No test in $($Modules[-1])" 0
     Assert-Case (Invoke-Case -Hidden $Pictures[0]) 1 "No ignored test $($Pictures[1])" 0
 
-    # Every name is one of the real tests.
+    # Every name is one of the real tests, in the module that the name says: a file, or `mod x { }` inside one.
     $Rust = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'src-tauri/src'
     foreach ($Name in $Modules + $Pictures + $MaySkip) {
-        $Parts = $Name -split '::'
-        $File = Join-Path $Rust (($Parts[0..($Parts.Count - 2)] -join '/') -replace '/tests$', '')
-        $Text = foreach ($Path in "$File.rs", "$File/mod.rs", "$File/tests.rs") { if (Test-Path $Path) { [IO.File]::ReadAllText($Path) } }
-        if ("$Text" -cnotmatch "(?s)#\[test\].*fn $($Parts[-1])") { throw "No test $Name in $File." }
+        $Rest = $Name.TrimEnd(':') -split '::'
+        $File = $Rust
+        $Text = ''
+        while ($Rest) {
+            $Next = "$File/$($Rest[0])"
+            $Found = @("$Next.rs", "$Next/mod.rs" | Where-Object { Test-Path $_ -PathType Leaf })
+            if (!$Found -and !(Test-Path $Next -PathType Container)) { break }
+            $File = $Next
+            $Text = if ($Found) { [IO.File]::ReadAllText($Found[0]) }
+            $Rest = @($Rest | Select-Object -Skip 1)
+        }
+        $Test = if ($Name.EndsWith('::')) { @() } else { "fn $($Rest[-1])\("; $Rest = @($Rest | Select-Object -SkipLast 1) }
+        $Inside = @($Rest | ForEach-Object { "mod $_ \{" }) + '#\[test\]' + $Test
+        # Nothing between them may open another module.
+        if ("$Text" -cnotmatch "(?s)$($Inside -join '(?:(?!\bmod \w+ \{).)*?')") { throw "No test $Name in $File." }
     }
     Write-Output 'Desktop test runner: ok'
 } finally { Remove-Item -Recurse -Force $Fixture }

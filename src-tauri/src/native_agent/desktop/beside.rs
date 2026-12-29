@@ -21,7 +21,7 @@ impl Desktop {
 
     /// The controls of the window whose picture was just taken. `None` if the
     /// app names nothing in it: then the picture goes alone.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(in crate::native_agent) fn numbered_controls(&self) -> Option<super::WindowList> {
         #[cfg(test)]
         if let Some(script) = &self.script {

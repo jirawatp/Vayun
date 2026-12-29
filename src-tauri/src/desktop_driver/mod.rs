@@ -27,45 +27,43 @@
 //! | `stream`    | the second mode, `--desktop-stream`                     |
 //!
 //! Windows calls sit behind traits, so everything else is tested anywhere.
-// Only the Windows build with the native runtime has a process to run this in.
-#![cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
 
 mod capture;
 mod directed;
 mod directory;
 mod elements;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod graphics;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) mod hosted;
 mod input;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod observer;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod process;
 mod request;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod rights;
 mod screen;
 mod serve;
 mod session;
 pub(crate) mod stream;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) mod testbed;
 mod wire;
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) use process::parent_for_test;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub use process::run;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) use process::tests::TestWindow;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use process::DRIVER;
 
 /// Every display by the name Windows gives it, with its left, top, right and
 /// bottom on the desktop. Empty if they could not all be read.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn displays() -> Vec<(String, [i32; 4])> {
     use screen::Desktop as _;
     let layout = screen::win32::Live::new(Default::default()).layout();
@@ -75,7 +73,7 @@ pub(crate) fn displays() -> Vec<(String, [i32; 4])> {
 }
 
 /// The reply for a window point, for the tests of the client that checks it.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn input_context_for_test(target: &serde_json::Value, primitive: &str, click: bool) -> serde_json::Value {
     let session = target["session"].as_str().unwrap();
     let Ok(directory::binding::Target::Window(binding)) = directory::binding::Target::parse(target, session) else {
@@ -84,7 +82,7 @@ pub(crate) fn input_context_for_test(target: &serde_json::Value, primitive: &str
     directory::context::input_context(&binding, "context:1", primitive, click)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) use directed::tests::reply as gesture_reply_for_test;
 
 /// What `hello` promises. The client refuses a driver that lacks a name it

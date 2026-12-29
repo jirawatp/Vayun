@@ -110,7 +110,7 @@ fn is_toggle(line: &str) -> bool {
     TOGGLE.is_match(line)
 }
 
-// The bridge still runs its full multilingual gate on title, code and actual labels.
+// Whoever runs the step checks title, code and actual labels again.
 // Add conservative plan markers for non-ASCII labels, prices and short commitments
 // (including ASCII words in other languages supported by gate.py).
 static RISK: LazyLock<Regex> = LazyLock::new(|| {

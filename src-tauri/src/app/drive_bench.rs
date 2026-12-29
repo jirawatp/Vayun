@@ -1,10 +1,9 @@
-//! Offline Agent admission with a dormant speech preference. Use the
-//! guarded runner once per build. Only the old route may spawn a child.
-use super::{foreground_launch, prepare_bridge, Agent, Settings};
+//! How long the agent takes to admit and stop a task of another agent, without
+//! a driver, model or key. Use the guarded runner once per build.
+use super::{Agent, Settings};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -49,11 +48,7 @@ fn task(agent: &Agent, events: &mpsc::Receiver<Value>, n: usize) -> u128 {
 #[test]
 #[ignore = "run one version through qa/bench_quiet_drive.py with a fresh Windows profile"]
 fn quiet_drive() {
-    let reference = match std::env::var("VAYUN_BENCH_QUIET_DRIVE").as_deref() {
-        Ok("reference") => true,
-        Ok("rust") => false,
-        _ => panic!("missing benchmark marker"),
-    };
+    assert_eq!(std::env::var("VAYUN_BENCH_QUIET_DRIVE").as_deref(), Ok("rust"));
     let home = std::env::current_dir().unwrap();
     assert!(std::env::var_os("PATH").is_none() && home.read_dir().unwrap().next().is_none());
     for key in [
@@ -67,45 +62,27 @@ fn quiet_drive() {
     ] {
         assert_eq!(std::env::var_os(key).as_deref(), Some(home.as_os_str()));
     }
-    // Both versions use the same non-Demo settings for selection. Substitute
-    // the confined, staged fake backend only when Python would have started.
     let settings = Settings {
         model: crate::model_ref::ModelRef::parse("ollama/unused").unwrap(),
-        mcp_enabled: true,
-        early_start: true,
         ..Settings::default()
     };
-    let calls = Arc::new(AtomicUsize::new(0));
-    let count = calls.clone();
     let (tx, rx) = mpsc::channel();
-    let agent = Agent::new(
-        move || {
-            assert!(reference);
-            assert_eq!(count.fetch_add(1, Ordering::SeqCst), 0, "second interpreter");
-            crate::agent::demo_bench::reference_bridge(false)
-        },
-        Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
-    );
-    let saved = settings.clone();
-    let agent = agent
-        .with_drive(move |silent| {
-            let launch = foreground_launch(&saved, false, false, silent, || PathBuf::from("absent"));
-            assert_eq!(launch.is_none(), reference);
-            if let Some(config) = &launch {
-                assert!(crate::native_agent::selected(config) && config.env.is_empty());
-                assert_eq!(config.args, ["--native-agent"]);
-            }
-            launch
-        })
-        .with_capture_source(Arc::new(|_, _| panic!("unexpected capture")));
-    prepare_bridge(&agent, &settings, false);
-    assert_eq!(calls.load(Ordering::SeqCst), usize::from(reference));
+    let agent = Agent::new(Arc::new(move |line| {
+        tx.send(serde_json::from_str(&line).unwrap()).unwrap()
+    }))
+    .with_drive(move |_| {
+        let mut launch = crate::native_agent::invocation(Path::new("absent"), &settings, false, false);
+        launch.env.clear();
+        assert!(crate::native_agent::selected(&launch));
+        assert_eq!(launch.args, ["--native-agent"]);
+        Some(launch)
+    })
+    .with_capture_source(Arc::new(|_, _| panic!("unexpected capture")));
     marker("READY");
     let mut input = io::stdin().lock();
     for (phase, range) in [("cold", 0..1), ("warm", 1..31)] {
         check_input(&mut input, phase);
         let times: Vec<u128> = range.map(|n| task(&agent, &rx, n)).collect();
-        assert_eq!(calls.load(Ordering::SeqCst), usize::from(reference));
         marker(&format!(
             "{} {}",
             phase.to_uppercase(),

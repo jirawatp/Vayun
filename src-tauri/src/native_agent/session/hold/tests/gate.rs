@@ -465,7 +465,7 @@ fn only_the_image_the_model_was_given_is_kept_for_voice() {
 }
 
 // Tasks of a single look or search never get to `begin`. They wait as well.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn a_search_a_watch_and_a_read_by_policy_wait_for_voice_too() {
     use crate::native_agent::{policy_worker, session::policy_read::Reads};

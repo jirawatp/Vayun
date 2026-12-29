@@ -31,7 +31,8 @@ fn library(dll: &Path) -> Option<Library> {
     Some(lib)
 }
 
-pub fn version(dll: &Path) -> Option<String> {
+#[cfg(test)]
+fn version(dll: &Path) -> Option<String> {
     let lib = library(dll)?;
     VadApi::load(&lib)?;
     AsrApi::load(&lib)?;

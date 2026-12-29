@@ -357,7 +357,7 @@ mod tests {
 
     fn check() -> DecisionCheck {
         let action = parse_action(FIXTURE.lines().next().unwrap()).unwrap();
-        assert!(action.bridge_line().is_none() && action.overlay_request().is_none());
+        assert!(action.worker_line().is_none() && action.overlay_request().is_none());
         let RemoteAction::Decision(check) = action else {
             panic!()
         };

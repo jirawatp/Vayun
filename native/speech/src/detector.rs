@@ -83,7 +83,6 @@ pub struct Detector {
     awaiting: u8,
     quiet: u32,
     end_blocks: u32,
-    continuation: u32,
 }
 
 impl Detector {
@@ -106,7 +105,6 @@ impl Detector {
             awaiting: 0,
             quiet: 0,
             end_blocks: 25,
-            continuation: 0,
         }
     }
 
@@ -114,7 +112,8 @@ impl Detector {
         self.speaking
     }
 
-    pub fn voiced_now(&self) -> bool {
+    #[cfg(test)]
+    fn voiced_now(&self) -> bool {
         self.speaking && self.quiet == 0
     }
 
@@ -126,20 +125,8 @@ impl Detector {
         (span * BLOCK_MS) as f64 / 1000.0
     }
 
-    pub fn end_blocks(&self) -> u32 {
-        self.end_blocks
-    }
-
     pub fn set_end_blocks(&mut self, n: u32) {
         self.end_blocks = n;
-    }
-
-    pub fn continuation_blocks(&self) -> u32 {
-        self.continuation
-    }
-
-    pub fn set_continuation_blocks(&mut self, n: u32) {
-        self.continuation = n;
     }
 
     /// Keep even a single trailing byte until the next call. A missing
@@ -243,17 +230,8 @@ impl Detector {
         }
         let voiced = heard || (!confirm && loud);
         self.quiet = if voiced { 0 } else { self.quiet + 1 };
-        // Confirm uses only Silero after onset and ignores continuation.
-        let end = if confirm {
-            self.end_blocks
-        } else {
-            self.end_blocks.max(self.continuation)
-        };
-        if self.quiet < end {
+        if self.quiet < self.end_blocks {
             return None;
-        }
-        if !confirm {
-            self.continuation = 0;
         }
         self.speaking = false;
         Some(Edge {
@@ -322,8 +300,6 @@ mod tests {
     #[test]
     fn energy_counts_internal_gaps_but_never_the_trailing_silence() {
         let mut detector = Detector::new(Kind::Energy);
-        assert_eq!(detector.end_blocks(), 25);
-        assert_eq!(detector.continuation_blocks(), 0);
         let start = run(
             &mut detector,
             &[pcm(0, 30), pcm(6000, 60), pcm(0, 20)].concat(),
@@ -399,10 +375,9 @@ mod tests {
     }
 
     #[test]
-    fn continuation_extends_one_turn_and_only_start_clears_preroll() {
+    fn a_shorter_end_splits_turns_and_only_a_start_clears_the_preroll() {
         let mut detector = Detector::new(Kind::Energy);
         detector.set_end_blocks(2);
-        detector.set_continuation_blocks(4);
         let first = pcm(-4000, 2);
         let second = [pcm(0, 4), pcm(3000, 2)].concat();
         let edges = run(
@@ -415,8 +390,6 @@ mod tests {
         );
         assert_eq!(edges[0].preroll, first);
         assert_eq!(edges[2].preroll, second);
-        assert_eq!(detector.continuation_blocks(), 0);
-        assert_eq!(detector.end_blocks(), 2);
     }
 
     #[test]
@@ -448,7 +421,6 @@ mod tests {
     #[test]
     fn confirmation_on_the_deadline_wins_then_only_model_silence_ends_speech() {
         let mut detector = Detector::new(Kind::Confirm);
-        detector.set_continuation_blocks(100);
         let bytes = [pcm(0, 10), pcm(6000, 42)].concat();
         let mut calls = 0;
         let mut edges = Vec::new();
@@ -463,6 +435,5 @@ mod tests {
             )
             .unwrap();
         assert_eq!(times(&edges), [("start", 200), ("end", 540)]);
-        assert_eq!(detector.continuation_blocks(), 100);
     }
 }

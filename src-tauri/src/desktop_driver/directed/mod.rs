@@ -22,7 +22,7 @@ mod shield;
 mod system;
 #[cfg(test)]
 pub(super) mod tests;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod win32;
 
 use super::{
@@ -172,7 +172,7 @@ pub(super) fn begin(
 
 fn world(cx: &mut Context, request: &Request) -> Result<World> {
     if cx.directed.world.is_none() {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Some(observer) = &cx.observer {
             let events = Arc::new(events::Events::new(cx.windows.registry().clone()));
             let live = Arc::new(win32::Live::start(observer.clone(), &events, request)?);

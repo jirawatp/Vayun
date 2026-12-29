@@ -17,7 +17,7 @@ impl Task {
         let issued = self.waiting.as_ref()?.issued;
         let until = issued.checked_add(LIFETIME).unwrap_or(issued);
         Some(match &self.route {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Route::Locator(Some(limit)) => until.min(*limit),
             _ => until,
         })

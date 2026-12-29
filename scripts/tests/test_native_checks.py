@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 from qa import check_native_runtime
-from qa.bench_driver_pipe import command, own_driver, standalone
 from qa.bench_mcp_handoff import _roles
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +31,8 @@ class NativePackage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             folder = package(Path(temp), check_native_runtime.PACKAGE)
             self.assertEqual(set(check_native_runtime.inventory(folder).values()), {2})
-            for extra in ("bridge/runtime/python.exe", C_SHARP):
+            for extra in ("bridge/runtime/python.exe", C_SHARP, "bridge/openskydive_bridge/vayun_speech.dll",
+                          "bridge/openskydive_bridge/vayun_vision.dll"):
                 with self.subTest(extra):
                     path = package(folder, [extra]) / extra
                     with self.assertRaisesRegex(ValueError, "not expected.*" + re.escape(path.name)):
@@ -57,19 +57,6 @@ class DriverProcess(unittest.TestCase):
         self.assertEqual(self.count({1: (90, app), 2: (1, "driver"), 3: (2, "capture_helper"), 4: (1, "python")}),
                          dict(none, driver=1, capture_helper=1, native_adapter=1))
         self.assertEqual(self.count({1: (90, app)}), dict(none, native_adapter=1))
-
-    def test_the_pipe_measurement_takes_a_native_package_without_csharp_files(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            native = package(Path(temp, "native"), check_native_runtime.PACKAGE) / "vayun.exe"
-            older = package(Path(temp, "older"), ["vayun.exe", C_SHARP]) / "vayun.exe"
-            self.assertEqual([own_driver(native), own_driver(older)], [True, False])
-            home = Path(temp, "home")
-            home.mkdir()
-            self.assertEqual(command(home, native)[0], [str(native.resolve()), "--native-bridge", "--probe-driver"])
-            copy = standalone(home, native)
-            self.assertEqual([p.name for p in copy.parent.iterdir()], ["vayun.exe"])
-            with self.assertRaises((OSError, ValueError)):
-                command(home, older)
 
 
 if __name__ == "__main__":

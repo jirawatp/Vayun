@@ -27,9 +27,9 @@ Windows on top of the shared app stay out of its screenshots. openJiuwen capture
 ScreenCaptureKit on macOS, Windows.Graphics.Capture or PrintWindow on Windows, XComposite on X11. This is from
 reading openJiuwen's source. It was not tested on each system.
 
-## In the Windows build without Python
+## In the Windows app
 
-The Windows app that has no Python runs no code of a model. The model can only name one of a few actions, and
+The Windows app runs no code of a model. The model can only name one of a few actions, and
 Vayun checks the app in each of them against your pick, letter for letter. This holds for every task model you
 can save, on this PC or elsewhere, for tasks from the bar and from another agent through MCP:
 
@@ -67,5 +67,5 @@ LM Studio model. See [what goes where](privacy.md#window-pictures-for-hosted-mod
 - **What the shared app shows goes to the model**, including anything from another app that it displays, such
   as a pasted screenshot or a quoted message.
 - **Guide mode can place a circle off its target**, because Guide circles use whole-screen coordinates and
-  Private mode refuses whole-screen screenshots. The Windows build without Python is not affected: a circle there comes
+  Private mode refuses whole-screen screenshots. The Windows app is not affected: a circle there comes
   from the look at the picked app's own window.

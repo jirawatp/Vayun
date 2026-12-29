@@ -1,10 +1,10 @@
 //! While a task runs, Esc is held as a global shortcut so that Esc Esc can stop it.
-//! A held shortcut never reaches other apps, so the bridge asks for Esc to be let go
+//! A held shortcut never reaches other apps, so the worker asks for Esc to be let go
 //! while a step presses keys, and says when the step is over.
 
 use serde_json::{json, Value};
 
-/// What a line from the bridge means for the Esc shortcut.
+/// What a line from the worker means for the Esc shortcut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyLine {
     /// A step of this task is about to press keys: let go of Esc, then say so.
@@ -39,7 +39,7 @@ pub fn read(line: &str) -> KeyLine {
     }
 }
 
-/// The command that tells the bridge Esc has been let go.
+/// The command that tells the worker Esc has been let go.
 pub fn ready_command(task: &str) -> String {
     json!({ "dir": "command", "type": "keys_ready", "task": task }).to_string()
 }

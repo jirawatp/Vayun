@@ -10,7 +10,7 @@ use crate::{
     desktop_driver::testbed::{place_of, real_input, wine, Alone, Program, AT, BLOCK, OVER, STREAM},
     native_agent::desktop::driver::joined::{ended, pid},
 };
-use std::{path::Path, sync::atomic::Ordering, thread};
+use std::{sync::atomic::Ordering, thread};
 use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
 const REGION: Rect = [70, 66, 350, 290];
@@ -63,22 +63,16 @@ fn offer(app: &mut Program, tools: Tools, clicks: u32, cancel: &Arc<AtomicBool>)
         input_monitor::arm_for_test();
         let name = app.app.clone();
         let deadline = Instant::now() + LONG;
-        let made = Live::open(
-            Desktop::new(Path::new("not used")),
-            &name,
-            cancel,
-            deadline,
-            Driver::start_watch,
-        )
-        .and_then(|(live, _, bytes)| {
-            let scene = Scene::new(live, std::env::current_exe().unwrap(), &name, cancel, Tools { ..tools })?;
-            scene
-                .offer(&terms(&name, clicks), &bytes, deadline, &mut find, str::to_owned)
-                .map_err(|refused| match refused {
-                    Refused::Task(reason) => reason,
-                    Refused::Answer(answer) => panic!("{answer}"),
-                })
-        });
+        let made =
+            Live::open(Desktop::new(), &name, cancel, deadline, Driver::start_watch).and_then(|(live, _, bytes)| {
+                let scene = Scene::new(live, std::env::current_exe().unwrap(), &name, cancel, Tools { ..tools })?;
+                scene
+                    .offer(&terms(&name, clicks), &bytes, deadline, &mut find, str::to_owned)
+                    .map_err(|refused| match refused {
+                        Refused::Task(reason) => reason,
+                        Refused::Answer(answer) => panic!("{answer}"),
+                    })
+            });
         match made {
             Ok(offer) => return offer,
             Err(reason) => assert!(Instant::now() < end, "{reason}"),

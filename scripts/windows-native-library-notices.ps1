@@ -13,30 +13,6 @@ function Read-VayunReviewedText([string]$Root, [string]$Name, [string]$Pin) {
     return $Text
 }
 
-function Assert-VayunNativeCrateCoverage([string]$Root, $Crates) {
-    # Both cdylibs are built separately. Their current dependency versions are
-    # already in the desktop's linked graph. Check the graph and registry
-    # checksums rather than running two more Cargo processes.
-    $Labels = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($Crate in $Crates) { [void]$Labels.Add($Crate.Label) }
-    $Desktop = Read-VayunNoticeText (Resolve-VayunNoticeChild $Root 'src-tauri/Cargo.lock')
-    $Speech = Read-VayunReviewedText $Root 'native/speech/Cargo.lock' 'ec1f2e4fbe904128462fc2dc8fd59432f104ced7c9f6358ca416e4228d7b7aac'
-    $Vision = Read-VayunReviewedText $Root 'native/vision/Cargo.lock' '1811f2f819fef97f834a0ec3156dc470bc83ec82e0b264f63db64dc2a83a4dbb'
-    $Count = 0
-    foreach ($Lock in $Speech, $Vision) {
-        $Records = [regex]::Matches($Lock, '(?m)^\[\[package\]\]\nname = "([^"\n]+)"\nversion = "([^"\n]+)"(?:\nsource = "[^"\n]+"\nchecksum = "[0-9a-f]{64}")?$')
-        foreach ($Record in $Records) {
-            $Label = $Record.Groups[1].Value + ' ' + $Record.Groups[2].Value
-            if ($Label -ceq 'vayun-speech 0.1.0') { continue }
-            if (!$Labels.Contains($Label) -or !$Desktop.Contains($Record.Value)) {
-                throw "Missing desktop notice for native library dependency $Label"
-            }
-            $Count++
-        }
-    }
-    if ($Count -ne 14) { throw 'Unexpected native library dependency inventory.' }
-}
-
 # The desktop driver inside vayun.exe is a Rust port of openJiuwen's C# one.
 # With its source in the tree, a package needs the matching attribution.
 function Assert-VayunDriverAttribution([string]$Root, $Adapted) {
@@ -48,13 +24,12 @@ function Assert-VayunDriverAttribution([string]$Root, $Adapted) {
     if ($Ports.Count -ne 1) { throw 'Missing or repeated native attribution for the Windows desktop driver' }
 }
 
-function Get-VayunNativeLibraryNotices([string]$Root, $Assets, $Crates, $Adapted) {
+function Get-VayunNativeLibraryNotices([string]$Root, $Assets, $Adapted) {
     # The DLL versions and attribution below apply only to this dependency set.
     if ($Assets['bridge/windows-speech/lib/onnxruntime.dll'] -ne '7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25' -or
         $Assets['bridge/windows-speech/lib/sherpa-onnx-c-api.dll'] -ne 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a') {
         throw 'Native notices require the reviewed speech libraries.'
     }
-    Assert-VayunNativeCrateCoverage $Root $Crates
     Assert-VayunDriverAttribution $Root $Adapted
 
     # This build redistributes only the native ports. Keep every other adapted

@@ -82,7 +82,7 @@ impl Scene {
             let mut app = Program::named(role);
             assert_eq!(app.ask("picture 7"), "1");
             let mut scene = Self {
-                desktop: Desktop::new(Path::new("not used")),
+                desktop: Desktop::new(),
                 cancel: Arc::default(),
                 app,
                 cover: covered.then(|| Program::start("cover")),
@@ -95,7 +95,7 @@ impl Scene {
 
     /// As after the pause that follows a failed input.
     fn reset(&mut self) {
-        self.desktop = Desktop::new(Path::new("not used"));
+        self.desktop = Desktop::new();
         self.cancel = Arc::default();
         input_monitor::arm_for_test();
     }
@@ -467,7 +467,7 @@ fn every_way_to_read_the_window_in_front_is_answered() {
     });
     assert_eq!(size(first, &app), whole);
     let private = scene.again(|scene| {
-        let mut closed = Desktop::with_door(Path::new("not used"), Door::Closed);
+        let mut closed = Desktop::with_door(Door::Closed);
         closed
             .private_image(&app, &picture, &scene.cancel)
             .map(|(_, image)| image)
@@ -489,7 +489,7 @@ fn a_located_button_is_clicked_once_and_a_watched_one_each_time() {
     let expected = ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"];
     let soon = || Instant::now() + Duration::from_secs(20);
     let lines = scene.again(|scene| {
-        let desktop = std::mem::replace(&mut scene.desktop, Desktop::new(Path::new("not used")));
+        let desktop = std::mem::replace(&mut scene.desktop, Desktop::new());
         let found = desktop.locator_candidate(&app, &scene.cancel, soon(), |_| Ok([50, 60]))?;
         found.verify(&scene.cancel, soon())?.send(&scene.cancel, soon())?;
         Ok(scene.settled())

@@ -161,7 +161,7 @@ impl Ledger {
         let entry = Entry::new(now, usd);
         self.recent_local(now);
         if let Some(path) = &self.path {
-            if store(path, now, entry, &self.local, None) {
+            if store(path, now, entry) {
                 return;
             }
         }
@@ -179,31 +179,10 @@ impl Ledger {
             self.local.push(entry);
         }
     }
-
-    pub fn reserve(&mut self, now: Clock, usd: f64, cap: f64) -> bool {
-        if !now.valid()
-            || !usd.is_finite()
-            || usd < 0.
-            || !cap.is_finite()
-            || !(0.0..BROKEN_USD).contains(&cap)
-        {
-            return false;
-        }
-        self.recent_local(now);
-        let entry = Entry::new(now, usd);
-        if let Some(path) = &self.path {
-            return store(path, now, entry, &self.local, Some(cap));
-        }
-        if self.local.len() >= MAX_ENTRIES || totals(self.local.iter()).0 + usd > cap {
-            return false;
-        }
-        self.local.push(entry);
-        true
-    }
 }
 
 // Use the ledger itself as the inter-process lock. Every operation opens
-// a fresh handle. A failed or slow lock cannot grant a reservation.
+// a fresh handle. After a failed or slow lock nothing counts as read or saved.
 fn locked(path: &Path, create: bool) -> io::Result<File> {
     if create {
         if let Some(parent) = path.parent() {
@@ -327,18 +306,13 @@ fn replace(file: &mut File, entries: &[Entry]) -> io::Result<()> {
     file.write_all(b"{")
 }
 
-fn store(path: &Path, now: Clock, entry: Entry, local: &[Entry], cap: Option<f64>) -> bool {
+fn store(path: &Path, now: Clock, entry: Entry) -> bool {
     let Ok(mut file) = locked(path, true) else {
         return false;
     };
     let Ok(mut rows) = read_entries(&mut file, now) else {
         return false;
     };
-    if let Some(limit) = cap {
-        if totals(rows.recent.iter().chain(local.iter())).0 + entry.usd > limit {
-            return false;
-        }
-    }
     if rows.recent.len() >= MAX_ENTRIES {
         return false;
     }

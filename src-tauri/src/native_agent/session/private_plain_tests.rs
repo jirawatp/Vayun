@@ -277,7 +277,7 @@ fn a_private_caption_task_names_no_other_app_and_voice_hears_no_question() {
         let events = Events::default();
         let mut e = engine(&launch, &events);
         e.dry_response = Some(plan);
-        let mut desktop = Desktop::new(std::path::Path::new("absent"));
+        let mut desktop = Desktop::new();
         desktop.script = Some(Script {
             acts: [Err("The named app is not the window in front.")].into(),
             steps: [Ok(Reach::Several(vec!["Mail".into()]))].into(),

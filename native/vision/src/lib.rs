@@ -1,8 +1,6 @@
-//! Window pixel checks. Only the adapter in abi.rs knows about a caller
-//! outside Rust. No capture, inference, input or system handles here.
-#![deny(unsafe_op_in_unsafe_fn)]
+//! Window pixel checks. No capture, inference, input or system handles here.
+#![forbid(unsafe_code)]
 
-mod abi;
 pub mod appearance;
 pub mod block;
 pub mod control;
@@ -15,7 +13,7 @@ pub mod watch;
 pub type Rect = [i32; 4];
 
 /// A normalized OCR label, with a second form that masks decimal runs.
-/// The adapter supplies both forms using the existing Unicode rules.
+/// The caller supplies both forms, with its own Unicode rules.
 #[derive(Debug, Clone, Copy)]
 pub struct Line<'a> {
     pub text: &'a str,

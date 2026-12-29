@@ -3,7 +3,7 @@
 //! From here on the conversation has the new id, for the Agent and for what
 //! was kept of it. The name itself goes to no selector and no worker, so each
 //! of them checks the request like any other follow-up.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 use super::Admission;
 use serde_json::Value;
 
@@ -24,7 +24,7 @@ pub(super) fn named(line: &str) -> Option<(String, String)> {
 }
 
 /// Only while no task runs, and only for the person's own request.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn rename(admission: &mut Admission, before: &str, command: &Value) {
     let Some(task) = command["task"].as_str().filter(|task| *task != before) else {
         return;

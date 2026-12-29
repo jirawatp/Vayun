@@ -12,10 +12,10 @@
 //! stop and a graphics driver that hangs are errors, which end the session.
 pub(super) mod display;
 mod image;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod painted;
 pub(crate) mod registry;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod win32;
 mod worker;
 
@@ -86,7 +86,7 @@ struct Eyes {
 
 impl State {
     fn eyes(&mut self) -> Result<&mut Eyes> {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.0.is_none() {
             self.0 = Some(win32::eyes());
         }
@@ -176,7 +176,7 @@ fn place(size: [u32; 2], frame: Option<Rect>, bounds: Option<Rect>) -> Result<Re
     ))
 }
 
-/// The C# driver's limits: input on a larger desktop was never supported.
+/// Input on a larger desktop is not supported, so no picture of one is taken.
 fn usable(layout: &Layout) -> Result<()> {
     let areas = layout.displays.iter().map(|(_, area)| area);
     for area in areas.chain([&layout.canvas]) {

@@ -1,4 +1,4 @@
-"""Runs scripts/prune_runtime.py on small fake runtimes in the Windows and the POSIX layout."""
+"""Runs scripts/prune_runtime.py on a small fake runtime."""
 
 import contextlib
 import importlib.util
@@ -14,10 +14,10 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "prune_runtime.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
-from prune_runtime import Layout, PruneError, WINDOWS_LINK_LIBRARIES, WINDOWS_TEST_EXTENSIONS, prune  # noqa: E402
+from prune_runtime import Layout, PruneError, prune  # noqa: E402
 
-SP_WINDOWS = "Lib/site-packages"
-SP_POSIX = "lib/python3.12/site-packages"
+STDLIB = "lib/python3.12"
+SP = f"{STDLIB}/site-packages"
 # numpy/__init__.py resolves `from numpy import *` through numpy.testing, as the real numpy does.
 NUMPY_INIT = "from . import testing\n__all__ = ['testing']\n"
 
@@ -69,73 +69,8 @@ def write_tree(root: Path, files: dict[str, str]) -> None:
         path.write_text(content, encoding="utf-8")
 
 
-def windows_files() -> dict[str, str]:
-    files = {f"{SP_WINDOWS}/{rel}": content for rel, content in COMMON_SITE_PACKAGES.items()}
-    for tool in STDLIB_TOOLS:
-        files[f"Lib/{tool}/__init__.py"] = ""
-    for rel in STDLIB_KEPT:
-        files[f"Lib/{rel}"] = ""
-    for name in WINDOWS_TEST_EXTENSIONS:
-        files[f"DLLs/{name}"] = ""
-    for parts in WINDOWS_LINK_LIBRARIES:
-        files[f"{SP_WINDOWS}/{'/'.join(parts)}"] = ""
-    for rel in ("DLLs/_ctypes.pyd", "DLLs/_testother.pyd", "DLLs/_testbuffer.dll",
-                f"{SP_WINDOWS}/other/_testcapi.pyd", f"{SP_WINDOWS}/other/npymath.lib",
-                f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-c-api.dll",
-                f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-cxx-api.dll",
-                f"{SP_WINDOWS}/sherpa_onnx/lib/onnxruntime.dll"):
-        files[rel] = ""
-    pywin32 = {
-        "pythonwin/pywin/__init__.py": "",
-        "pythoncom.py": "",
-        "win32com/__init__.py": "",
-        "win32com/client/__init__.py": "",
-        "win32com/client/dynamic.py": "",
-        "win32com/server/policy.py": "",
-        "win32com/demos/excelAddin.py": "",
-        "win32com/libs/axscript.lib": "",
-        "win32com/test/testall.py": "",
-        "win32com/include/PythonCOM.h": "",
-        "win32comext/shell/__init__.py": "",
-        "adodbapi/__init__.py": "",
-        "isapi/__init__.py": "",
-        "PyWin32.chm": "",
-        "win32/Demos/demo.py": "",
-        "win32/test/test_win32api.py": "",
-        "win32/scripts/setup.py": "",
-        "win32/include/PyWinTypes.h": "",
-        "win32/libs/pywintypes.lib": "",
-        "win32/win32api.pyd": "",
-        "win32/win32job.pyd": "",
-        "win32/win32file.pyd": "",
-        "win32/win32cred.pyd": "",
-        "win32/lib/pywintypes.py": "",
-        "win32/lib/win32con.py": "",
-        "pywin32_system32/pywintypes312.dll": "",
-    }
-    files.update({f"{SP_WINDOWS}/{rel}": content for rel, content in pywin32.items()})
-    files.update({
-        "python.exe": "",
-        "pythonw.exe": "",
-        "python312.dll": "",
-        "DLLs/tcl86t.dll": "",
-        "DLLs/tk86t.dll": "",
-        "DLLs/_tkinter.pyd": "",
-        "DLLs/_ssl.pyd": "",
-        "DLLs/libssl-3.dll": "",
-        "tcl/tcl8.6/init.tcl": "",
-        "tcl/tk8.6/tk.tcl": "",
-        "include/Python.h": "",
-        "libs/python312.lib": "",
-        "Scripts/pip.exe": "",
-        "Scripts/mcp.exe": "",
-        "Scripts/f2py.exe": "",
-    })
-    return files
-
-
-def posix_files() -> dict[str, str]:
-    files = {f"{SP_POSIX}/{rel}": content for rel, content in COMMON_SITE_PACKAGES.items()}
+def runtime_files() -> dict[str, str]:
+    files = {f"{SP}/{rel}": content for rel, content in COMMON_SITE_PACKAGES.items()}
     for tool in STDLIB_TOOLS:
         files[f"lib/python3.12/{tool}/__init__.py"] = ""
     for rel in STDLIB_KEPT:
@@ -169,37 +104,21 @@ def posix_files() -> dict[str, str]:
 
 
 class FakeRuntime(unittest.TestCase):
-    windows = True
-
     def setUp(self) -> None:
         self.base = Path(tempfile.mkdtemp(prefix="prune-runtime-"))
         self.addCleanup(shutil.rmtree, self.base, True)
         self.root = self.base / "runtime"
-        if self.windows:
-            write_tree(self.root, windows_files())
-            self.sp = self.root / SP_WINDOWS
-            self.layout = Layout(
-                root=self.root,
-                stdlib=self.root / "Lib",
-                site_packages=self.sp,
-                include=self.root / "include",
-                scripts=self.root / "Scripts",
-                python=self.root / "python.exe",
-                windows=True,
-            )
-        else:
-            write_tree(self.root, posix_files())
-            self.sp = self.root / SP_POSIX
-            self.layout = Layout(
-                root=self.root,
-                stdlib=self.root / "lib/python3.12",
-                site_packages=self.sp,
-                include=self.root / "include/python3.12",
-                scripts=self.root / "bin",
-                python=self.root / "bin/python3",
-                windows=False,
-            )
-            self.link(self.root / "bin/python3", "python3.12")
+        write_tree(self.root, runtime_files())
+        self.sp = self.root / SP
+        self.layout = Layout(
+            root=self.root,
+            stdlib=self.root / STDLIB,
+            site_packages=self.sp,
+            include=self.root / "include/python3.12",
+            scripts=self.root / "bin",
+            python=self.root / "bin/python3",
+        )
+        self.link(self.root / "bin/python3", "python3.12")
 
     def link(self, path: Path, target: str) -> None:
         try:
@@ -222,9 +141,7 @@ class FakeRuntime(unittest.TestCase):
             self.assertTrue(os.path.lexists(self.root / rel), f"{rel} should stay")
 
 
-class SitePackagesWindows(FakeRuntime):
-    windows = True
-
+class SitePackages(FakeRuntime):
     def test_local_wheel_build_paths_do_not_ship_with_the_runtime(self) -> None:
         info = self.sp / "openjiuwen_computeruse-0.0.1.dist-info"
         info.mkdir()
@@ -272,68 +189,43 @@ class SitePackagesWindows(FakeRuntime):
             "computer_use/_resources/helper/testing/run.py", "computer_use/_resources/helper/helper.bin",
         )))
 
+    def test_mlx_headers_stay_while_other_headers_and_mlx_stubs_go(self) -> None:
+        write_tree(self.sp, {"mlx/include/mlx/array.h": "", "mlx/include/metal_cpp/x.hpp": "", "mlx/core/__init__.pyi": ""})
+        self.run_prune()
+        self.assert_kept(f"{SP}/mlx/include/mlx/array.h", f"{SP}/mlx/include/metal_cpp/x.hpp")
+        self.assert_gone(f"{SP}/greenlet/greenlet.h", f"{SP}/mlx/core/__init__.pyi")
+
     def test_it_prints_each_category_with_files_and_mib(self) -> None:
         out = self.run_prune()
         for category in ("test suites", "pip", "stubs and C sources", "standard library tools", "Tcl/Tk",
-                         "headers and import libraries", "launchers", "pywin32 extras"):
+                         "headers and import libraries", "launchers"):
             self.assertRegex(out, rf"\d+\.\d\d MiB +\d+ files +{category}\n")
         self.assertIn("before", out)
         self.assertIn("after", out)
 
 
-class SystemPartsWindows(FakeRuntime):
-    windows = True
-
+class SystemParts(FakeRuntime):
     def test_stdlib_tools_go_and_the_rest_of_the_stdlib_stays(self) -> None:
         self.run_prune()
-        self.assert_gone(*(f"Lib/{tool}" for tool in STDLIB_TOOLS))
-        self.assert_kept(*(f"Lib/{rel}" for rel in STDLIB_KEPT))
+        self.assert_gone(*(f"{STDLIB}/{tool}" for tool in STDLIB_TOOLS))
+        self.assert_kept(*(f"{STDLIB}/{rel}" for rel in STDLIB_KEPT), f"{STDLIB}/configparser.py")
 
-    def test_windows_only_omits_exact_test_extensions_and_linker_inputs(self) -> None:
+    def test_tcl_tk_goes_and_other_libraries_stay(self) -> None:
         self.run_prune()
-        self.assert_gone(*(f"DLLs/{name}" for name in WINDOWS_TEST_EXTENSIONS))
-        self.assert_gone(*(f"{SP_WINDOWS}/{'/'.join(parts)}" for parts in WINDOWS_LINK_LIBRARIES))
-        self.assert_kept("DLLs/_ctypes.pyd", "DLLs/_testother.pyd", "DLLs/_testbuffer.dll",
-                         f"{SP_WINDOWS}/other/_testcapi.pyd", f"{SP_WINDOWS}/other/npymath.lib",
-                         f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-c-api.dll",
-                         f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-cxx-api.dll",
-                         f"{SP_WINDOWS}/sherpa_onnx/lib/onnxruntime.dll")
+        self.assert_gone("lib/tcl9.0", "lib/tcl9", "lib/tk9.0", "lib/itcl4.3.9", "lib/thread3.0.7", "lib/libtcl9.0.so",
+                         "lib/libtcl9tk9.0.so", f"{STDLIB}/lib-dynload/_tkinter.cpython-312-x86_64-linux-gnu.so")
+        self.assert_kept(f"{STDLIB}/lib-dynload/_ssl.cpython-312-x86_64-linux-gnu.so", "lib/libncursesw.so.6")
 
-    def test_tcl_tk_goes_and_other_dlls_stay(self) -> None:
+    def test_headers_build_files_and_launchers_go_and_the_interpreter_stays(self) -> None:
         self.run_prune()
-        self.assert_gone("tcl", "DLLs/tcl86t.dll", "DLLs/tk86t.dll", "DLLs/_tkinter.pyd")
-        self.assert_kept("DLLs/_ssl.pyd", "DLLs/libssl-3.dll", "python312.dll")
-
-    def test_headers_libs_and_launchers_go_and_the_interpreter_stays(self) -> None:
-        self.run_prune()
-        self.assert_gone("include", "libs", "Scripts")
-        self.assert_kept("python.exe", "pythonw.exe")
-
-    def test_unused_pywin32_parts_go_and_the_imported_modules_stay(self) -> None:
-        self.run_prune()
-        self.assert_gone(*(f"{SP_WINDOWS}/{rel}" for rel in (
-            "pythonwin", "win32comext", "adodbapi", "isapi", "PyWin32.chm", "win32/Demos",
-            "win32/test", "win32/scripts", "win32/include", "win32/libs",
-        )))
-        self.assert_kept(*(f"{SP_WINDOWS}/{rel}" for rel in (
-            "win32/win32api.pyd", "win32/win32job.pyd", "win32/win32file.pyd", "win32/win32cred.pyd",
-            "win32/lib/pywintypes.py", "win32/lib/win32con.py", "pywin32_system32/pywintypes312.dll",
-        )))
-
-    def test_win32com_stays_without_its_demos_tests_headers_and_libs_and_win32comext_goes(self) -> None:
-        self.run_prune()
-        self.assert_kept(*(f"{SP_WINDOWS}/{rel}" for rel in (
-            "pythoncom.py", "win32com/__init__.py", "win32com/client/__init__.py", "win32com/client/dynamic.py",
-            "win32com/server/policy.py",
-        )))
-        self.assert_gone(*(f"{SP_WINDOWS}/{rel}" for rel in (
-            "win32comext", "win32com/demos", "win32com/libs", "win32com/test", "win32com/include",
-        )))
+        self.assert_gone("include", f"{STDLIB}/config-3.12-x86_64-linux-gnu", "lib/pkgconfig", "lib/libpython3.12.so",
+                         "bin/pip", "bin/pip3.12", "bin/mcp", "bin/2to3-3.12")
+        self.assert_kept("bin/python3.12", "bin/python3-config", "share/man/man1/python3.12.1")
+        self.assertTrue((self.root / "bin/python3").is_symlink())
+        self.assertEqual((self.root / "bin/python3").resolve(), (self.root / "bin/python3.12").resolve())
 
 
-class GuardsWindows(FakeRuntime):
-    windows = True
-
+class Guards(FakeRuntime):
     def assert_fails_naming(self, *words: str) -> None:
         with self.assertRaises(PruneError) as caught:
             self.run_prune()
@@ -341,21 +233,22 @@ class GuardsWindows(FakeRuntime):
             self.assertIn(word, str(caught.exception))
 
     def test_a_rule_that_matches_nothing_fails_before_deleting_anything(self) -> None:
-        shutil.rmtree(self.root / "Lib/turtledemo")
+        shutil.rmtree(self.root / STDLIB / "turtledemo")
         self.assert_fails_naming("standard library turtledemo")
-        self.assert_kept("Lib/tkinter", f"{SP_WINDOWS}/pip", "Scripts/mcp.exe")
+        self.assert_kept(f"{STDLIB}/tkinter", f"{SP}/pip", "bin/mcp")
 
-    def test_a_missing_pywin32_part_is_named(self) -> None:
-        (self.sp / "PyWin32.chm").unlink()
-        self.assert_fails_naming("pywin32 PyWin32.chm")
-
-    def test_a_missing_must_exist_file_fails_the_run(self) -> None:
-        (self.sp / "win32/win32cred.pyd").unlink()
-        self.assert_fails_naming("win32cred.pyd")
+    def test_a_tcl_rule_that_matches_nothing_is_named(self) -> None:
+        for name in ("libtcl9.0.so", "libtcl9tk9.0.so"):
+            (self.root / "lib" / name).unlink()
+        self.assert_fails_naming("Tcl/Tk libraries")
 
     def test_a_missing_interpreter_fails_the_run(self) -> None:
-        (self.root / "python.exe").unlink()
-        self.assert_fails_naming("python.exe")
+        (self.root / "bin/python3").unlink()
+        self.assert_fails_naming("bin/python3")
+
+    def test_a_missing_must_exist_file_fails_the_run(self) -> None:
+        (self.sp / "numpy/testing/__init__.py").unlink()
+        self.assert_fails_naming("numpy/testing/__init__.py")
 
     def test_a_star_import_of_numpy_that_breaks_fails_the_run(self) -> None:
         (self.sp / "numpy/__init__.py").write_text(NUMPY_INIT + "from .testing import tests\n", encoding="utf-8")
@@ -364,10 +257,6 @@ class GuardsWindows(FakeRuntime):
     def test_an_empty_native_helper_fails_the_run(self) -> None:
         shutil.rmtree(self.sp / "computer_use/_resources")
         self.assert_fails_naming("_resources")
-
-    def test_a_missing_win32com_client_fails_the_run(self) -> None:
-        shutil.rmtree(self.sp / "win32com/client")
-        self.assert_fails_naming("client")
 
     def test_a_second_run_asks_whether_the_runtime_was_pruned_already(self) -> None:
         self.run_prune()
@@ -385,8 +274,8 @@ class Refusals(unittest.TestCase):
         return subprocess.run([str(python), "-B", str(SCRIPT), str(root)], capture_output=True, text=True)
 
     def test_a_root_that_is_not_its_own_runtime_is_refused_and_left_alone(self) -> None:
-        keep = self.base / "Lib/site-packages/pip/__init__.py"
-        write_tree(self.base, {"Lib/site-packages/pip/__init__.py": "", "include/Python.h": ""})
+        keep = self.base / SP / "pip/__init__.py"
+        write_tree(self.base, {f"{SP}/pip/__init__.py": "", "include/python3.12/Python.h": ""})
         result = self.run_script(Path(sys.executable), self.base)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Run this with the python of", result.stderr)
@@ -407,34 +296,7 @@ class Refusals(unittest.TestCase):
         self.assertTrue(keep.exists())
 
 
-class PosixLayout(FakeRuntime):
-    windows = False
-
-    def test_each_category_goes_and_its_neighbours_stay(self) -> None:
-        self.run_prune()
-        self.assert_gone(
-            f"{SP_POSIX}/pandas/tests", f"{SP_POSIX}/numpy/testing/tests", f"{SP_POSIX}/pip",
-            f"{SP_POSIX}/pip-25.0.dist-info", f"{SP_POSIX}/greenlet/greenlet.h", f"{SP_POSIX}/numpy/__init__.pyi",
-            *(f"lib/python3.12/{tool}" for tool in STDLIB_TOOLS),
-            "lib/python3.12/lib-dynload/_tkinter.cpython-312-x86_64-linux-gnu.so",
-            "lib/tcl9.0", "lib/tcl9", "lib/tk9.0", "lib/itcl4.3.9", "lib/thread3.0.7", "lib/libtcl9.0.so",
-            "lib/libtcl9tk9.0.so", "include", "lib/python3.12/config-3.12-x86_64-linux-gnu", "lib/pkgconfig",
-            "bin/pip", "bin/pip3.12", "bin/mcp", "bin/2to3-3.12", "lib/libpython3.12.so",
-        )
-        self.assert_kept(
-            f"{SP_POSIX}/numpy/testing/__init__.py", f"{SP_POSIX}/computer_use/_resources/tests/fixture.json",
-            f"{SP_POSIX}/computer_use/_resources/helper/bridge.h", f"{SP_POSIX}/certifi/cacert.pem",
-            *(f"lib/python3.12/{rel}" for rel in STDLIB_KEPT),
-            "lib/python3.12/lib-dynload/_ssl.cpython-312-x86_64-linux-gnu.so", "lib/python3.12/configparser.py",
-            "lib/libncursesw.so.6", "share/man/man1/python3.12.1", "bin/python3-config",
-        )
-
-    def test_the_interpreter_and_its_symlink_stay(self) -> None:
-        self.run_prune()
-        self.assertTrue((self.root / "bin/python3").is_symlink())
-        self.assert_kept("bin/python3.12")
-        self.assertEqual((self.root / "bin/python3").resolve(), (self.root / "bin/python3.12").resolve())
-
+class Links(FakeRuntime):
     def test_a_symlink_out_of_the_runtime_is_deleted_as_a_link_and_not_followed(self) -> None:
         outside = self.base / "outside"
         write_tree(outside, {"tests/keep.py": "", "keep.h": ""})
@@ -442,23 +304,10 @@ class PosixLayout(FakeRuntime):
         self.link(self.sp / "pandas/core/linked.h", str(outside / "keep.h"))
         self.link(self.sp / "pandas/core/vendor", str(outside))
         self.run_prune()
-        self.assert_gone(f"{SP_POSIX}/pandas/core/tests", f"{SP_POSIX}/pandas/core/linked.h")
-        self.assert_kept(f"{SP_POSIX}/pandas/core/vendor")
+        self.assert_gone(f"{SP}/pandas/core/tests", f"{SP}/pandas/core/linked.h")
+        self.assert_kept(f"{SP}/pandas/core/vendor")
         self.assertTrue((outside / "tests/keep.py").exists())
         self.assertTrue((outside / "keep.h").exists())
-
-    def test_mlx_headers_stay_while_other_headers_and_mlx_stubs_go(self) -> None:
-        write_tree(self.sp, {"mlx/include/mlx/array.h": "", "mlx/include/metal_cpp/x.hpp": "", "mlx/core/__init__.pyi": ""})
-        self.run_prune()
-        self.assert_kept(f"{SP_POSIX}/mlx/include/mlx/array.h", f"{SP_POSIX}/mlx/include/metal_cpp/x.hpp")
-        self.assert_gone(f"{SP_POSIX}/greenlet/greenlet.h", f"{SP_POSIX}/mlx/core/__init__.pyi")
-
-    def test_a_tcl_rule_that_matches_nothing_is_named(self) -> None:
-        for name in ("libtcl9.0.so", "libtcl9tk9.0.so"):
-            (self.root / "lib" / name).unlink()
-        with self.assertRaises(PruneError) as caught:
-            self.run_prune()
-        self.assertIn("Tcl/Tk libraries", str(caught.exception))
 
 
 if __name__ == "__main__":

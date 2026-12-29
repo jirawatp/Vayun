@@ -13,9 +13,9 @@ const WAIT: Duration = Duration::from_secs(1);
 const TURN: Duration = Duration::from_millis(15);
 const CANCELLED: &str = "Interrupted before the step. No input was sent.";
 const HELD: &str = "Vayun could not let go of Esc, its stop key. No input was sent.";
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 const STAYED: &str = "a question is open, another program started the task, or Esc could not be held";
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 const SILENT: &str = "it did not answer in 1 s";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +128,7 @@ impl Aside {
     /// The overlay shrinks, lets every click through and holds Esc as the stop
     /// key, for one agreement of at most this many seconds. Without its yes
     /// nothing may be clicked.
-    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    #[cfg(any(test, windows))]
     pub(super) fn agree(&self, task: &str, seconds: u32, cancelled: &AtomicBool) -> Result<Held, &'static str> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|_| "it could not be asked")?;

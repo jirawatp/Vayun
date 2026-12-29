@@ -47,7 +47,7 @@ impl Case {
             Box::new(move |line| out.borrow_mut().push(serde_json::from_str(&line).unwrap()));
         let mut engine = Engine::new(config, emit);
         engine.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
-        let mut desktop = Desktop::new(std::path::Path::new("absent"));
+        let mut desktop = Desktop::new();
         desktop.script = Some(desktop::Script {
             steps: steps.into(),
             acts: acts.into(),
@@ -152,7 +152,6 @@ fn a_read_of_a_window_behind_asks_once_more_and_then_reads_it() {
 }
 
 /// What the person still types would land in the window that comes forward.
-#[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn an_app_comes_forward_only_once_the_hand_rests() {
     let read = vec!["read"];
@@ -592,9 +591,6 @@ fn a_planner_reaches_an_app_with_one_question_for_each_step() {
 fn an_extra_step_names_the_same_hosted_model_and_client_as_the_first_question() {
     let read = json!({"version":1,"kind":"read","app":"Notes"});
     for (marker, client) in [("--cloud-handoff", true), ("--cloud-bar", false)] {
-        if !client && cfg!(not(feature = "native-runtime")) {
-            continue;
-        }
         let mut launch = config(&[marker]);
         launch.env = vec![
             ("VAYUN_PROVIDER".into(), "custom".into()),

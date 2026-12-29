@@ -99,7 +99,7 @@ impl Desktop {
         look: Look,
         scrub: impl Fn(&str) -> String,
     ) -> std::result::Result<AreaOffer, Refused> {
-        let exe = super::driver_program(&self.bridge).map_err(Refused::Task)?;
+        let exe = super::driver_program().map_err(Refused::Task)?;
         let (live, _, bytes) =
             Live::open(self, wanted.app, cancel, deadline, Driver::start_watch).map_err(Refused::Task)?;
         #[cfg(not(test))]

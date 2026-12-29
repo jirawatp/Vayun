@@ -1,5 +1,6 @@
-# Offline Windows development package. Run inside the Windows resource guard.
-# Use the reviewed dist, staged launcher, speech and vision inputs.
+# Offline Windows development package. Run it in your own window: the compiler
+# takes more memory than the Windows resource guard allows.
+# Use the reviewed dist, staged launcher and speech library inputs.
 # -BuildInputs refreshes the first-party build outputs with local tools.
 # No installer. The optional release cache is exclusive for the duration.
 [CmdletBinding()]
@@ -42,8 +43,6 @@ $Resources = [ordered]@{
     'THIRD_PARTY_LICENSES.txt' = 'build/THIRD_PARTY_LICENSES.txt'
     'vayun-mcp.exe' = 'build/launcher/vayun-mcp.exe'
     'bridge/openskydive_bridge/providers.json' = 'bridge/openskydive_bridge/providers.json'
-    'bridge/openskydive_bridge/vayun_speech.dll' = 'build/speech/release/vayun_speech.dll'
-    'bridge/openskydive_bridge/vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'
     'bridge/windows-speech/lib/onnxruntime.dll' = 'build/windows-speech/lib/onnxruntime.dll'
     'bridge/windows-speech/lib/sherpa-onnx-c-api.dll' = 'build/windows-speech/lib/sherpa-onnx-c-api.dll'
 }
@@ -101,7 +100,7 @@ function Assert-VayunInventory([string]$Folder, $Hashes) {
             }
         }
     }
-    Assert-VayunExecutable (Join-Path $Folder 'vayun.exe')
+    Assert-VayunExecutable (Join-Path $Folder 'vayun.exe') -Desktop
     Assert-VayunExecutable (Join-Path $Folder 'vayun-mcp.exe')
     $Info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Folder 'vayun.exe'))
     Assert-VayunNativeProductVersion $AppVersion $Info.ProductVersion
@@ -131,7 +130,7 @@ function Invoke-VayunNativeCargo {
         $env:TAURI_CONFIG = $ConfigText
         $Found = 0
         $Embedded = $false
-        $Options = @('--features', 'native-runtime,tauri/custom-protocol', '--config', 'src-tauri/native-release.toml',
+        $Options = @('--features', 'tauri/custom-protocol', '--config', 'src-tauri/native-release.toml',
                      '--target-dir', $Target, '--message-format=json-render-diagnostics')
         cargo build --offline --locked --release --jobs 1 --manifest-path src-tauri/Cargo.toml --bin vayun @Options | ForEach-Object {
             if ($_ -match '"reason":"compiler-artifact"' -and $_ -match '"name":"(vayun|tauri)"') {
@@ -140,11 +139,7 @@ function Invoke-VayunNativeCargo {
                     $Embedded = $true
                 }
                 if ($Artifact.target.name -ceq 'vayun' -and 'bin' -cin $Artifact.target.kind) {
-                    if ($Artifact.executable -ne $Desktop -or $Artifact.profile.test -ne $false -or
-                        'native-runtime' -cnotin $Artifact.features -or 'native-drive' -cnotin $Artifact.features -or
-                        'mcp-profiler' -cin $Artifact.features -or 'portable-demo' -cin $Artifact.features) {
-                        throw 'Unexpected Cargo artifact profile.'
-                    }
+                    if (!(Test-VayunDesktopArtifact $Artifact $Desktop)) { throw 'Unexpected Cargo artifact profile.' }
                     $Found++
                 }
             }
@@ -227,8 +222,8 @@ if (!$AuditOnly) {
 $Sources = @{}
 $Hashes = @{}
 foreach ($Key in $Resources.Keys) {
-    # Preserve the shipping destination map. The compatibility notice is
-    # never an input to this build, even when reusing the release cache.
+    # Preserve the shipping destination map. The notices of the standard
+    # build are never an input, even when reusing the release cache.
     if ($Key -ceq 'THIRD_PARTY_LICENSES.txt') {
         $Sources[$Key] = $Notices
         continue
@@ -241,8 +236,7 @@ foreach ($Key in $Resources.Keys) {
         Join-Path $Root $Relative
     }
     $Sources[$Key] = $Source
-    $FromCargo = $Key -in @('bridge/openskydive_bridge/vayun_speech.dll','bridge/openskydive_bridge/vayun_vision.dll')
-    $Hashes[$Key] = Get-VayunDigest $Source -CargoFile:$FromCargo
+    $Hashes[$Key] = Get-VayunDigest $Source
 }
 Assert-VayunLibraries $Hashes
 if ($AuditOnly) {

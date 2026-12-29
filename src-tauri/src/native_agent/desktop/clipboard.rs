@@ -6,6 +6,7 @@ use std::time::Duration;
 pub(super) const KEPT: &str =
     "The clipboard holds something that could not be put back, so it was not used. Type the text instead. No input was sent.";
 pub(super) const BUSY: &str = "Another program is using the clipboard. No input was sent.";
+#[cfg(windows)]
 pub(super) const SLOW: &str =
     "The app did not answer after the paste. It may still paste, also something else from the clipboard. Do not repeat it. Inspect the window.";
 /// Each try waits up to a second for the app itself. Windows does not wait at
@@ -40,6 +41,7 @@ pub(super) enum Returned {
 }
 
 impl Returned {
+    #[cfg(windows)]
     pub(super) fn note(self) -> &'static str {
         match self {
             Self::Restored => "The clipboard has its earlier content again.",

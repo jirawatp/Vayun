@@ -97,7 +97,7 @@ The offline harness itself and the remaining Python test suite use Python.
 
 ## Reproduce
 
-Run the following one at a time from the project root, inside the Windows
+At the commit measured here, run the following one at a time from the project root, inside the Windows
 test runner's job. Use one Cargo build job, one test thread and at least
 30 seconds between executable launches. Move each raw result out of
 `build/` before reusing the same output name. The first two measurements

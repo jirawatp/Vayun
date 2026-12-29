@@ -2,7 +2,7 @@
 //! element is still the one that was listed. It has no clock, thread or
 //! Windows call of its own.
 use super::{
-    tree::{cut, line, Action, Checked, Expansion, Facts, Fault, Host, Text, Tree},
+    tree::{cut, Action, Checked, Expansion, Facts, Fault, Host, Text, Tree},
     worker::Gate,
 };
 use crate::desktop_driver::{
@@ -665,6 +665,7 @@ impl<T: Tree> Inside for Reader<T> {
 }
 
 /// A name on one line and of a sane length, as it is compared and shown.
+#[cfg(windows)]
 pub(super) fn name(text: &str) -> String {
-    line(&cut(text, 4 * NAME).content)
+    super::tree::line(&cut(text, 4 * NAME).content)
 }

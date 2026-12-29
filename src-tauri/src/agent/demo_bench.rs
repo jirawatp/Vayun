@@ -1,45 +1,16 @@
 //! Ignored Windows-only endpoint for qa/bench_ui_demo.py.
-//! Both variants use Agent::send in the same test host, without an app or
-//! saved settings. Only the reference may launch the staged fake bridge.
+//! Every variant uses Agent::send in this test host, without an app or saved
+//! settings.
 use super::{Agent, Worker};
-use crate::backend::Invocation;
 use crate::settings::Settings;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
-use std::path::Path;
 use std::sync::{atomic::Ordering, Arc};
 
-pub(crate) fn reference_bridge(selective: bool) -> Invocation {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = manifest.join("target/release/bridge");
-    assert!(dir.is_absolute() && !dir.join(".venv").exists());
-    let staged = manifest
-        .canonicalize()
-        .unwrap()
-        .join("target")
-        .join("release")
-        .join("bridge");
-    for file in ["runtime/python.exe", "openskydive_bridge/__main__.py"] {
-        let path = dir.join(file);
-        assert!(path.is_file() && path.canonicalize().unwrap() == staged.join(file));
-    }
-    let mut launch = Invocation::bridge(&dir, true, true);
-    assert!(launch.program == dir.join("runtime/python.exe") && launch.cwd == dir);
-    assert_eq!(launch.args, ["-B", "-s", "-E", "-m", "openskydive_bridge", "--fake"]);
-    launch.args.extend(["--step-delay", "1"].map(str::to_owned));
-    if !selective {
-        launch.args.push("--confirm-all".into());
-    }
-    launch.env = vec![
-        ("VAYUN_PROVIDER".into(), "demo".into()),
-        ("VAYUN_BAR".into(), "1".into()),
-    ];
-    launch
-}
-
-fn marker(state: &str, reference: bool) {
+// The runner reads the 0 as the version of this record.
+fn marker(state: &str) {
     let mut out = io::stdout().lock();
-    writeln!(out, "\nVAYUN_DEMO_{state} {}", u8::from(reference)).unwrap();
+    writeln!(out, "\nVAYUN_DEMO_{state} 0").unwrap();
     out.flush().unwrap();
 }
 
@@ -81,11 +52,7 @@ fn drive_request(task: &str, index: usize, id: &Value, selective: bool) -> Value
 
 fn exercise(drive: bool) {
     let portable = std::env::var_os("VAYUN_BENCH_PORTABLE").is_some_and(|v| v == "1");
-    let reference = match std::env::var("VAYUN_BENCH_UI_DEMO").as_deref() {
-        Ok("rust") => false,
-        Ok("reference") => true,
-        _ => panic!("expected a guarded UI demo benchmark"),
-    };
+    assert_eq!(std::env::var("VAYUN_BENCH_UI_DEMO").as_deref(), Ok("rust"));
     assert!(std::env::var_os("PATH").is_none() && std::env::var_os("VAYUN_TASK_POLICY").is_none());
     let home = std::env::current_dir().unwrap();
     for key in [
@@ -106,8 +73,6 @@ fn exercise(drive: bool) {
     let saved = std::env::var_os("VAYUN_BENCH_SAVED_DEMO").is_some_and(|v| v == "1");
     assert!(!saved || (!drive && !portable && !dictation));
     let mut settings = Settings {
-        background_input: saved,
-        early_start: saved,
         mic_on: dictation,
         voice_source: dictation.then_some(crate::settings::VoiceSource::Dictation),
         mcp_enabled: drive || saved,
@@ -118,46 +83,21 @@ fn exercise(drive: bool) {
         assert!(settings.confirm_risky);
         settings.confirm_all = false;
     }
-    assert!(!portable || (!drive && !reference));
-    let agent = Agent::new(
-        move || {
-            if portable {
-                let launch = crate::portable::invocation();
-                assert!(crate::native_agent::selected(&launch));
-                assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
-                return launch;
-            }
-            assert!(reference, "forbidden process fallback");
-            let mut launch = reference_bridge(selective);
-            if drive {
-                launch.env.clear();
-            }
-            if saved {
-                launch.env.extend([
-                    ("VAYUN_EARLY_START".into(), "1".into()),
-                    ("VAYUN_BACKGROUND_INPUT".into(), "0".into()),
-                ]);
-            }
-            launch
-        },
-        Arc::new(|line| {
-            // Start a new line even if libtest has just printed a test name.
-            let mut out = io::stdout().lock();
-            writeln!(out, "\nVAYUN_DEMO_EVENT {line}").unwrap();
-            out.flush().unwrap();
-        }),
-    );
+    assert!(!portable || !drive);
+    let sink = Arc::new(|line| {
+        // Start a new line even if libtest has just printed a test name.
+        let mut out = io::stdout().lock();
+        writeln!(out, "\nVAYUN_DEMO_EVENT {line}").unwrap();
+        out.flush().unwrap();
+    });
     let agent = if portable {
-        agent
+        let launch = crate::portable::invocation();
+        assert!(crate::native_agent::selected(&launch));
+        assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
+        crate::portable::agent(sink)
     } else if saved {
-        agent.with_handoff(move |command| {
-            assert!(crate::app::timed_handoff(&settings, false, command).is_none());
-            if reference {
-                return None;
-            }
-            let profile = crate::app::inactive_demo_profile(&settings, false, false, || false)
-                .expect("inactive Demo preferences");
-            let launch = crate::app::timed_handoff(&profile, false, command).expect("no timed Demo Handoff");
+        Agent::new(sink).with_handoff(move |command| {
+            let launch = crate::app::timed_handoff(&settings, false, command).expect("no timed Demo Handoff");
             assert!(
                 crate::native_agent::selected(&launch) && launch.env.is_empty() && launch.cwd.as_os_str().is_empty()
             );
@@ -165,18 +105,12 @@ fn exercise(drive: bool) {
             Some(launch)
         })
     } else if drive {
-        agent.with_drive(move |_| {
+        Agent::new(sink).with_drive(move |_| {
             let select = if selective {
                 crate::app::demo_drive_profile
             } else {
                 crate::app::scripted_drive
             };
-            if reference {
-                if dictation {
-                    assert!(select(&settings, false, false, None).is_none());
-                }
-                return None;
-            }
             let profile = crate::app::foreground_profile(settings.clone(), || false);
             let launch = select(&profile, false, false, None).expect("no native Demo Drive");
             assert!(crate::native_agent::selected(&launch));
@@ -192,13 +126,7 @@ fn exercise(drive: bool) {
             Some(launch)
         })
     } else {
-        agent.with_overlay(move |command, mode| {
-            if reference {
-                if dictation {
-                    assert!(crate::app::ui_demo(&settings, false, command, mode).is_none());
-                }
-                return None;
-            }
+        Agent::new(sink).with_overlay(move |command, mode| {
             let profile = crate::app::foreground_profile(settings.clone(), || false);
             let launch = crate::app::ui_demo(&profile, false, command, mode).expect("demo was not admitted");
             assert!(crate::native_agent::selected(&launch) && launch.env.is_empty());
@@ -213,9 +141,9 @@ fn exercise(drive: bool) {
     // No caller-supplied settings, model, input, target or code.
     let mut input = io::stdin().lock();
     let mut worker = None;
-    // At this point the host exists but neither backend has started.
+    // At this point the host exists but no worker has started.
     assert!(agent.running.lock().unwrap().is_none());
-    marker("READY", reference);
+    marker("READY");
     for n in 0..3 {
         let task = format!("a{n}");
         let commands = if drive { 8 + usize::from(selective) } else { 3 };
@@ -253,12 +181,8 @@ fn exercise(drive: bool) {
             let active = running.as_ref().expect("missing worker");
             assert!(active.is_up());
             assert!(matches!(
-                (reference, drive, portable, saved, &active.worker),
-                (true, _, false, _, Worker::Process)
-                    | (false, false, true, false, Worker::Process)
-                    | (false, true, false, false, Worker::Drive(_))
-                    | (false, false, false, true, Worker::Handoff(_))
-                    | (false, false, false, false, Worker::UiDemo(_))
+                (drive, saved, &active.worker),
+                (true, false, Worker::Drive(_)) | (false, true, Worker::Handoff(_)) | (false, false, Worker::UiDemo(_))
             ));
         }
     }
@@ -266,9 +190,8 @@ fn exercise(drive: bool) {
     assert_eq!(input.read(&mut extra).unwrap(), 0);
     assert!(!agent.is_busy());
     assert!(agent.running.lock().unwrap().as_ref().is_some_and(|r| r.is_up()));
-    // Use production teardown. ProcessBackend drops the confined Windows
-    // job and waits for its child before returning from restart.
+    // Use production teardown. It waits for the worker before it returns.
     agent.restart();
     assert!(agent.running.lock().unwrap().is_none());
-    marker("CLOSED", reference);
+    marker("CLOSED");
 }

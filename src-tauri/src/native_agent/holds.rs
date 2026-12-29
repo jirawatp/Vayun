@@ -9,11 +9,11 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 mod voice;
-#[cfg(test)]
-#[allow(unused_imports)] // For the tests of the voice side.
+#[cfg(all(test, windows))]
 pub(crate) use voice::Fixture;
-#[allow(unused_imports)] // For the voice side.
-pub(crate) use voice::{Shot, TaskNote, VoiceFeed};
+pub(crate) use voice::Shot;
+#[cfg(any(test, windows))]
+pub(crate) use voice::{TaskNote, VoiceFeed};
 
 type Token = Arc<AtomicBool>;
 

@@ -1,16 +1,13 @@
-"""Offline Windows request-building microbenchmark. Run one variant at a time.
+"""Offline Windows request-building microbenchmark.
 
---reference uses Vayun's Python ChatWire (local chat brain) plus the installed
-HTTPX JSON encoder. --rust uses the local planner's ignored library test. The
-two envelopes differ. Both start with the latest synthetic read already encoded.
-This measures neither the full Jiuwen agent nor capture, inference or input.
-Each launch includes the respective test host, with no cache flush.
-With --rust, --plan single or --plan batch instead measures four
-simulated inputs including the planner and local checks. No model runs.
+--rust runs the local planner's ignored library test. It starts with the latest
+synthetic read already encoded, and measures neither capture, inference nor input.
+Each launch includes the test host, with no cache flush.
+--plan single or --plan batch instead measures four simulated inputs including
+the planner and local checks. No model runs.
 """
 
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -30,8 +27,6 @@ TEST = "native_agent::planner::tests::visual_wire_benchmark"
 PLAN_TEST = "native_agent::planner::tests::local_visual::plan_comparison::bar_plan_benchmark"
 READY = b"VAYUN_VISUAL_READY"
 RESULT = b"VAYUN_VISUAL_RESULT "
-GOAL = "Read the active window."
-CAPTION = "Image: window 1040x1180 px"
 
 
 def require(ok, message):
@@ -47,105 +42,19 @@ def preflight_report(path, *, separate_failure=False):
 
 
 def fixture():
+    """The test host reads the same file, so its sizes only mean something with these bytes."""
     require(not FIXTURE.is_symlink() and FIXTURE.stat().st_size == PNG, "Wrong fixture")
-    data = FIXTURE.read_bytes()
-    require(hashlib.sha256(data).hexdigest() == DIGEST, "Unexpected fixture contents")
-    return data
-
-
-def offline(event, args):
-    if event.startswith(("socket.", "subprocess.", "os.exec", "os.spawn")) or event == "os.system":
-        raise RuntimeError("Unexpected I/O in request builder")
-
-
-def reference():
-    # This path runs only in the isolated staged Python worker. No .pth, site
-    # customization, profile, key lookup, HTTP client or model endpoint.
-    require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode, "Use the harness")
-    sys.addaudithook(offline)
-    site = Path(sys.executable).parent / "Lib/site-packages"
-    sys.path[:0] = [str(ROOT / "bridge"), str(site)]
-    from openskydive_bridge import chat_wire
-    from httpx._content import encode_json
-
-    class EncodeOnly:
-        """Intercept ChatWire._ask at AsyncClient.stream, before transport."""
-        is_success = True
-
-        def __init__(self, *, trust_env, follow_redirects, timeout):
-            require(not trust_env and not follow_redirects and timeout is None, "Unexpected client options")
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            pass
-
-        def stream(self, method, url, *, json, headers):
-            require(method == "POST" and not headers, "Unexpected request metadata")
-            _, body = encode_json(json)
-            self.payload = next(iter(body))
-            return self
-
-    class OfflineWire(chat_wire.ChatWire):
-        async def _turn(self, response):
-            return response.payload  # End at serialization, with no response parsing.
-
-    chat_wire.httpx.AsyncClient = EncodeOnly
-    wire = OfflineWire({"VAYUN_API_BASE": "http://127.0.0.1:1/v1", "VAYUN_MODEL": "local-test"})
-    image = base64.b64encode(fixture()).decode("ascii")
-
-    async def prepare():
-        await wire.open("Propose one next step based only on the latest approved read.", ())
-        await wire.text(GOAL)
-        await wire.text("Notes\n" + CAPTION)
-        await wire.picture(image)
-        return await wire._ask()
-
-    def build():
-        # All stages are synchronous under EncodeOnly. No event loop or sockets.
-        work = prepare()
-        try:
-            work.send(None)
-        except StopIteration as done:
-            return done.value
-        finally:
-            work.close()
-        raise RuntimeError("Unexpected asynchronous work")
-
-    print(READY.decode(), flush=True)
-    for phase, count in (("cold", 1), ("warm", WARM)):
-        require(sys.stdin.readline(16) == phase + "\n", "Unexpected phase")
-        times = []
-        for _ in range(count):
-            start = perf_counter_ns()
-            payload = build()
-            times.append(perf_counter_ns() - start)
-            size = len(payload)
-            # Check outside the timer. Never write image data or request text.
-            require(payload.count(b"data:image/") == 1 and image.encode("ascii") in payload,
-                    "Expected exactly one approved frame")
-            del payload
-        print(RESULT.decode() + json.dumps(dict(ns=times, bytes=size, png=PNG)), flush=True)
-    require(sys.stdin.readline(16) == "quit\n", "Missing teardown")
+    require(hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == DIGEST, "Unexpected fixture contents")
 
 
 def command(home, rust):
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
     env.update(dict.fromkeys(("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "VAYUN_HOME"), str(home)))
-    env.update(NoDefaultCurrentDirectoryInExePath="1", VAYUN_BRIDGE_DIR=str(home / "absent"))
-    if rust is None:
-        runtime = ROOT / "src-tauri/target/release/bridge/runtime"
-        exe = runtime / "python.exe"
-        require(exe.is_file() and (runtime / "Lib/site-packages/httpx/_content.py").is_file(),
-                "Expected the staged Windows interpreter with HTTPX")
-        argv = [str(exe), "-I", "-B", "-S", str(Path(__file__).resolve()), "--worker"]
-    else:
-        exe = rust.resolve(strict=True)
-        require(exe.is_file() and re.fullmatch(r"vayun_lib-[0-9a-f]+\.exe", exe.name.lower()),
-                "Expected the reviewed Windows library test executable")
-        argv = [str(exe), "--ignored", "--exact", TEST, "--nocapture", "--test-threads=1", "--format=terse"]
-    return env, argv
+    env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    exe = rust.resolve(strict=True)
+    require(exe.is_file() and re.fullmatch(r"vayun_lib-[0-9a-f]+\.exe", exe.name.lower()),
+            "Expected the reviewed Windows library test executable")
+    return env, [str(exe), "--ignored", "--exact", TEST, "--nocapture", "--test-threads=1", "--format=terse"]
 
 
 def fields(pairs):
@@ -389,14 +298,14 @@ def plan_result(line, count, phase, mode):
     return ns, data
 
 
-async def exercise(process, launched, rust, sample, read_job, plan=None, *, pipe_only=False, spawned=None):
+async def exercise(process, launched, sample, read_job, plan=None, *, pipe_only=False, spawned=None):
     # Accept only the expected libtest framing and numeric results. A filtered
     # test executable can exit successfully after running zero tests.
     for _ in range(5):
         line = (await process.stdout.readline()).strip()
         if line == (b"VAYUN_PLAN_READY" if plan else READY):
             break
-        require(rust and line in (b"", b"running 1 test"), "Unexpected worker greeting")
+        require(line in (b"", b"running 1 test"), "Unexpected worker greeting")
     else:
         raise ValueError("Missing READY")
     ready_ms = elapsed(launched)
@@ -419,7 +328,7 @@ async def exercise(process, launched, rust, sample, read_job, plan=None, *, pipe
         require(size in (None, length), "Request size changed on repeat")
         size = length
         totals, ids = sample(roots, driver_counts=True)
-        require(process.pid in ids and len(ids) == 1 + totals["console"] and totals["python"] == int(not rust)
+        require(process.pid in ids and len(ids) == 1 + totals["console"] and not totals["python"]
                 and not any(totals[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
                 "Unexpected worker tree")
         require(phase == "cold" or roots == ids, "Worker process changed")
@@ -438,7 +347,6 @@ async def exercise(process, launched, rust, sample, read_job, plan=None, *, pipe
         line = await process.stdout.readline()
         if not line:
             break
-        require(rust, "Extra worker output")
         if line.startswith(b"test result: ok. 1 passed; 0 failed;"):
             require(not passed, "Multiple test summaries")
             passed = True
@@ -446,7 +354,7 @@ async def exercise(process, launched, rust, sample, read_job, plan=None, *, pipe
             require(line.strip() in (b"", b"."), "Unexpected test output")
     else:
         raise ValueError("Excessive output")
-    require(rust == passed and await process.wait() == 0, "Worker failed")
+    require(passed and await process.wait() == 0, "Worker failed")
     await audit.check("exit", snapshots["warm"]["console"])
     close_ms = elapsed(start)
     require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
@@ -477,7 +385,7 @@ async def trial(rust, sample, plan=None, *, pipe_only=False):
         home = Path(tmp)
         env, argv = command(home, rust)
         if plan:
-            require(rust and plan in ("single", "batch"), "Choose a Rust test host for plan timings")
+            require(plan in ("single", "batch"), "Unknown plan")
             env["VAYUN_BENCH_PLANNER"] = plan
             argv[argv.index(TEST)] = PLAN_TEST
         # stdin/out are explicit pipes in both modes. Avoid creating a hidden
@@ -493,7 +401,7 @@ async def trial(rust, sample, plan=None, *, pipe_only=False):
             try:
                 spawned = read_job()
                 async with asyncio.timeout(60):
-                    report = await exercise(process, launch, rust is not None, sample, read_job, plan,
+                    report = await exercise(process, launch, sample, read_job, plan,
                                             pipe_only=pipe_only, spawned=spawned)
                 require(not any(home.iterdir()), "Unexpected worker files")
                 return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned,
@@ -512,15 +420,13 @@ def main():
     from bench_mcp_handoff import sample
 
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    choice = parser.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--reference", action="store_true")
-    choice.add_argument("--rust", type=Path, metavar="EXE")
+    parser.add_argument("--rust", type=Path, metavar="EXE", required=True)
     parser.add_argument("--out", type=Path, help="New JSON report path")
     parser.add_argument("--plan", choices=("single", "batch"), help="Use the synthetic four-input Rust scenario")
     parser.add_argument("--pipe-only", action="store_true", help="Do not allocate a hidden console for this worker")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
-    variant = args.plan or ("reference" if args.reference else "rust")
+    variant = args.plan or "rust"
     BUILD.mkdir(exist_ok=True)
     path = args.out or BUILD / f"local-visual-{variant}.json"
     preflight_report(path, separate_failure=bool(args.plan))
@@ -539,10 +445,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["--worker"]:
-            reference()
-        else:
-            main()
+        main()
     except JobMismatch as error:
         sys.exit("Unexpected job counters (total, active, terminated, console, finished) " + str(error.args))
     except Exception:

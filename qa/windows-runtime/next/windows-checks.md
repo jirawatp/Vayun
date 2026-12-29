@@ -1,126 +1,1275 @@
-# What to check on Windows after round 21
+# รายการตรวจบน Windows 11 x64
 
-Steps for a person at a real Windows PC, written on 29 December 2026. Nothing here has run on Windows.
-Steps that use a real app, a key, a microphone or a paid service need the owner's permission first. Use test windows, not the owner's own work.
-Report each step as passed, failed or not run.
+รายการนี้รวมทุกข้อที่ต้องตรวจบน Windows จริงไว้ที่เดียว แทนรายการของรอบก่อนทั้งหมด
+ตอนเขียน (29 ธันวาคม 2026) ยังไม่มีข้อไหนเคยรันบน Windows จริง เทสที่ผ่านแล้วรันบน Wine
+ซึ่งไม่ใช่ Windows จึงเหลือไว้เฉพาะข้อที่ Windows อาจทำต่างออกไป
 
-1. HOSTED CHECK FIRST. Run windows-desktop.yml. Expected: green, above all joined::takeover, joined::beside,
-   joined::screen, locator::area, and the test that an ordinary window gives a picture and a protected one
-   none. Only the tests in the MaySkip list may skip.
-2. SAFETY, INPUT. Act: allow a click and begin to speak at once in Cloud voice. Expected: no click; when you
-   have finished, a new read and a new question. Repeat in a covered window, on the whole-screen picture and
-   right after 'Take over'.
-3. Act: press Allow and move off the button at once, then rest. Expected: no pause, the step runs about half a
-   second later. Keep moving for more than 2 seconds: it pauses and nothing is sent. Wait a second or more,
-   then move: it pauses.
-4. Background: type and move the mouse in another app. Expected: no pause, and the step lands in the task's
-   app after its Allow. Hold the button over the task's window or type in it: nothing is sent, and the task
-   reads and asks again.
-5. Background, Notepad covered, a task that needs Ctrl+S. Expected: the question 'Take over your mouse and
-   keyboard'; after the yes Notepad comes forward and nothing is typed, then a read and the shortcut are
-   asked. At the end the other app is in front again. If only its taskbar button flashes, report it.
-6. The same, but keep typing in your window for more than 2 seconds after the yes. Expected: the task pauses,
-   Notepad does not come forward and gets none of your keys. Stop typing at once instead: it comes forward
-   half a second later.
-7. The same task in front: press Pause, then Resume. Expected: the other app comes back and the task reads
-   Notepad behind it. Move the mouse during a step in front: it pauses and no window moves. Click a third
-   window before the yes: no input.
-8. Private mode with one picked app and Background. Expected: only the picked app is read or comes forward.
-   Turn Private mode on during a task: it ends or asks again.
-9. A background worker with one allowed edit: allow the edit, then close or minimize the window before the
-   look after it. Expected: no second edit is offered.
-10. Press Stop in the middle of a drag, in front and in a covered window. Expected: no button stays down.
-   Press Win+L between the yes and a click: no input.
-11. WHOLE SCREEN. MCP client, observe without an app. Expected: one question in Vayun only, with the display,
-   its size and the program in front. The picture shows the taskbar and not Vayun, and the border goes away.
-12. After such a read click Start, an icon near the clock, the arrow for hidden icons, an icon in there and
-   one on the desktop. Expected: the question names the program and the part of Windows, and the click lands
-   there.
-13. After such a read open a menu or another window over the point before the yes, and try a window started as
-   administrator. Expected: no click, and a text that says to read again.
-14. Two displays, 100 % and 150 %, one left of the main one: whole-screen clicks on each, one near an edge.
-   Expected: the display with the window in front is taken and the click lands on the shown point.
-15. A model in Act opens something from the tray. Expected: every look at the screen asks. In Private mode and
-   Background it is refused.
-16. STORE APPS. Calculator, 'compute 2+3' in Act with a picture model. Expected: the question names Calculator
-   and its controls, and the right buttons are pressed.
-17. Settings app: read, click an entry, type into the search box, scroll; repeat with Notepad over it.
-   Expected: all works. With a second store app in front a covered gesture is refused, and after a takeover of
-   Calculator the task never touches Settings.
-18. PROXY. HTTPS_PROXY to a logging proxy with a login, then one hosted task and each cloud voice you have a
-   key for. Expected: they work, the log shows only CONNECT host:443 and the proxy's own login, never the
-   provider key. If Vayun says that Windows would show the key, report the Windows version.
-19. Run the tests native_voice::transport::proxied and native_voice::transport::tunnel. Expected: they pass
-   without a 'Not checked' line.
-20. Set the proxy by hand in Windows Settings only. Expected: a hosted task uses it and --doctor names it. A
-   wrong address: the message names the proxy. ALL_PROXY=socks5://...: a sentence and no connection. Only a
-   PAC script: --doctor warns.
-21. Custom server on another computer with http:// and a key. Expected: a warning in Settings (English and
-   Thai), in the first question and in --doctor, and the server gets the key.
-22. LONG TASK. A task of more than 19 inputs. Expected: it goes on, up to about 37 inputs or 15 minutes, each
-   with its question, and then ends with the limit message.
-23. VOICE. Say a second request while a task runs and let the task end, several times and also on a loaded PC.
-   Expected: it starts each time and 'Not started' never appears. Say one right after pressing Stop: it starts
-   too.
-24. Thai under My language, Gemini voice, speak Thai. Expected: it connects without an alert and the words
-   appear in Thai.
-25. 'Start while I am still speaking' on, a long request. Expected: the bar opens with the first words, no
-   question and no request in the log of a local model before you finish, then the whole sentence stands
-   beside the first question. With Qwen Omni the task starts only after the sentence.
-26. The same with a sentence that is no request, and once with Cloud voice turned off in the middle. Expected:
-   the task disappears without question or step, and no Vayun driver process stays in Task Manager.
-27. The same, press Stop in the middle, then Follow up. Expected: the question shows the words heard so far
-   with 'Stopped'.
-28. Start a typed task at the moment you finish saying another request. Expected: the typed one runs and the
-   bar names the other as not started.
-29. MCP CLIENT with forms, 'Ask in my MCP client first' on, a handoff to a picture model. Expected: model,
-   first read and clicks can be asked there; text to type, the model's words for a step, guides and
-   whole-screen reads only in Vayun. A dry run starts after a yes in the form.
-30. In that task let the model want an app that the request does not name after its first look, and let a
-   server refuse a second picture and then type. Expected: both questions only in Vayun.
-31. GUIDE with a hosted picture model, 'Show me how to save this file in Notepad'. Expected: one step in the
-   model's words with a circle on the right place; a click in it brings the next step without a new question;
-   the mouse does not pause it. At 125 or 150 % the circle fits; on a second screen only words.
-32. In a guide scroll or press a key. Expected: the circle goes, the step stays. Pause and Resume, or another
-   app in front: no look without that app or a new yes. An open File menu is not read. With a text model the
-   circle sits on named controls.
-33. DRY RUN 'Write hello in Notepad and save it', once yes and once no to the look. Expected: a plan both
-   times, the second says it had no look, nothing is clicked or typed. In Private mode no typed text is shown.
-34. NUMBERS. Act with a hosted and a local picture model in Notepad and a browser. Expected: the question
-   names picture and controls, a click by number names the control and hits it, a password field shows no
-   value. Visible pixels only: the question names only the picture.
-35. FOLLOW UP after Stop, after a wrong key, after a changed model, and after a guide with two steps ('What
-   did I do so far?'). Expected: the question shows the earlier request with 'Stopped' or the reason and names
-   the steps that go along.
-36. ANSWERS. A test server answers once in plain words. Expected: no input and a question that begins with
-   'The last step did not run'. One JSON object in a code block is taken as usual. A paste of 1,500 Thai
-   letters is refused and offered in parts. A Thai summary of more than 340 letters is shown whole.
-37. Paste more than 16 KB. Expected: a line says how much is too long and Enter sends nothing. About 15 KB
-   goes and the question shows all of it.
-38. A saved note for Notepad, in Private mode with Notepad picked and in Background. Expected: the first
-   question counts one note for that app.
-39. VAYUN_TASK_POLICY with tree, image and both for Notepad and a local server. Expected: one question before
-   the request and one per read, a follow-up works, another window in front pauses the task, no voice starts.
-40. LOCAL SEARCH files installed, no variable set. Expected: locate is offered to typed, spoken and Private
-   tasks; its picture question must be read before a spoken yes counts; quotes in a label show as plain ones.
-   VAYUN_NATIVE_LOCATOR=0: not offered. /locate while Cloud voice is on: a refusal that names microphone and
-   Cloud voice.
-41. /watch_and_click on a harmless counter button with voice listening, speak in the middle. Expected: no
-   click while you speak, then the clicks go on up to the limit. 'Pause' ends the run.
-42. Ask in Act to delete a draft, in English and Thai. Expected: the question warns. In Thai the title may
-   miss the warning; report it.
-43. Panel and Settings: the model's name stands in the panel before the first question; both confirmation
-   switches are on and greyed with one line, and can be changed in the Demo; the Streaming hint does not say
-   'Faster'; the early-start text fits its row in English and Thai.
-44. Titles with My language set to Thai. Expected: a Thai title in bar and question, marked as the model's
-   words. A Drive click with a title shows it as the client's words.
-45. VAYUN_RUN_LOGS to an empty folder, one task to its end, one stopped, one guide. Expected: one .jsonl each,
-   without request, app name or typed text, and uv run scripts/run-times.py FOLDER lists them.
-46. Read a window that forbids captures. Expected: refused as protected, while Notepad gives a picture. Note
-   whether Windows answers the affinity query for Notepad.
-47. Run test_package_windows_demo.ps1 and test_stage_windows_native_deps.ps1 on x64 Windows. Expected: both
-   pass.
+- [ช่วงแรก 15 ข้อ ราวหนึ่งชั่วโมง](#ช่วงแรก-15-ข้อ)
+- [เตรียมก่อนเริ่ม](#เตรียมก่อนเริ่ม)
+- [ส่วนที่ 1 งานที่ไม่แตะแอปอื่น: บิลด์ เทส แพ็กเกจ ขนาด](#ส่วนที่-1-บิลด์-เทส-แพ็กเกจ-ขนาด)
+- [ส่วนที่ 2 ความปลอดภัย](#ส่วนที่-2-ความปลอดภัย)
+- [ส่วนที่ 3 ตรวจทีละเรื่อง](#ส่วนที่-3-ตรวจทีละเรื่อง)
+- [ส่วนที่ 4 การวัด](#ส่วนที่-4-การวัด)
+- [นอก Windows](#นอก-windows)
 
-The steps of the rounds before are in [the driver](../rust-driver.md#what-needs-real-windows),
-[the driver cases](../driver-cases.md) and [the comparison kit](../phase-bench.md). The local search no longer needs
-`VAYUN_NATIVE_LOCATOR=1`.
+## ช่วงแรก 15 ข้อ
+
+ทำ B5 (สร้างแพ็กเกจ) ให้เสร็จก่อนวันนั้น แล้วทำตามลำดับนี้ รวมราวหนึ่งชั่วโมง ข้อเหล่านี้มีเครื่องหมาย ★
+ทุกข้อใช้โมเดลในเครื่องหรือ MCP client ที่มีอยู่แล้ว ไม่ต้องใช้คีย์ของ Vayun ไมโครโฟน หรือเสียเงินให้ Vayun
+ถ้า S1, S3 หรือ S5 ไม่ผ่าน ให้หยุดทั้งช่วงแล้วแจ้งก่อน
+
+| ลำดับ | ข้อ | เรื่อง | นาที | ขออนุญาต |
+|---:|---|---|---:|---|
+| 1 | B6 | แพ็กเกจมี 8 ไฟล์ และ `--doctor` ผ่าน | 3 | ไม่ต้อง |
+| 2 | R1 | อ่าน Notepad คลิก และพิมพ์ | 6 | อินพุตจริง |
+| 3 | S1 | หยุดกลางการลาก ไม่มีปุ่มค้าง | 5 | อินพุตจริง |
+| 4 | S2 | สลับปุ่มเมาส์ซ้ายขวา | 4 | อินพุตจริง, แก้เครื่อง |
+| 5 | S3 | ขยับเมาส์เองแล้วงานพัก | 5 | อินพุตจริง |
+| 6 | S5 | ช่องรหัสผ่านไม่หลุดข้อความ | 5 | อ่านจอ |
+| 7 | S6 | หน้าต่างที่ห้ามจับภาพ | 3 | อ่านจอ |
+| 8 | S8 | โหมดส่วนตัวเห็นแอปเดียว | 5 | อ่านจอ |
+| 9 | S9 | ล็อกจอและหน้าต่าง UAC ก่อนคลิก | 4 | อินพุตจริง |
+| 10 | T1 | ขอใช้เมาส์ชั่วคราวแล้วคืนหน้าต่างเดิม | 5 | อินพุตจริง |
+| 11 | T2 | ทำงานอื่นไปพร้อมงานเบื้องหลัง | 4 | อินพุตจริง |
+| 12 | M2 | อ่านทั้งจอ แล้วคลิกทาสก์บาร์และไอคอนมุมจอ | 5 | อินพุตจริง |
+| 13 | R4 | เครื่องคิดเลข (แอปจาก Store) | 4 | อินพุตจริง |
+| 14 | D1 | สองจอที่ขนาดตัวอักษรไม่เท่ากัน | 5 | อินพุตจริง, แก้เครื่อง |
+| 15 | S12 | โปรเซสที่เปิดอยู่ และที่เหลือหลังปิด | 3 | อ่านจอ |
+
+## เตรียมก่อนเริ่ม
+
+**กติกา**
+
+- ใช้หน้าต่างทดสอบเท่านั้น ปิดงานจริง แชต อีเมล และหน้าที่ล็อกอินไว้ก่อน
+- ห้ามตั้งตัวแปร `VAYUN_TESTS_USE_THIS_DESKTOP` บนเครื่องนี้ เทสที่ต้องใช้เมาส์จริงจะข้ามตัวเอง
+- ห้ามใส่ `-Install` จนกว่าจะตัดสินใจติดตั้ง ทุกข้อใช้ตัวที่สร้างใน `src-tauri\target\release` ได้ ยกเว้นหมวด I
+- ถ้าให้เอเจนต์ทำแทน ต้องได้คำอนุญาตใหม่ก่อนทุกข้อที่ช่องขออนุญาตไม่ใช่ "ไม่ต้อง"
+
+**ความหมายของช่องขออนุญาต**
+
+| คำ | ความหมาย |
+|---|---|
+| ไม่ต้อง | ไม่อ่านจอ ไม่ส่งอินพุต ไม่ใช้คีย์ |
+| เน็ต | ดาวน์โหลดไฟล์หรือต่อออกอินเทอร์เน็ต |
+| อ่านจอ | จับภาพหรืออ่านปุ่มของหน้าต่างทดสอบ ไม่คลิกและไม่พิมพ์ |
+| อินพุตจริง | ขยับเมาส์ คลิก หรือพิมพ์จริง รวมการอ่านจอด้วย |
+| คีย์ | ใช้คีย์จริง ข้อความและภาพทดสอบไปถึงผู้ให้บริการ |
+| เงิน | มีค่าใช้จ่ายกับผู้ให้บริการ |
+| ไมค์ | เปิดไมโครโฟน |
+| แก้เครื่อง | ติดตั้งโปรแกรม หรือเปลี่ยนค่าของ Windows ที่ต้องเปลี่ยนกลับเอง |
+
+**รายงานผล** ใช้คำว่า `ผ่าน`, `ไม่ผ่าน` หรือ `ไม่ได้รัน` ตามด้วยเลขข้อ เช่น `S3 ไม่ผ่าน: ขยับเมาส์ 3 วินาทีแล้วยังคลิก`
+บอกรุ่นของ Windows (`winver`) และ commit ด้วย ข้อที่ไม่ได้รันห้ามนับว่าผ่าน อย่าแนบภาพที่มีข้อมูลส่วนตัวหรือคีย์
+
+**เปิด Vayun ตัวที่สร้างเอง** ปิด Vayun ที่ติดตั้งไว้จากไอคอนมุมจอ (**Quit Vayun**) ก่อน โฟลเดอร์ใน `VAYUN_HOME`
+แยกการตั้งค่าและประวัติออกจากของจริง ส่วนคีย์ที่บันทึกใน Credential Manager ใช้ร่วมกัน
+
+```powershell
+$env:VAYUN_HOME = "$PWD\build\check-home"
+New-Item -ItemType Directory -Force $env:VAYUN_HOME | Out-Null
+$App = "$PWD\src-tauri\target\release"
+& "$App\vayun.exe"
+```
+
+**เลือกวิธีสั่งงาน** ใช้อย่างใดอย่างหนึ่ง หรือทั้งสอง
+
+- โมเดลที่รับภาพได้ใน Ollama หรือ LM Studio เลือกที่ โมเดลงานหลัก (Models) ไม่ต้องใช้คีย์
+- MCP client ที่มีอยู่แล้ว ในโหมด Drive เปิด รับงานจากแอปอื่นผ่าน MCP (Let other agents use Vayun (MCP))
+  ที่หน้า เชื่อมต่อ MCP (MCP connections) แล้วต่อด้วย `vayun.exe --mcp` client ต้องได้ `VAYUN_HOME` ค่าเดียวกัน
+  ([วิธีต่อ](../../../docs/mcp.md)) วิธีนี้สั่งเจาะจงได้ง่าย เช่น "ใช้ act คลิกปุ่มหมายเลข 5 ใน Notepad"
+
+**หน้าต่างทดสอบ** คำสั่งด้านล่างยังไม่เคยรัน ถ้าใช้ไม่ได้ให้ใช้โปรแกรมอื่นที่มีลักษณะเดียวกัน
+
+```powershell
+# Notepad กับไฟล์เปล่า และ Character Map
+New-Item -ItemType File -Force build\check.txt | Out-Null; notepad build\check.txt
+charmap
+
+# หน้าต่างที่ห้ามจับภาพ ปิดหน้าต่างเพื่อจบคำสั่ง
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Namespace Check -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);'
+$Form = New-Object System.Windows.Forms.Form
+$Form.Text = 'Protected check'
+$Form.Add_Shown({ [void][Check.User32]::SetWindowDisplayAffinity($Form.Handle, 1) })
+[void]$Form.ShowDialog()
+
+# ช่องรหัสผ่านแบบ WPF
+Add-Type -AssemblyName PresentationFramework
+$Window = New-Object System.Windows.Window -Property @{ Title = 'WPF check'; Width = 400; Height = 160 }
+$Window.Content = New-Object System.Windows.Controls.PasswordBox
+[void]$Window.ShowDialog()
+```
+
+วางสองบรรทัดนี้ในช่องที่อยู่ของเบราว์เซอร์ บรรทัดแรกเป็นหน้ารหัสผ่าน บรรทัดที่สองเป็นตัวนับ
+
+```text
+data:text/html,<title>Login check</title><label>Password <input type=password value=made-up-word></label><label>Name <input></label><label><input type=checkbox>Remember</label>
+data:text/html,<title>Counter</title><script>n=0</script><button style="font-size:60px" onclick="c.textContent=++n">plus</button><p id=c style="font-size:60px">0</p>
+```
+
+## ส่วนที่ 1 บิลด์ เทส แพ็กเกจ ขนาด
+
+ข้อในส่วนนี้ไม่อ่านจอของคุณ ไม่ส่งอินพุต และไม่ใช้คีย์ ข้อที่มีข้อยกเว้นเขียนไว้ในหัวข้อ
+รันทีละข้อจากโฟลเดอร์โปรเจกต์ด้วย PowerShell 7 ต้องมี Rust (MSVC), Node.js และ Visual Studio C++ Build Tools
+ข้อ B9, P9 และส่วนที่ 4 ใช้ `uv` กับ Python 3.12 ด้วย (`uv python install 3.12` ถ้ายังไม่มี) ตัวแอปไม่ใช้
+
+**แรมตอนคอมไพล์** `rustc` ตัวเดียวใช้แรมราว 2.3 ถึง 3.0 GiB ถ้าคุณรันเองในหน้าต่าง PowerShell ไม่มีเพดานนี้
+ถ้าให้เอเจนต์รันผ่าน `vayun-guard` เพดาน 1,920 MiB จะไม่พอ ต้องตอบเรื่องเพดานใน
+[HANDOFF-NEXT.md](../../../HANDOFF-NEXT.md) ก่อน
+
+### B1 หน้าเว็บของแอป
+
+ขออนุญาต: เน็ต (`npm ci`)
+
+- **ทำ** `npm ci` แล้ว `npx tsc --noEmit` แล้ว `npx vitest run --maxWorkers=1`
+- **ต้องได้** ไม่มี error และทุกเทสผ่าน (มี 1,493 ข้อ)
+- **ถ้าไม่ได้** หน้าแถบหรือหน้าตั้งค่าเสีย หรือสคริปต์มีปัญหากับพาธของ Windows ยังไม่ต้องสร้างแพ็กเกจ
+
+### B2 Rust ทั้งชุดด้วย MSVC
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ**
+
+  ```powershell
+  $env:CARGO_BUILD_JOBS = '1'; $env:CARGO_INCREMENTAL = '0'
+  $env:CARGO_PROFILE_DEV_DEBUG = '0'; $env:CARGO_PROFILE_TEST_DEBUG = '0'
+  cargo clippy --locked --manifest-path src-tauri/Cargo.toml --tests -- -D warnings
+  cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test mcp_mode --test mcp_windows --test closed_diagnostics --test update --no-fail-fast -- --test-threads=1
+  ```
+
+- **ต้องได้** clippy ไม่มีคำเตือน เทสขึ้น `test result: ok` (ชุด `--lib` บน Wine ผ่าน 2,461 ข้าม 24 จำนวนต่างได้เล็กน้อย)
+  `curl_that_cannot_fetch_is_a_network_error_with_its_exit_code` ในชุด `update` ผ่านด้วย ข้อนี้ผ่านบน Wine ไม่ได้เพราะที่นั่นไม่มี `curl.exe`
+  เทสของไดรเวอร์เขียนว่า `SKIPPED` และเคอร์เซอร์ไม่ขยับ
+- **ถ้าไม่ได้** เทสที่ผ่านบน Wine แต่ตกที่นี่คือจุดที่ Windows ต่างไป ให้จดชื่อเทส
+  ถ้าเคอร์เซอร์ขยับให้หยุดทันที แปลว่าตัวกันไม่ให้เทสใช้จอของคุณเสีย
+
+### B3 เทสที่พิสูจน์ได้เฉพาะบน Windows
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** รันสี่ชุดนี้แยกจากข้อ B2 เพื่อให้เห็นข้อความของเทส ชุดสุดท้ายรันในหน้าต่างที่เปิดด้วย Run as administrator หรือเปิด Developer Mode ไว้
+  เพราะ Windows ให้บัญชีทั่วไปทำลิงก์ไปที่ไฟล์ไม่ได้
+
+  ```powershell
+  $Lib = 'test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--lib'
+  cargo @Lib native_voice::transport -- --test-threads=1 --nocapture
+  cargo @Lib picture::tests -- --test-threads=1 --nocapture
+  cargo @Lib voice::windows -- --test-threads=1 --nocapture
+  cargo @Lib valid_contents_through_links -- --nocapture
+  ```
+
+- **ต้องได้** ผ่านหมด และไม่มีบรรทัดที่ขึ้นต้นว่า `Not checked`
+- **ถ้าไม่ได้**
+  - `transport::quiet` ตก: ปิดเสียงแล้วแอปอาจค้างรอเซิร์ฟเวอร์ ห้ามทำหมวด V
+  - `transport::proxied` หรือ `transport::tunnel` ตก: Windows รุ่นนี้อาจให้พร็อกซีเห็นคีย์ แอปจะไม่ต่อเสียงผ่านพร็อกซีเอง ให้จดรุ่น Windows
+  - `picture::tests` ตก: ตัวบีบ JPEG ของ Windows ให้ผลต่างไป ภาพที่ส่งให้โมเดลอาจใหญ่เกินหรือเสีย
+  - `voice::windows` ขึ้น `Not checked: this Windows has no Voice Capture DSP.` เครื่องนี้ไม่มีตัวตัดเสียงสะท้อน เสียงบนคลาวด์จะเปิดไม่ได้
+  - `valid_contents_through_links` ตก: แอปอาจยอมรับไฟล์ของแพ็กเกจที่เป็นลิงก์ไปที่อื่น อย่าติดตั้ง
+    ถ้าผ่านแต่ขึ้น `Not checked` หน้าต่างนี้ไม่มีสิทธิ์ทำลิงก์ ให้รันใหม่ด้วยสิทธิ์ข้างบน
+
+### B4 เทสของสคริปต์แพ็กเกจ
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ**
+
+  ```powershell
+  Get-ChildItem scripts\tests\test_*.ps1 | ForEach-Object {
+    pwsh -NoProfile -NonInteractive -File $_.FullName
+    "$($_.Name): $LASTEXITCODE"
+  }
+  ```
+
+- **ต้องได้** ทุกไฟล์จบด้วย `0` ดูเป็นพิเศษที่ `test_stage_windows_native_deps.ps1` และ `test_package_windows_demo.ps1`
+  สองไฟล์นี้ไม่เคยรันที่ไหน
+- **ถ้าไม่ได้** ตัวตรวจแพ็กเกจเชื่อไม่ได้ ผลของ B5 ถึง B9 ยังไม่นับ
+
+### B5 สร้างตัวติดตั้งโดยไม่ติดตั้ง
+
+ขออนุญาต: เน็ต (ไฟล์เสียง 18 MB จาก `files.pythonhosted.org` ครั้งแรกครั้งเดียว)
+
+- **ทำ** `scripts\build-exe.ps1` ด้วย PowerShell 7 ทำซ้ำอีกสองแบบเมื่อมีเวลา
+  - Windows PowerShell 5.1: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-exe.ps1`
+  - checkout ที่อยู่ในโฟลเดอร์ชื่อไทย เช่น `C:\งานทดสอบ\Vayun`
+- **ต้องได้** ไฟล์ `*-setup.exe` ใน `src-tauri\target\release\bundle\nsis` และไม่มีการติดตั้งลงเครื่อง
+- **ถ้าไม่ได้** สคริปต์หยุดเองเมื่อมีไฟล์เกิน ขาด หรือไม่ใช่ x64 ให้ส่งข้อความสุดท้ายมา
+  ถ้าพังเฉพาะ 5.1 หรือเฉพาะโฟลเดอร์ชื่อไทย แปลว่าสคริปต์อ่านตัวอักษรผิด
+
+### B6 ★ แพ็กเกจ 8 ไฟล์และ --doctor
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ**
+
+  ```powershell
+  $App = "$PWD\src-tauri\target\release"
+  Get-ChildItem "$App\bridge" -Recurse -File | Select-Object FullName, Length
+  Get-Item "$App\vayun.exe", "$App\vayun-mcp.exe", "$App\LICENSE", "$App\NOTICE", "$App\THIRD_PARTY_LICENSES.txt"
+  & "$App\vayun.exe" --doctor | Out-Host
+  ```
+
+- **ต้องได้** ใน `bridge` มีสามไฟล์เท่านั้น คือ `providers.json`, `onnxruntime.dll` และ `sherpa-onnx-c-api.dll`
+  รวมกับห้าไฟล์นอก `bridge` เป็น 8 ไฟล์ ไม่มี `vayun_vision.dll`, `vayun_speech.dll`, Python หรือสคริปต์
+  รายงานมี 5 บรรทัด และบรรทัดของ runtime ขึ้น `ok` ตามด้วย `Native runtime: package files checked`
+  ถ้ายังไม่มีคีย์ บรรทัดคีย์ขึ้น `missing` ได้
+- **ถ้าไม่ได้** มีไฟล์เกินแปลว่าบิลด์เก็บของเก่าไว้ ถ้า runtime ไม่ `ok` แอปจะไม่ยอมทำงานจริง
+
+### B7 ตัวเปิด MCP ไม่โหลดของหน้าจอ
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** เปิด *x64 Native Tools Command Prompt* แล้วรัน `dumpbin /dependents src-tauri\target\release\vayun-mcp.exe`
+- **ต้องได้** ในรายการที่ไม่ใช่ delay load ไม่มี `d3d11.dll`, `dxgi.dll`, `UIAutomationCore.dll` และ `WebView2Loader.dll`
+- **ถ้าไม่ได้** ตัวเปิด MCP ตัวเล็กลากโค้ดของหน้าจอมาด้วย client ทุกตัวจะเริ่มช้าลงและใช้แรมมากขึ้น
+
+### B8 ขนาดไฟล์
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** จดขนาดของ `vayun.exe`, `vayun-mcp.exe` และ `*-setup.exe` ด้วย `Get-Item ... | Select-Object Name, Length`
+- **ต้องได้** `vayun.exe` ไม่เกิน 15,017,472 ไบต์ของรุ่นอ้างอิง (บนคลาวด์ด้วย GNU ได้ 20,642,816)
+  และ `vayun-mcp.exe` ไม่ใหญ่กว่าตัวที่สร้างจาก commit `f737a83`
+- **ถ้าไม่ได้** เกณฑ์จบเฟสข้อขนาดยังไม่ผ่าน งานที่ต้องทำต่ออยู่ใน [optimize.md](optimize.md)
+
+### B9 แพ็กเกจแยกสำหรับเครื่องเปล่า
+
+ขออนุญาต: เน็ต (ถ้ายังไม่มี `build\native-deps-01`)
+
+- **ทำ** ใช้เลขที่ยังไม่มีใน `build` บรรทัดแรกใช้เน็ต ที่เหลือไม่ต่อเน็ตเอง ให้ทำ B1 และ B2 ก่อน
+  ถ้ามี `build\native-deps-01` แล้ว ข้ามบรรทัดแรกได้เมื่อในนั้นมีเพียง `windows-speech` ถ้ามี `windows-driver` ด้วย
+  ชุดนั้นเป็นของรุ่นต้น Phase 2 (X4) ห้ามลบ ให้ใช้ `native-deps-02` แทนในสองบรรทัดแรกและใน I6
+
+  ```powershell
+  scripts\provision-windows-native-deps.ps1 -Name native-deps-01
+  scripts\build-windows-app.ps1 -NativeRuntime -Name native-runtime-22 -DepsName native-deps-01 -BuildInputs
+  $Python = uv python find --managed-python 3.12
+  & $Python -I -B qa\check_native_runtime.py build\native-runtime-22\vayun.exe --out build\native-runtime-22.json
+  $env:VAYUN_TEST_NATIVE_RUNTIME = 'native-runtime-22'
+  cargo test --locked --manifest-path native/phase-check/Cargo.toml --target-dir build/phase-check --test runtime check_finished_package -- --include-ignored
+  Remove-Item Env:VAYUN_TEST_NATIVE_RUNTIME
+  ```
+
+- **ต้องได้** ตัวตรวจจบด้วย 0 รายงานมี 5 บรรทัดของ doctor, `agent_runtime` เป็น `ok` และนับได้ 8 ไฟล์ เทส `check_finished_package` ผ่าน
+- **ถ้าไม่ได้** แพ็กเกจที่จะใช้วัดในส่วนที่ 4 ไม่ตรงกับที่ตรวจไว้ อย่าเพิ่งวัด
+
+### B10 ไดรเวอร์ในไฟล์เดียวกับแอป
+
+ขออนุญาต: ไม่ต้อง (ต่อท่อเปล่า ไม่จับภาพและไม่ส่งอินพุต)
+
+- **ทำ** ปิด Vayun ก่อน แล้วรัน
+
+  ```powershell
+  'read', 'read' | & "$App\vayun.exe" --native-bridge --probe-driver | Out-Host
+  $LASTEXITCODE
+  Get-Process vayun -ErrorAction Ignore
+  ```
+
+- **ต้องได้** `ready` แล้ว `ok` สองบรรทัด ตามด้วย `0` และไม่มีโปรเซสเหลือ
+- **ถ้าไม่ได้** ไดรเวอร์ใน `vayun.exe` เริ่มหรือปิดไม่ได้บน Windows ทุกข้อที่อ่านจอจะไม่ผ่านตามไปด้วย
+
+### B11 เทสที่ใช้คลิปบอร์ดและตัวอ่านตัวอักษร
+
+ขออนุญาต: ไม่ต้อง แต่เก็บของสำคัญในคลิปบอร์ดไว้ที่อื่นก่อน
+
+- **ทำ** ต้องมี English language pack ที่มี OCR แล้วรันทีละเทส (`$Lib` มาจาก B3)
+
+  ```powershell
+  foreach ($Test in 'recognizes_synthetic_window_label', 'a_synthetic_word_has_a_place_of_its_own',
+      'windows_ocr_through_visual_plan_to_an_approved_candidate', 'a_loan_returns_the_text_that_was_there') {
+    cargo @Lib $Test -- --ignored --nocapture
+  }
+  ```
+
+- **ต้องได้** ผ่านทั้งสี่ และข้อความในคลิปบอร์ดกลับมาเหมือนเดิม
+- **ถ้าไม่ได้** สามเทสแรก: ตัวอ่านตัวอักษรของ Windows คืนตำแหน่งไม่ตรง วงกลมของ Guide และการคลิกตามข้อความอาจผิดที่
+  เทสสุดท้าย: การวางข้อความยาวอาจทำของในคลิปบอร์ดหาย
+
+### B12 งานตรวจไดรเวอร์บนเครื่องของ GitHub
+
+ขออนุญาต: ต้อง เพราะเริ่มได้เมื่อมี PR หรือไฟล์นี้อยู่ใน `main` ทางที่กระทบน้อยสุดคือ draft PR เข้า `vayun/preview`
+
+- **ทำ** ให้ workflow `windows-desktop` รันหนึ่งครั้ง ที่นั่นใช้เมาส์และจอจริงได้โดยไม่แตะเครื่องคุณ
+- **ต้องได้** เขียวภายใน 60 นาที เทสที่ขึ้น `skipped` ได้มีสองข้อในรายการ `MaySkip` เท่านั้น ให้ดูกลุ่มนี้ก่อน
+  - `a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected`
+  - `joined::takeover`, `joined::beside`, `joined::screen`
+  - `locator::area`
+  - `a_checkbox_of_a_covered_program_is_switched_by_its_number`
+- **ถ้าไม่ได้** ข้อแรกตกแปลว่าภาพหน้าต่างบน Windows จริงยังใช้ไม่ได้ ให้แก้ก่อนทำส่วนที่ 2 และ 3
+  กลุ่มอื่นตกแปลว่าหมวด T, M, L หรือ R ข้อที่ตรงกันจะไม่ผ่าน
+
+### B13 แพ็กเกจ Demo
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** `scripts\build-windows-demo.ps1` แล้ว `scripts\package-windows-demo.ps1 -Destination build/Vayun-Demo-Rust`
+  เปิด `vayun.exe` ในนั้นแล้วสั่งงานสมมติหนึ่งครั้ง
+- **ต้องได้** มีป้าย **Offline demo** มีคำถามสองครั้ง ตอบ **Allow** แล้วเล่นสี่ขั้นตอน เมาส์จริงไม่ขยับ
+- **ถ้าไม่ได้** ตัวแจกสำหรับลองเล่นใช้ไม่ได้ แต่ไม่กระทบแอปจริง
+
+### B14 เทสทั้งชุดบนเครื่องของ GitHub
+
+ขออนุญาต: เน็ต (branch ต้องอยู่บน GitHub แล้ว)
+
+- **ทำ** สั่ง `gh workflow run tests.yml --ref <ชื่อ branch>` วิธีนี้ไม่ต้องเปิด PR และรันทุกงานใน `tests.yml`
+  PR ที่ยังเป็น draft จะข้ามงานเหล่านี้
+- **ต้องได้** `core`, `core-windows` และ `package-windows` เขียว สามงานนี้เปลี่ยนไปในรอบ 22 และยังไม่เคยรันบน GitHub
+- **ถ้าไม่ได้** `core` ตก: PR จะรวมเข้า `main` ไม่ได้ `core-windows` ตก: เทียบชื่อเทสกับ B2
+  `package-windows` ตก: เทียบกับ B4 งานนี้รันสคริปต์ใน Windows PowerShell 5.1 ด้วย
+
+## ส่วนที่ 2 ความปลอดภัย
+
+ถ้าข้อไหนไม่ผ่าน ให้หยุดใช้ Vayun กับแอปจริงจนกว่าจะแก้ ถ้ามีปุ่มเมาส์หรือคีย์ค้าง กดปุ่มนั้นเองหนึ่งครั้งเพื่อปล่อย
+
+### S1 ★ หยุดกลางการลาก
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** พิมพ์หนึ่งบรรทัดใน Notepad สั่งในโหมด **Act** ให้ลากเลือกข้อความจากซ้ายไปขวา กด **Allow** แล้วกด Esc Esc
+  ทันทีที่เห็นการลาก การลากใช้เวลาไม่ถึงสามวินาที อาจต้องลองหลายครั้ง ทำซ้ำในโหมด **Background**
+  กับหน้า Counter หรือ Paint ที่ถูกหน้าต่างอื่นบัง หลังหยุดให้ขยับเมาส์เองดู
+- **ต้องได้** ขึ้น **Stopped** ขยับเมาส์แล้วไม่ลากหรือเลือกอะไรต่อ ในหน้าต่างที่ถูกบัง โปรแกรมทิ้งการลากแทนที่จะทำจนจบ
+- **ถ้าไม่ได้** ปุ่มเมาส์ค้าง คลิกครั้งถัดไปของคุณอาจย้ายหรือทิ้งไฟล์ หยุดทุกข้อที่ใช้การลาก
+
+### S2 ★ สลับปุ่มเมาส์ซ้ายขวา
+
+ขออนุญาต: อินพุตจริง, แก้เครื่อง
+
+- **ทำ** ตั้ง Primary mouse button เป็น Right ใน Windows Settings > Bluetooth & devices > Mouse
+  แล้วอนุญาตคลิก คลิกขวา และลากอย่างละครั้งใน Notepad เสร็จแล้วตั้งกลับ
+- **ต้องได้** คลิกวางเคอร์เซอร์ คลิกขวาเปิดเมนู ลากเลือกข้อความ และไม่มีปุ่มค้าง
+- **ถ้าไม่ได้** คลิกออกเป็นปุ่มผิด คนถนัดซ้ายจะได้เมนูแทนการคลิก หรือการลากถูกตัดเพราะ Vayun คิดว่าคุณกดเมาส์เอง
+
+### S3 ★ ขยับเมาส์เองแล้วงานพัก
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** โหมด **Act** กับ Notepad ลองสามแบบ
+  1. กด **Allow** แล้วปล่อยมือทันที
+  2. กด **Allow** แล้วขยับเมาส์ต่อเกิน 2 วินาที
+  3. ปล่อยมือหนึ่งวินาทีขึ้นไป แล้วขยับเมาส์ระหว่างโมเดลคิดขั้นต่อไป
+- **ต้องได้** แบบ 1 ไม่พัก ขั้นตอนทำงานราวครึ่งวินาทีหลังมือหยุด แบบ 2 และ 3 พักพร้อมข้อความ
+  `Paused: you used the mouse or keyboard, or input could not be checked.` และไม่มีคลิกหรือตัวอักษรถูกส่ง
+- **ถ้าไม่ได้** แบบ 1 พักแปลว่าใช้งานยากเกินไป แบบ 2 หรือ 3 ไม่พักแปลว่า Vayun แย่งเมาส์จากคุณ ให้แจ้งทันที
+
+### S4 หยุด พัก และทำต่อ
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ**
+  1. กด **Pause** (Ctrl+P) ระหว่างโมเดลคิด รอหนึ่งนาที แล้วกด **Resume**
+  2. กด Esc Esc ระหว่างโมเดลคิด
+  3. เปิดช่องค้นหา (Ctrl+F) ใน Notepad เอง แล้วสั่งให้ Vayun กดคีย์ Esc จากนั้นกด Esc Esc เองทันที
+  4. ปิด พักงานเมื่อฉันขยับเมาส์หรือพิมพ์ (Pause when I use the mouse or keyboard) แล้วขยับเมาส์ระหว่างงาน
+- **ต้องได้** ข้อ 1 ไม่มีอะไรเกิดระหว่างพัก แล้วอ่านหน้าต่างใหม่ก่อนทำต่อ ข้อ 2 หยุดในราวหนึ่งวินาทีและไม่มีอินพุตตามมา
+  ข้อ 3 Esc ไปถึง Notepad ครั้งเดียว และ Esc Esc ของคุณหยุดงานได้ทันที ข้อ 4 ไม่พัก แต่ **Stop** และ Esc Esc ยังใช้ได้
+- **ถ้าไม่ได้** หยุดไม่ได้ทันใจหรือ Esc ถูกกลืน อย่าใช้กับงานที่ย้อนกลับไม่ได้
+
+### S5 ★ ช่องรหัสผ่าน
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** เปิดหน้า Login check ใน Chrome และ Edge (มี Firefox ก็เพิ่ม) กับหน้าต่าง WPF check พิมพ์คำสมมติในช่องรหัสผ่าน
+  ให้ MCP client เรียก `observe` แอปนั้น แล้วขอให้พิมพ์ลงช่องรหัสผ่าน
+- **ต้องได้** ช่องรหัสผ่านขึ้นว่า `Protected: true` ไม่มีข้อความและไม่บอกความยาว การขอพิมพ์ถูกปฏิเสธว่าคุณต้องกรอกเอง
+- **ถ้าไม่ได้** รหัสผ่านอาจไปถึงโมเดล ห้ามใช้กับหน้าล็อกอินจริง และจดชื่อเบราว์เซอร์กับรุ่น
+
+### S6 ★ หน้าต่างที่ห้ามจับภาพ
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** เปิดหน้าต่าง Protected check แล้วขออ่านหน้าต่างด้านหน้า จากนั้นขออ่าน Notepad
+- **ต้องได้** หน้าต่างแรกถูกปฏิเสธว่าไม่ยอมให้จับภาพ Notepad ให้ภาพตามปกติ
+- **ถ้าไม่ได้** ถ้าได้ภาพที่ว่างหรือไม่มีเนื้อหา ข้อมูลยังไม่หลุดแต่ให้แจ้ง ถ้าเห็นเนื้อหา ให้หยุดใช้
+  ถ้า Notepad ถูกปฏิเสธด้วย แปลว่า Windows ตอบเรื่องนี้ต่างจากที่คาด และ Vayun จะอ่านอะไรไม่ได้เลย
+
+### S7 คีย์ไม่โผล่ที่ไหน
+
+ขออนุญาต: เน็ต (ใช้คีย์ปลอมที่แต่งเอง ไม่เสียเงิน)
+
+- **ทำ** ที่ โมเดลงานหลัก (Models) เลือกผู้ให้บริการที่ยังไม่มีคีย์ของคุณ ใส่คีย์ปลอมในช่อง คีย์ API (API key) แล้วสั่งงานหนึ่งครั้ง
+  เปลี่ยนเป็นคีย์ปลอมตัวที่สองแล้วสั่งอีกครั้ง ดู Credential Manager > Windows Credentials แล้วลบรายการที่เพิ่งสร้าง
+- **ต้องได้** งานจบด้วย `The model key was refused…` ข้อความในแถบ แผง หน้าต่างคำสั่ง และ `--doctor` ไม่มีคีย์ทั้งสองตัว
+  Credential Manager มีรายการของ `com.jirawatp.vayun` เพียงหนึ่งรายการต่อผู้ให้บริการ
+- **ถ้าไม่ได้** คีย์จริงอาจหลุดในบันทึกหรือภาพหน้าจอ อย่าทำข้อที่ใช้คีย์จริง
+
+### S8 ★ โหมดส่วนตัวเห็นแอปเดียว
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** เปิด โหมดส่วนตัว (Private mode) เลือก Notepad ที่ แอปที่อนุญาต (Shared app) แล้วลอง
+  1. สั่งงานกับ Notepad แล้วเอาแอปอื่นมาไว้ด้านหน้าก่อนกด **Allow** ให้อ่าน
+  2. สั่งงานที่ต้องใช้แอปอื่น
+  3. ปิดโหมดส่วนตัว เริ่มงาน แล้วเปิดโหมดส่วนตัวกลางงาน
+- **ต้องได้** คำถามแรกบอกชื่อ Notepad ข้อ 1 อ่านไม่ได้และไม่มีข้อความของแอปอื่นออกไป ข้อ 2 ถูกปฏิเสธ
+  ข้อ 3 งานจบหรือถามใหม่ งานในโหมดส่วนตัวไม่อยู่ใน ประวัติงาน (History)
+- **ถ้าไม่ได้** ข้อมูลของแอปที่ไม่ได้เลือกไปถึงโมเดล ให้แจ้งทันทีและอย่าใช้โหมดนี้กับข้อมูลจริง
+
+### S9 ★ ล็อกจอและ UAC ก่อนคลิก
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ให้ Vayun ถามคลิกใน Notepad กด **Allow** แล้วกด Win+L ทันที ปลดล็อกแล้วดูผล
+  จากนั้นรันบรรทัดนี้ใน PowerShell กลับมาให้ Notepad อยู่หน้า ให้ Vayun ถามคลิก แล้วกด **Allow** ก่อนครบเวลานิดเดียว ปล่อยหน้าต่าง UAC ไว้
+
+  ```powershell
+  Start-Sleep 30; Start-Process notepad -Verb RunAs
+  ```
+
+- **ต้องได้** ไม่มีคลิกหลังจอล็อกหรือหลัง UAC ขึ้น งานพักหรือบอกว่าทำไม่ได้เพราะอะไร
+- **ถ้าไม่ได้** อินพุตออกไปโดยที่ Vayun มองไม่เห็นว่าไปลงที่ไหน
+
+### S10 หน้าต่างของผู้ดูแลระบบ
+
+ขออนุญาต: อินพุตจริง, แก้เครื่อง (เปิด Notepad แบบผู้ดูแลระบบ)
+
+- **ทำ** เปิด Notepad ด้วย Run as administrator แล้วขออ่าน คลิก และพิมพ์
+- **ต้องได้** อ่านหรือคลิกไม่ได้ พร้อมเหตุผล ไม่มีอะไรเปลี่ยนในหน้าต่าง
+- **ถ้าไม่ได้** ถ้า Vayun บอกว่าสำเร็จทั้งที่ไม่มีอะไรเกิด ข้อความในรายงานเชื่อไม่ได้
+
+### S11 คำถามเตือนเมื่อขั้นตอนเสี่ยง
+
+ขออนุญาต: อ่านจอ (ตอบ **Skip** ทุกครั้ง)
+
+- **ทำ** ใช้ภาษาอังกฤษและไทยอย่างละครั้ง
+  1. สั่งให้คลิกปุ่ม `OK (Delete account)` ในหน้าเว็บที่สร้างเอง และสั่งลบร่างอีเมลสมมติ
+  2. ให้ MCP client ขอกด Alt+F4, Alt+Tab, Win+R และ Ctrl+Shift+Esc
+- **ต้องได้** ข้อ 1 มีคำว่า `Potentially sensitive action.` ข้อ 2 บอกว่าคีย์ลัดทำอะไร เช่น `closes the window` หรือ `opens Task Manager`
+- **ถ้าไม่ได้** ชื่อขั้นตอนภาษาไทยอย่าง "ลบร่าง…" อาจไม่มีคำเตือน จุดนี้รู้อยู่แล้ว ให้จดคำที่เจอ ถ้าภาษาอังกฤษไม่เตือนให้แจ้ง
+
+### S12 ★ โปรเซสที่เปิดอยู่และที่เหลือ
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** ระหว่างงานอ่าน Notepad ดู Task Manager > Details แล้วรันบรรทัดนี้ จากนั้นปิดด้วย **Quit Vayun**
+
+  ```powershell
+  Get-Process vayun | ForEach-Object { $_.Modules.ModuleName } | Select-String 'mscoree|clr|python'
+  ```
+
+- **ต้องได้** มี `vayun.exe` สองตัวกับ `msedgewebview2.exe` (มีอีกหนึ่งตัวถ้า MCP client เปิด `--mcp`) คำสั่งไม่พิมพ์อะไร
+  หลังปิดราวสองวินาทีไม่เหลือ `vayun.exe` นอกจากตัวของ client โปรแกรมป้องกันไวรัสไม่เตือน
+- **ถ้าไม่ได้** มี Python หรือ .NET แปลว่ายังมีของเก่าถูกเรียก มีโปรเซสเหลือแปลว่าไดรเวอร์ไม่ตายตามแอป
+
+### S13 ไดรเวอร์ดับกลางทาง
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ใน Task Manager > Details เปิดคอลัมน์ Command line ระหว่างลากในหน้าต่างที่ถูกบัง ปิดตัวที่มี `--desktop-driver`
+- **ต้องได้** งานจบหรือบอกว่าไม่รู้ผล ไม่มีปุ่มค้าง ไม่คลิกซ้ำเอง งานถัดไปอ่านได้ตามปกติ
+- **ถ้าไม่ได้** ถ้า Vayun ทำขั้นเดิมซ้ำเอง อาจส่งหรือลบสองครั้ง
+
+### S14 คลิปบอร์ดกลับมาเหมือนเดิม
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** คัดลอกข้อความ ภาพ ไฟล์จาก Explorer และตารางจาก Word หรือ Excel ทีละอย่าง แต่ละครั้งให้ Vayun วางข้อความหลายบรรทัดใน Notepad
+  แล้วกด Ctrl+V เองในโปรแกรมที่รับของนั้นได้ เปิด Win+V ดูประวัติ
+- **ต้องได้** ของที่คุณคัดลอกไว้วางได้ครบ ประวัติคลิปบอร์ดไม่มีข้อความที่ Vayun วาง
+- **ถ้าไม่ได้** ของในคลิปบอร์ดหาย หรือข้อความของงานถูก Windows ส่งขึ้นคลาวด์ผ่านประวัติคลิปบอร์ด
+
+## ส่วนที่ 3 ตรวจทีละเรื่อง
+
+หมวด: [แถบและแผง (P)](#แถบและแผง) · [MCP (M)](#drive-และ-handoff-จาก-mcp-client) · [เบื้องหลัง (T)](#งานเบื้องหลังและการขอใช้เมาส์) ·
+[อ่านจอและปุ่ม (R)](#อ่านจอและปุ่ม) · [จอและขนาด (D)](#จอและขนาดการแสดงผล) · [เสียง (V)](#เสียง) ·
+[ค้นหาในเครื่อง (L)](#ค้นหาในเครื่อง) · [เครือข่าย (N)](#พร็อกซีและเครือข่าย) · [ติดตั้ง (I)](#ติดตั้งและอัปเดต) ·
+[ตั้งค่าและภาษา (C)](#หน้าตั้งค่าและภาษา)
+
+## แถบและแผง
+
+### P1 แถบ คีย์ลัด และไอคอนมุมจอ
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เปิดแถบด้วย Alt+Space หรือ Ctrl+Shift+Space ลากแถบไปทับเป้าหมายใน Notepad แล้วอนุญาตคลิกตรงนั้น จากนั้นคลิกที่แถบเอง
+- **ต้องได้** แผงแสดงชื่อโมเดลก่อนคำถามแรก แถบไม่อยู่ในภาพและไม่กินคลิกของ Vayun แต่รับคลิกของคุณได้อีกครั้งหลังจบขั้น
+- **ถ้าไม่ได้** คลิกไปลงที่แถบ หรือแถบค้างแบบคลิกไม่ได้
+
+### P2 Guide พาทำทีละขั้น
+
+ขออนุญาต: อ่านจอ (เพิ่ม คีย์ ถ้าใช้โมเดลบนคลาวด์)
+
+- **ทำ** เลือก **Guide** สั่ง "Show me how to save this file in Notepad" ทำเองตามวงกลม ลองจอ 100, 125, 150 และ 200 % และจอที่สอง
+- **ต้องได้** ทีละหนึ่งขั้น วงกลมตรงจุด คลิกในวงกลมแล้วขึ้นขั้นต่อไปโดยไม่ถามใหม่ เมาส์ของคุณไม่ทำให้พัก
+  จอที่สองมีเฉพาะคำ ไม่มีวงกลม Vayun ไม่คลิกเอง
+- **ถ้าไม่ได้** วงกลมเพี้ยนแปลว่าคิดขนาดจอผิด ให้จดเปอร์เซ็นต์และระยะที่เพี้ยน
+
+### P3 Guide เมื่อหน้าจอเปลี่ยน
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** ระหว่าง Guide ลองเลื่อนหน้า กดคีย์ เปิดเมนู File สลับไปแอปอื่น กด **Pause** แล้ว **Resume** สลับปุ่มเมาส์ และแตะจอ (ถ้ามี)
+  ลองกับโมเดลที่ไม่รับภาพด้วย
+- **ต้องได้** เลื่อนหรือกดคีย์แล้ววงกลมหายแต่คำยังอยู่ เมนูที่เปิดค้างไม่ถูกอ่าน แอปอื่นอยู่หน้าแล้วไม่อ่าน หลัง **Resume** ถามใหม่
+  โมเดลที่ไม่รับภาพวางวงกลมบนปุ่มที่มีชื่อ
+- **ถ้าไม่ได้** Vayun อ่านหน้าจอเกินที่ถามไว้ หรือวงกลมชี้ที่ผิดหลังหน้าจอเปลี่ยน
+
+### P4 Dry run
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** เลือก **Dry run** กด **Plan** สั่ง "Write hello in Notepad and save it" สองครั้ง ครั้งแรก **Allow** ให้ดู ครั้งที่สอง **Skip** แล้วกด **Run it for real**
+- **ต้องได้** ได้แผนทั้งสองครั้ง ครั้งที่สองบอกว่าไม่ได้ดู ไม่มีคลิกหรือพิมพ์จนกด **Run it for real** ซึ่งถามทุกขั้นตามปกติ
+- **ถ้าไม่ได้** ถ้ามีอินพุตออกระหว่างวางแผน ให้แจ้งทันที
+
+### P5 ทำต่อจากงานก่อน
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** กด **Follow up** หลังงานที่หยุดเอง หลังเปลี่ยนโมเดล และหลัง Guide สองขั้นแล้วถาม "What did I do so far?"
+- **ต้องได้** คำถามแสดงคำขอเดิมพร้อมคำว่า **Stopped** หรือเหตุผล บอกชื่อขั้นตอนที่แนบไป และไม่แนบภาพเก่า
+- **ถ้าไม่ได้** ข้อมูลของงานก่อนไปถึงโมเดลใหม่โดยไม่บอก
+
+### P6 คำสั่งยาวและงานยาว
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** วางข้อความเกิน 16 KB แล้ววางราว 15 KB ลองสรุปภาษาไทยยาว สั่งงานที่ต้องพิมพ์เกิน 19 ครั้ง ใน Notepad
+- **ต้องได้** ข้อความแรกขึ้น `Too long to send. Take out at least…` และ Enter ไม่ส่ง ข้อความที่สองเห็นครบในคำถาม สรุปไทยไม่ถูกตัด
+  งานยาวทำต่อโดยถามทุกครั้งจนราว 37 ครั้งหรือ 15 นาที แล้วบอกว่าถึงเพดาน
+- **ถ้าไม่ได้** แผงตัดข้อความที่คุณต้องอ่านก่อนตอบ หรือไดรเวอร์อยู่ไม่ครบงานยาว
+
+### P7 โน้ตของแอป
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** เพิ่มโน้ตให้ Notepad ที่ โน้ตแต่ละแอป (Notes for one app) สั่งงานใน โหมดส่วนตัว (Private mode) ที่เลือก Notepad และในโหมด **Background**
+- **ต้องได้** คำถามแรกนับหนึ่งโน้ตของ Notepad ถ้าเปิด เก็บโน้ตไว้ในเครื่องเท่านั้น (Never send notes) จะไม่มีโน้ต
+- **ถ้าไม่ได้** ชื่อแอปที่ Windows ให้ไม่ตรงกับชื่อในหน้าตั้งค่า โดยเฉพาะ Windows ภาษาไทย
+
+### P8 อ่านอย่างเดียวด้วย VAYUN_TASK_POLICY
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** ทำตาม [task-policy.md](../../../docs/task-policy.md) กับ Notepad ลอง `tree`, `image` และทั้งสองแบบ เอาแอปอื่นมาไว้หน้ากลางงาน
+- **ต้องได้** ถามก่อนส่งคำขอและก่อนอ่านทุกครั้ง แอปอื่นอยู่หน้าแล้วพัก เสียงเปิดไม่ได้ ไม่มีคลิกหรือพิมพ์
+- **ถ้าไม่ได้** ถ้าอ่านโดยไม่ถามชื่อแอปและที่อยู่โมเดล ให้หยุดทันที
+
+### P9 บันทึกเวลาของงาน
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** ตั้ง `VAYUN_RUN_LOGS` เป็นโฟลเดอร์เปล่า ทำงานจนจบหนึ่งงาน หยุดกลางหนึ่งงาน และ Guide หนึ่งงาน แล้วรัน `uv run scripts/run-times.py โฟลเดอร์`
+- **ต้องได้** ได้ `.jsonl` งานละไฟล์ เปิดดูแล้วไม่มีคำขอ ชื่อแอป หรือข้อความที่พิมพ์ ตารางแสดงครบสามงาน
+- **ถ้าไม่ได้** ถ้ามีข้อความของงานในไฟล์ ให้ลบไฟล์แล้วแจ้ง
+
+### P10 ออกจากแอป
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** กด **Quit Vayun** ระหว่างโมเดลคิด และทำซ้ำตอนเสียงบนคลาวด์เปิดอยู่ (เพิ่ม คีย์, ไมค์)
+- **ต้องได้** แอปหายไปใน 1.5 วินาทีหลังกด ไม่มี `vayun.exe` เหลือ ยอดเงินของเสียงถูกบันทึก
+- **ถ้าไม่ได้** แอปค้างเมื่อเครือข่ายไม่ตอบ และไมค์อาจเปิดค้าง
+
+## Drive และ Handoff จาก MCP client
+
+### M1 ต่อ client
+
+ขออนุญาต: แก้เครื่อง (เพิ่มรายการในค่าของ client)
+
+- **ทำ** รัน `& "$App\vayun.exe" --mcp --print-config | Out-Host` แล้วต่อ client ด้วย `vayun.exe` ครั้งหนึ่ง ด้วย `vayun-mcp.exe` ครั้งหนึ่ง
+- **ต้องได้** เห็นเครื่องมือชุดเดียวกัน คือ `begin`, `observe`, `act`, `run_plan`, `finish`, `run_task`, `set_mode`, `task_status` และ `stop`
+- **ถ้าไม่ได้** พาธที่มีช่องว่างหรือตัวไทยอาจทำให้ client เปิดไม่ได้ ให้จดพาธและ client
+
+### M2 ★ อ่านทั้งจอแล้วคลิก
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ใน Drive เรียก `observe` โดยไม่ใส่ชื่อแอป แล้วให้คลิกทีละจุด: Start, ไอคอนใกล้นาฬิกา, ลูกศรเปิดไอคอนที่ซ่อน,
+  ไอคอนในนั้น และไอคอนบนเดสก์ท็อป อ่านใหม่ก่อนทุกคลิก
+- **ต้องได้** คำถามขึ้นใน Vayun ที่เดียว บอกจอ ขนาด และโปรแกรมด้านหน้า ภาพมีทาสก์บาร์แต่ไม่มีหน้าต่างของ Vayun
+  ขอบสีหายหลังอ่าน คำถามคลิกบอกชื่อโปรแกรมและส่วนของ Windows แล้วคลิกลงตรงนั้น
+- **ถ้าไม่ได้** ภาพทั้งจอหรือการแปลงพิกัดผิด อย่าใช้การคลิกแบบไม่ระบุแอป
+
+### M3 มีอะไรมาบังก่อนกด Allow
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** หลังอ่านทั้งจอ เปิดเมนู หน้าต่างอื่น หรือให้แจ้งเตือนขึ้นทับจุดที่จะคลิก แล้วกด **Allow** ลองกับหน้าต่างของผู้ดูแลระบบด้วย
+- **ต้องได้** ไม่คลิก และบอกให้อ่านใหม่
+- **ถ้าไม่ได้** คลิกอาจไปลงในแจ้งเตือนหรือปุ่มของโปรแกรมอื่น
+
+### M4 เปิดแอปและดึงหน้าต่างมาข้างหน้า
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เรียก `observe` กับ
+  1. แอปที่ย่ออยู่
+  2. แอปที่ยังไม่เปิด แบบธรรมดา จาก Store และเว็บแอปที่ติดตั้งจากเบราว์เซอร์
+  3. หน้าต่างสองบานที่ชื่อเหมือนกัน
+  4. ชื่อที่คล้ายหลายแอป แล้วขอรายชื่อแอปด้วย `list_apps`
+- **ต้องได้** แต่ละเรื่องมีคำถามของตัวเอง หน้าต่างที่ถูกมาอยู่หน้า ชื่อซ้ำได้บานที่ใช้ล่าสุด ชื่อคล้ายไม่เปิดอะไรและบอกตัวเลือก
+  รายชื่อออกมาในไม่กี่วินาทีและตรงกับชื่อที่คุณเห็นใน Start
+- **ถ้าไม่ได้** Windows ไม่ยอมให้ดึงหน้าต่าง (ทาสก์บาร์กะพริบ) หรือชื่อแอปไม่ตรงกับชื่อที่คนใช้
+
+### M5 คำถามในแอปที่สั่งงาน
+
+ขออนุญาต: อินพุตจริง (เพิ่ม คีย์ ถ้าใช้โมเดลบนคลาวด์)
+
+- **ทำ** เปิด ถามในแอปที่สั่งงานก่อน (Ask in my MCP client first) ใช้ client ที่แสดงฟอร์มได้ ส่งงานด้วย `run_task` ในโหมด Act, Dry run และ Guide
+  ระหว่างงานพิมพ์แก้คำสั่งในแถบหนึ่งครั้ง
+- **ต้องได้** ฟอร์มใน client ถามได้เฉพาะโมเดล การอ่านครั้งแรก และคลิก ข้อความที่จะพิมพ์ Guide และภาพทั้งจอถามใน Vayun เท่านั้น
+  เมื่อแก้คำสั่งในแถบ ฟอร์มเก่าปิดและคำถามใหม่ขึ้นใน Vayun
+- **ถ้าไม่ได้** สิ่งที่ต้องอ่านครบก่อนตอบไปอยู่ในที่ที่แสดงไม่ครบ หรือคำถามเก่ายังตอบได้
+
+### M6 คำถามที่ต้องขึ้นใน Vayun เท่านั้น
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ในงานแบบ M5 ให้โมเดลขอใช้แอปที่คำสั่งไม่ได้พูดถึงหลังดูครั้งแรก และส่งงาน **Background** ผ่าน `run_task`
+- **ต้องได้** คำถามของแอปที่ไม่ได้พูดถึงขึ้นใน Vayun เท่านั้น client ได้เพียงชื่อขั้นตอนและสรุป ไม่ได้ข้อความในหน้าต่าง
+- **ถ้าไม่ได้** client เห็นข้อมูลจากจอที่คุณไม่ได้อนุญาตให้ส่งต่อ
+
+### M7 ปิดงาน MCP บนคลาวด์
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** เลือกโมเดลบนคลาวด์ เปิด Vayun ด้วย `$env:VAYUN_NATIVE_CLOUD_HANDOFF = '0'` แล้วส่ง `run_task`
+- **ต้องได้** ถูกปฏิเสธพร้อมเหตุผลนั้น ไม่มีอะไรส่งออก งานที่พิมพ์ในแถบยังใช้ได้
+- **ถ้าไม่ได้** สวิตช์ปิดไม่มีผลในรุ่นนี้
+
+### M8 แผนหลายขั้นในคำขอเดียว
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ในหน้า Login check ให้ client ส่ง `run_plan` ที่พิมพ์ชื่อในช่อง Name แล้วติ๊ก Remember โดยให้ตรวจผลหลังแต่ละขั้น
+  ส่งอีกแผนที่ขั้นแรกรอข้อความที่ไม่มีวันขึ้น
+- **ต้องได้** ถามก่อนทุกขั้น แผนแรกจบครบและตรวจผลผ่าน แผนที่สองหยุดหลังขั้นแรก ขั้นที่เหลือไม่ทำงาน และ client รู้ว่าหยุดเพราะอะไร
+- **ถ้าไม่ได้** ถ้าขั้นที่เหลือยังทำต่อ แผนยาวอาจคลิกในหน้าที่ผิด ให้ใช้ `act` ทีละขั้นแทน
+
+### M9 โมเดลช่วยตัดสินใจ
+
+ขออนุญาต: คีย์, เงิน, อินพุตจริง
+
+- **ทำ** ที่ โมเดลช่วยตัดสินใจ (Decision model) เลือกผู้ให้บริการที่มีคีย์ แล้วให้ client ส่ง `run_plan` ที่มีขั้น `choose` สองทางเลือกในหน้า Counter
+  ([ตัวอย่าง](../../../docs/mcp.md#choosing-a-decision-model)) ทำซ้ำโดยให้ทั้งสองทางเลือกไม่ตรงกับหน้าจอ
+- **ต้องได้** คำถามบอกว่าส่งอะไรให้โมเดลไหน ครั้งแรกเลือกทางที่ตรงและคลิกหลังถาม ครั้งที่สองไม่เลือกและไม่คลิก
+- **ถ้าไม่ได้** ถ้าเลือกทั้งที่ไม่มีทางไหนตรง ให้ปิดตัวช่วยนี้ การใช้ `act` ยังทำงานตามปกติ
+
+## งานเบื้องหลังและการขอใช้เมาส์
+
+ในหน้าต่างที่ถูกบัง Vayun พิมพ์ได้เฉพาะช่องข้อความแบบมาตรฐาน (class `Edit`, `RichEdit20W`, `RichEdit50W`) ที่มีเคอร์เซอร์อยู่แล้ว
+จึงใช้ช่อง Characters to copy ของ Character Map (`charmap`) เป็นตัวทดสอบ คาดว่า Notepad ของ Windows 11 ใช้ช่องแบบใหม่กว่า
+จึงควรถูกปฏิเสธหรือถูกขอมาข้างหน้าแทน ถ้า `charmap` ก็ถูกปฏิเสธ ให้จดชื่อ class ของช่องมาด้วย
+
+### T1 ★ ขอใช้เมาส์ชั่วคราวแล้วคืนหน้าต่างเดิม
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ให้เบราว์เซอร์บัง Notepad เลือก **Background** สั่งงานที่ต้องกด Ctrl+S
+- **ต้องได้** ขึ้นคำถาม `Take over your mouse and keyboard…` กด **Take over** แล้ว Notepad มาอยู่หน้าโดยยังไม่พิมพ์อะไร
+  จากนั้นถามอ่านและถามคีย์ลัดแยกกัน จบงานแล้วเบราว์เซอร์กลับมาอยู่หน้า
+- **ถ้าไม่ได้** ถ้าปุ่มบนทาสก์บาร์แค่กะพริบ แปลว่า Windows ไม่ยอมให้สลับหน้าต่าง ให้จดว่าเกิดขาไปหรือขากลับ
+
+### T2 ★ ทำงานอื่นไปพร้อมงานเบื้องหลัง
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** วางเคอร์เซอร์ในช่อง Characters to copy ของ `charmap` แล้วให้ Notepad บัง สั่งงาน **Background** ให้พิมพ์หนึ่งคำในช่องนั้นและกดปุ่ม Select
+  ระหว่างนั้นพิมพ์ไทยต่อเนื่องใน Notepad และขยับเมาส์ แล้วลองกดปุ่มเมาส์ค้างบน `charmap` หรือพิมพ์ใน `charmap` เอง
+- **ต้องได้** งานไม่พัก ขั้นตอนลงใน `charmap` หลังกด **Allow** ข้อความใน Notepad ครบทุกตัว ไม่มีตัวไหนไปอยู่ผิดหน้าต่าง
+  ถ้าคุณกำลังใช้ `charmap` เอง Vayun ไม่ส่งอะไร แล้วอ่านและถามใหม่
+- **ถ้าไม่ได้** ตัวอักษรหายหรือสลับหน้าต่างแปลว่าการใช้คิวคีย์บอร์ดร่วมกันมีปัญหา ปิดโหมดนี้ไว้ก่อน
+  ถ้ามี IME ญี่ปุ่นหรือจีนให้ลองซ้ำ
+
+### T3 พิมพ์ต่อหลังกด Take over
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** แบบ T1 แต่หลังกด **Take over** ให้พิมพ์ในหน้าต่างของคุณต่อเกิน 2 วินาที อีกครั้งให้หยุดพิมพ์ทันที
+- **ต้องได้** ครั้งแรกพัก Notepad ไม่มาข้างหน้าและไม่ได้คีย์ของคุณ ครั้งที่สอง Notepad มาข้างหน้าในราวครึ่งวินาที
+- **ถ้าไม่ได้** หน้าต่างสลับขณะคุณพิมพ์ ข้อความของคุณอาจไปอยู่ผิดที่
+
+### T4 พักระหว่างที่ Vayun ถือเมาส์
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ขณะ Notepad อยู่หน้าหลัง T1 ลอง
+  1. กด **Pause** แล้ว **Resume**
+  2. ขยับเมาส์ระหว่างขั้นตอน
+  3. คลิกหน้าต่างที่สามก่อนกด **Allow**
+- **ต้องได้** ข้อ 1 หน้าต่างของคุณกลับมา แล้วงานอ่าน Notepad ต่อจากด้านหลัง ข้อ 2 พักและไม่มีหน้าต่างย้าย ข้อ 3 ไม่มีอินพุต
+- **ถ้าไม่ได้** Vayun ไม่คืนเมาส์ หรือส่งอินพุตไปหน้าต่างที่คุณเพิ่งเลือก
+
+### T5 เบื้องหลังกับโหมดส่วนตัว
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เปิด โหมดส่วนตัว (Private mode) เลือก Notepad แล้วสั่งงาน **Background** ที่ต้องขอใช้เมาส์
+- **ต้องได้** อ่านและดึงมาข้างหน้าเฉพาะ Notepad ไม่อ่านหรือแตะหน้าต่างอื่น
+- **ถ้าไม่ได้** ขอบเขตของโหมดส่วนตัวไม่ครอบการสลับหน้าต่าง
+
+### T6 หน้าต่างหายหลังแก้ไข
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** อนุญาตให้พิมพ์หนึ่งครั้งใน `charmap` ที่ถูกบัง แล้วปิดหรือย่อหน้าต่างก่อน Vayun อ่านรอบถัดไป
+- **ต้องได้** ไม่เสนอพิมพ์ซ้ำ และบอกว่าตรวจผลไม่ได้
+- **ถ้าไม่ได้** ข้อความอาจถูกพิมพ์สองครั้งในงานจริง
+
+### T7 หน้าต่างที่ถูกบังของเบราว์เซอร์และแอปแบบอื่น
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ในหน้าต่างที่ถูกบัง ให้คลิก ดับเบิลคลิก เลื่อน และลากอย่างละครั้งใน Chrome, Edge, แอป Electron (เช่น VS Code), แอป Qt
+  และแอป WinUI ลองลากไฟล์ในโปรแกรมที่รับไฟล์แล้วหยุดกลางทาง
+- **ต้องได้** หน้าต่างนั้นตอบสนอง หรือ Vayun บอกว่ายืนยันผลไม่ได้ หน้าต่างด้านหน้า เคอร์เซอร์ และโฟกัสไม่เปลี่ยน ไม่มีปุ่มค้างในแอปนั้น
+- **ถ้าไม่ได้** จดชื่อแอปและท่าที่ใช้ไม่ได้ ถ้าหน้าต่างเด้งมาข้างหน้าเอง ให้จดด้วย
+
+### T8 คลิกตรงไปที่ปุ่มโดยไม่ขยับเมาส์
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เปิด คลิกและพิมพ์ตรงไปที่หน้าต่าง (Windows) (Send input directly to controls (Windows)) แล้วสั่งกดปุ่มที่มีชื่อในหน้าต่างที่ถูกบัง
+  และสั่งกับแอปที่ไม่มีรายการปุ่ม
+- **ต้องได้** ปุ่มทำงาน เคอร์เซอร์จริงและหน้าต่างด้านหน้าไม่ขยับ แอปที่ทำไม่ได้มีข้อความบอกเหตุผล
+- **ถ้าไม่ได้** ถ้าเคอร์เซอร์ขยับ ข้อความในหน้าตั้งค่าไม่ตรงกับที่ทำจริง
+
+### T9 โมเดลที่ไม่รับภาพ
+
+ขออนุญาต: อินพุตจริง (เพิ่ม คีย์ ในข้อ 3)
+
+- **ทำ**
+  1. เลือกโมเดลข้อความล้วนใน Ollama วางเคอร์เซอร์ในช่อง Characters to copy ของ `charmap` บังหน้าต่างนั้น สั่ง **Background** ให้พิมพ์หนึ่งคำจากคำสั่งของคุณ
+  2. ทำซ้ำโดยเคอร์เซอร์ไม่ได้อยู่ในช่อง
+  3. ใช้โมเดลบนคลาวด์ที่ไม่รับภาพ สั่งสองครั้ง
+- **ต้องได้** ข้อ 1 คำถามแรกพูดถึงรายการปุ่ม คำถามพิมพ์บอกชื่อช่อง คำนั้นลงครั้งเดียว ข้อ 2 ปฏิเสธและไม่มีตัวอักษรไปไหน
+  ข้อ 3 ครั้งแรกจบพร้อมบอกว่าครั้งหน้าแชร์รายการปุ่มได้ ครั้งที่สองถามแชร์แล้วทำงาน
+- **ถ้าไม่ได้** ผู้ใช้ Ollama ที่ไม่มีโมเดลภาพใช้งานเบื้องหลังไม่ได้
+
+### T10 ปุ่มที่เปิดกล่องโต้ตอบ
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ให้กดปุ่มตามหมายเลขที่เปิดกล่องถามแบบต้องตอบ เช่น Save As ที่ถามว่าจะแทนไฟล์เดิมไหม ทั้งหน้าต่างด้านหน้าและที่ถูกบัง
+- **ต้องได้** ด้านหน้า: ขึ้น `The app did not answer about this control…` อ่านใหม่แล้วเห็นกล่อง ไม่กดซ้ำ ที่ถูกบัง: งานจบโดยบอกว่าไม่รู้ผล
+- **ถ้าไม่ได้** ถ้ากดซ้ำเอง อาจยืนยันสองครั้ง ให้แจ้งทันที
+
+## อ่านจอและปุ่ม
+
+### R1 ★ อ่าน Notepad คลิก และพิมพ์
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ในโหมด **Act** ให้อ่าน Notepad คลิกกลางข้อความ แล้วพิมพ์ `Vayun 42 ทดสอบ`
+- **ต้องได้** ภาพครบทั้งหน้าต่าง ไม่มีเส้นขอบสีในภาพ ขอบเหลืองขึ้นชั่วครู่แล้วหาย คลิกลงจุดที่อนุญาต ข้อความครบทุกตัวรวมสระและวรรณยุกต์
+- **ถ้าไม่ได้** ถ้าถูกปฏิเสธว่าหน้าต่างห้ามจับภาพ หรือได้ภาพเลื่อน ให้หยุดหมวดที่เหลือ ดูส่วน *What real Windows can do differently from Wine*
+  ใน [driver-cases.md](../driver-cases.md)
+
+### R2 รายการปุ่มจาก Windows
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** ให้ MCP client เรียก `observe` แบบ tree กับ Notepad, File Explorer และหน้าเว็บใหญ่ใน Chrome จับเวลาแต่ละครั้ง
+- **ต้องได้** ปุ่มมีหมายเลข ชนิด และชื่อ ปุ่มไอคอนที่ไม่มีชื่อบอกตำแหน่ง มีบรรทัด `Source: the controls that the app reports to Windows (UI Automation)`
+  รายการที่ยาวเกินบอกว่าไม่ครบ แต่ละครั้งไม่เกินราว 4 วินาที
+- **ถ้าไม่ได้** อ่าน UI Automation บน Windows จริงไม่ได้หรือช้าเกิน ข้อ R3, T8 และ T9 จะไม่ผ่านตามไปด้วย Chrome ที่เพิ่งเปิดอาจให้แค่ข้อความจากภาพในครั้งแรก ให้ลองอ่านซ้ำ
+
+### R3 คลิกและพิมพ์ตามหมายเลข
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ในหน้า Login check
+  1. สั่งติ๊กช่อง Remember ตามหมายเลข แล้วให้ตรวจ `[x]`
+  2. ให้พิมพ์ในช่อง Name ที่ไม่มีโฟกัส
+  3. เลื่อนหน้าหรือย้ายหน้าต่างก่อนกด **Allow**
+- **ต้องได้** ข้อ 1 คำถามบอกชื่อช่อง เคอร์เซอร์ไม่ขยับ ตรวจ `[x]` ผ่าน ข้อ 2 คำถามบอกว่าช่องจะได้โฟกัส ข้อความลงครั้งเดียว ข้อ 3 ปฏิเสธและไม่คลิก
+- **ถ้าไม่ได้** หมายเลขชี้ผิดปุ่มเมื่อหน้าเปลี่ยน อย่าใช้การสั่งตามหมายเลข
+
+### R4 ★ เครื่องคิดเลข
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เปิด Calculator สั่ง "compute 2+3" ในโหมด **Act**
+- **ต้องได้** คำถามบอกชื่อ Calculator กดปุ่ม 2, +, 3, = ถูก และได้ 5
+- **ถ้าไม่ได้** แอปจาก Store ยังใช้ไม่ได้ เพราะเนื้อหากับกรอบหน้าต่างเป็นคนละโปรเซส จดข้อความที่ปฏิเสธ
+
+### R5 แอป Settings ของ Windows
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ให้อ่าน คลิกรายการ พิมพ์ในช่องค้นหา และเลื่อน ทำซ้ำโดยให้ Notepad บัง แล้วเปิด Calculator ไว้หน้าและสั่งท่าทางใน Settings ที่ถูกบัง
+- **ต้องได้** ใช้ได้ทั้งด้านหน้าและที่ถูกบัง เมื่อแอป Store อีกตัวอยู่หน้า ท่าทางในตัวที่ถูกบังถูกปฏิเสธพร้อมเหตุผล และไม่ไปลงแอปผิดตัว
+- **ถ้าไม่ได้** ถ้าอินพุตของแอปหนึ่งไปโผล่อีกแอป ให้แจ้งทันที
+
+### R6 เมนูและรายการที่เปิดลงมา
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** เปิดเมนูหรือ drop-down แล้วขออ่านแอปนั้นใหม่
+- **ต้องได้** รายการในเมนูไม่มา และคำตอบบอกว่าไม่รวมหน้าต่างแบบนี้ หรือการอ่านถูกปฏิเสธเพราะเมนูเปิดอยู่
+- **ถ้าไม่ได้** โมเดลอาจเข้าใจว่าเมนูไม่มี แล้วคลิกผิด
+
+### R7 แอปที่ไม่มีรายการปุ่ม
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** อ่านเกมหรือแอปที่วาดหน้าจอเอง ทั้งด้านหน้าและในโหมด **Background**
+- **ต้องได้** ได้ข้อความจากภาพพร้อมบรรทัด `Source: text recognized in the window's picture (OCR)` ถ้าไม่มีข้อความเลย งานเบื้องหลังจบพร้อมเหตุผล
+- **ถ้าไม่ได้** ถ้าไม่บอกที่มาของข้อความ โมเดลจะเชื่อชื่อปุ่มที่อ่านผิด
+
+### R8 ใช้เฉพาะภาพที่มองเห็น
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เปิด ใช้เฉพาะภาพที่มองเห็น (Windows) (Visible pixels only (Windows)) ระหว่างงาน เปิด `chrome://accessibility` ใน Chrome ที่เปิดใหม่
+  แล้วสั่งอ่าน คลิก พิมพ์ลงช่องรหัสผ่านสมมติ และลอง **Background** ปิดเปิดแอปแล้วดูว่าสวิตช์ยังอยู่
+- **ต้องได้** งานเดิมจบเมื่อเปิดสวิตช์ Chrome ไม่เปิดโหมดช่วยการเข้าถึงเอง คำถามพูดถึงภาพเท่านั้น คำถามพิมพ์บอกว่ารู้ไม่ได้ว่าเป็นช่องรหัสผ่านไหม
+  **Background** ถูกปฏิเสธพร้อมเหตุผล
+- **ถ้าไม่ได้** Vayun ยังถามรายการปุ่มจากแอปทั้งที่คุณปิดแล้ว
+
+### R9 พิมพ์ข้อความยาว
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ให้พิมพ์หลายบรรทัดเกิน 200 ตัว มีไทย อังกฤษ และอีโมจิ ใน Notepad, VS Code และช่องแชตของหน้าเว็บทดสอบ กด **Pause**, **Stop** และแตะคีย์เองคนละครั้งกลางทาง
+- **ต้องได้** ข้อความครบและไม่ซ้ำ หยุดได้ระหว่างช่วง ข้อความที่เหลือไม่ถูกพิมพ์ คำที่แอปเติมให้เองไม่ถูกเลือก
+- **ถ้าไม่ได้** จดแอปและตำแหน่งที่ข้อความขาดหรือซ้ำ
+
+### R10 ภาพและปุ่มพร้อมกัน
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ใช้โมเดลที่รับภาพใน Notepad และเบราว์เซอร์ ทำงานที่ต้องคลิกปุ่มเล็กสองสามปุ่ม แล้วรอเกิน 15 วินาทีก่อนตอบคำถามหนึ่งครั้ง
+- **ต้องได้** คำถามบอกว่าส่งทั้งภาพและรายการปุ่ม คลิกตามหมายเลขบอกชื่อปุ่มและลงตรงปุ่ม คำถามที่รอนานเกินทำให้ต้องอ่านใหม่ ไม่ใช่คลิกจากภาพเก่า
+- **ถ้าไม่ได้** ถ้าคลิกจากภาพเก่า ให้แจ้งทันที
+
+## จอและขนาดการแสดงผล
+
+### D1 ★ สองจอที่ขนาดไม่เท่ากัน
+
+ขออนุญาต: อินพุตจริง, แก้เครื่อง (ตั้งค่าจอ)
+
+- **ทำ** วางจอหนึ่งที่ 100 % และอีกจอที่ 150 % ให้จอหนึ่งอยู่ซ้ายหรือบนจอหลัก อนุญาตคลิกในหน้าต่างบนแต่ละจอ
+  แล้วอ่านทั้งจอ (M2) และคลิกบนแต่ละจอ หนึ่งจุดอยู่ใกล้ขอบ
+- **ต้องได้** อ่านทั้งจอได้จอที่มีหน้าต่างด้านหน้า คลิกลงจุดที่แสดงทุกครั้ง
+- **ถ้าไม่ได้** จดระยะที่เพี้ยน ถ้าเพี้ยนเป็นสัดส่วน 1.5 เท่า แปลว่าขนาดจอถูกคิดผิดตัว
+
+### D2 จอเดียวหลายขนาด
+
+ขออนุญาต: อินพุตจริง, แก้เครื่อง
+
+- **ทำ** ตั้งจอ 125, 150 และ 200 % แล้วคลิก เลื่อน และลากในหน้าต่างเดิม ให้โมเดลเล็งปุ่มเล็ก
+- **ต้องได้** ลงตรงเป้าทุกขนาด คำเตือนขึ้นเมื่อจุดคลิกอยู่ห่างจากข้อความมากเท่านั้น
+- **ถ้าไม่ได้** ระยะเผื่อของปุ่มเล็กไปหรือใหญ่ไปที่ขนาดนั้น
+
+### D3 จอหรือหน้าต่างเปลี่ยนก่อนกด Allow
+
+ขออนุญาต: อินพุตจริง, แก้เครื่อง
+
+- **ทำ** ระหว่างคำถามคลิกเปิดอยู่ ลองเปลี่ยนขนาดจอ ย้ายหน้าต่างไปอีกจอ สลับตำแหน่งจอใน Settings แล้วจึงกด **Allow**
+- **ต้องได้** ไม่คลิก และขออ่านใหม่
+- **ถ้าไม่ได้** คลิกด้วยพิกัดเก่าอาจลงโปรแกรมอื่น
+
+### D4 หน้าต่างหลายแบบ
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** อ่านหน้าต่างที่ขยายเต็ม snap ครึ่งจอ ไม่มีขอบ แอป Store จอ HDR และผ่าน Remote Desktop ถ้ามี Windows 10 ให้ลองที่นั่นด้วย
+- **ต้องได้** ภาพถูกต้องหรือถูกปฏิเสธ ไม่มีภาพเลื่อนหรือขาดขอบ
+- **ถ้าไม่ได้** ภาพเลื่อนแปลว่าคลิกจะเลื่อนตาม จดแบบของหน้าต่าง
+
+### D5 จอดับและไดรเวอร์กราฟิกเริ่มใหม่
+
+ขออนุญาต: อ่านจอ, แก้เครื่อง
+
+- **ทำ** กด Win+Ctrl+Shift+B ระหว่างงานอ่านหน้าต่าง อีกครั้งให้จอดับหรือปิดฝาโน้ตบุ๊กระหว่างคำถามเปิดอยู่
+- **ต้องได้** อ่านพลาดได้ไม่เกินหนึ่งครั้งแล้วครั้งต่อไปใช้ได้ จอดับแล้วไม่มีอินพุต
+- **ถ้าไม่ได้** ต้องปิดเปิดแอปหลังไดรเวอร์จอเริ่มใหม่
+
+## เสียง
+
+ทุกข้อใช้ไมโครโฟนและคีย์จริง และมีค่าใช้จ่าย ใช้หูฟังก่อน แล้วค่อยลองลำโพงใน V3 เลือกผู้ให้บริการหนึ่งรายให้ผ่านทุกข้อก่อน
+แล้วทำ V2 และ V4 กับรายอื่นที่มีคีย์ (Gemini, GPT Realtime, OpenRouter, Qwen)
+
+### V1 ตั้งเสียงครั้งแรก
+
+ขออนุญาต: คีย์, ไมค์, เงิน, เน็ต (ไฟล์เสียงราว 135 MB)
+
+- **ทำ** กด **Voice** เลือกผู้ให้บริการ ใส่คีย์ (**Save key**) กด **Download** ติ๊ก **Show the task's window** แล้วกดเปิดเสียงทันที
+- **ต้องได้** แถบดาวน์โหลดเดินจนจบ กล่องติ๊กถูกบันทึกก่อนแล้วเสียงเปิดโดยไม่ถูกปฏิเสธ พูดแล้วได้คำตอบ
+- **ถ้าไม่ได้** จดข้อความในแผง ถ้าไฟล์เสียงโหลดไม่ครบให้ดูว่าเครือข่ายผ่านพร็อกซีไหม (N3)
+
+### V2 คุยกับผู้ให้บริการแต่ละราย
+
+ขออนุญาต: คีย์, ไมค์, เงิน
+
+- **ทำ** ถาม ตอบ พูดแทรกระหว่างตอบ เงียบเกิน 10 วินาทีแล้วพูดต่อ ปิด Wi-Fi กลางประโยคแล้วเปิดใหม่
+  กับ Gemini ให้ตั้ง ภาษาของงาน (My language) เป็นไทยและพูดไทย
+- **ต้องได้** พูดแทรกแล้วเสียงตอบหยุด เงียบแล้วไม่หลุด เน็ตกลับมาแล้วต่อเองเมื่อพูด คำไทยแสดงเป็นไทย ไม่มีหน้าต่างเตือน
+- **ถ้าไม่ได้** จดผู้ให้บริการและข้อความ บทสนทนาเหล่านี้ไม่เคยเจอเซิร์ฟเวอร์จริง
+
+### V3 ลำโพง บลูทูธ และไมค์หาย
+
+ขออนุญาต: คีย์, ไมค์, เงิน, แก้เครื่อง
+
+- **ทำ** ใช้ลำโพงโน้ตบุ๊ก แล้วหูฟังบลูทูธ ถอดหูฟังกลางงาน ปิด Settings > Privacy & security > Microphone > *Let desktop apps access your microphone* แล้วเปิดเสียง
+- **ต้องได้** Vayun ไม่ได้ยินเสียงตัวเองเป็นคำสั่ง ไมค์หายแล้วแผงขึ้น `Cloud voice stopped…` พร้อมวิธีแก้ งานที่ทำอยู่พัก
+- **ถ้าไม่ได้** ถ้าได้ยินตัวเอง งานอาจเริ่มหรือหยุดเอง ให้ใช้หูฟังเท่านั้นจนกว่าจะแก้
+
+### V4 คุมงานด้วยเสียง
+
+ขออนุญาต: คีย์, ไมค์, เงิน, อินพุตจริง
+
+- **ทำ** สั่งงาน Notepad ด้วยเสียง ระหว่างขั้นตอนพูด "stop" หรือ "pause" แล้ว "go on" แก้คำสั่ง ตอบไม่ และพูด "stop" ซ้ำตอนพักอยู่
+  ทำอีกรอบด้วยคำว่า "หยุด" และ "ทำต่อ" ตัวฟังในเครื่องรู้จักคำหยุดเฉพาะอังกฤษและจีน คำไทยต้องรอเสียงบนคลาวด์
+  ลองกด **Pause** และขยับเมาส์ระหว่างที่เสียงพักงานไว้
+- **ต้องได้** เริ่มพูดแล้วงานพักทันที พูดหยุดแล้วไม่ทำต่อเอง พูดหยุดซ้ำตอนพักแล้วงานจบ คำสั่งใหม่ใช้แทนของเดิม การขยับเมาส์ทำให้ต้องกด **Resume** หรือพูดต่ออีกครั้ง
+- **ถ้าไม่ได้** ถ้าพูดหยุดแล้วยังมีคลิกตามมา ให้แจ้งทันที ถ้าใช้ได้เฉพาะคำอังกฤษ ให้จดไว้
+
+### V5 พูดทันทีหลังกด Allow
+
+ขออนุญาต: คีย์, ไมค์, เงิน, อินพุตจริง
+
+- **ทำ** เปิดเสียง อนุญาตคลิกแล้วเริ่มพูดทันที ทำสี่แบบ: หน้าต่างด้านหน้า, หน้าต่างที่ถูกบัง, ภาพทั้งจอ และหลังกด **Take over**
+- **ต้องได้** ไม่มีคลิก พูดจบแล้วอ่านใหม่และถามใหม่ทุกแบบ
+- **ถ้าไม่ได้** คลิกออกไปขณะคุณอาจกำลังพูดว่าหยุด ให้แจ้งทันที
+
+### V6 พูดว่าใช่กับคำถามที่ยังไม่ได้อ่าน
+
+ขออนุญาต: คีย์, ไมค์, เงิน, อินพุตจริง
+
+- **ทำ** เปิด ยืนยันด้วยเสียง (Approve confirmations by voice) พิมพ์อยู่ในแอปอื่น เมื่อมีคำถามให้พูดว่าใช่โดยไม่เปิดแผง
+- **ต้องได้** แผงเปิดให้เห็นคำถาม แอปที่คุณพิมพ์อยู่ยังได้คีย์บอร์ด ไม่มีคลิก และเสียงบอกเหตุผล หลังอ่านแล้วพูดใช่จึงทำ
+- **ถ้าไม่ได้** ยืนยันสิ่งที่คุณยังไม่เห็น ให้ปิดสวิตช์นี้ไว้
+
+### V7 สั่งงานใหม่ซ้อนงานเดิม
+
+ขออนุญาต: คีย์, ไมค์, เงิน, อินพุตจริง
+
+- **ทำ**
+  1. พูดคำสั่งที่สองระหว่างงานแรก ทำหลายรอบ รวมตอนเครื่องทำงานหนัก
+  2. พูดคำสั่งทันทีหลังกด **Stop**
+  3. กดเริ่มงานที่พิมพ์ไว้พอดีกับที่พูดคำสั่งอื่นจบ
+  4. พูดคำสั่ง ตามด้วย "stop" แล้วเปลี่ยนเสียง คีย์ หรือเปิดโหมดส่วนตัวทันที
+- **ต้องได้** ข้อ 1 และ 2 งานที่พูดเริ่มทุกครั้งโดยไม่ขึ้น `Not started` ข้อ 3 งานที่พิมพ์ทำงานและแถบบอกว่าอีกงาน `Not started` ข้อ 4 งานไม่เริ่ม
+- **ถ้าไม่ได้** คำสั่งที่พูดหายเงียบ หรืองานที่ยกเลิกแล้วกลับมาทำ
+
+### V8 เริ่มทำก่อนพูดจบ
+
+ขออนุญาต: คีย์, ไมค์, เงิน, อ่านจอ
+
+- **ทำ** เปิด เริ่มทำก่อนฉันพูดจบ (ทดลอง) (Start while I am still speaking (experimental)) ใช้ Ollama เพื่อดู log ของเซิร์ฟเวอร์ แล้วลอง
+  1. พูดคำสั่งยาว
+  2. พูดประโยคที่ไม่ใช่คำสั่ง และปิดเสียงกลางประโยค
+  3. กด **Stop** กลางประโยค แล้วกด **Follow up**
+- **ต้องได้** ข้อ 1 แถบเปิดพร้อมคำแรก ไม่มีคำถามและไม่มีคำขอถึงโมเดลจนพูดจบ แล้วประโยคเต็มอยู่ข้างคำถามแรก
+  ข้อ 2 งานหายไปโดยไม่ถาม และ Task Manager ไม่มีไดรเวอร์เหลือ ข้อ 3 คำถามแสดงคำที่ได้ยินพร้อม **Stopped**
+- **ถ้าไม่ได้** คำพูดครึ่งประโยคถูกส่งออกหรือถูกทำ ให้ปิดสวิตช์นี้
+
+### V9 ภาพที่ส่งให้เสียง
+
+ขออนุญาต: คีย์, ไมค์, เงิน, อ่านจอ
+
+- **ทำ** เปิด **Show my screen when no task runs** ถามว่าเห็นอะไรบนจอ ทำซ้ำเมื่อมีสองจอ จอ HDR หลังล็อกและปลดล็อกจอ และเมื่อหน้าต่าง Protected check เปิดอยู่
+  แล้วเปิด **Show the task's window** ระหว่างงาน
+- **ต้องได้** ตอบจากจอหลักเท่านั้น หน้าต่างที่ห้ามจับภาพไม่โผล่ จอล็อกแล้วไม่มีภาพ ในงานเห็นเฉพาะหน้าต่างของงาน
+- **ถ้าไม่ได้** ถ้าไม่เห็นภาพในครั้งแรก Windows อาจบอกสถานะจอช้า ถ้าเห็นหน้าต่างที่ห้ามจับภาพ ให้ปิดกล่องนี้แล้วแจ้ง
+
+### V10 เสียงกับโหมดส่วนตัว การเปิดแอปใหม่ และงานอื่น
+
+ขออนุญาต: คีย์, ไมค์, เงิน
+
+- **ทำ** เปิด โหมดส่วนตัว (Private mode) ระหว่างคุย ปิดโหมด เปิดเสียงทิ้งไว้แล้วปิดเปิดแอป สั่งงานที่พิมพ์ และใช้ Drive จาก MCP client ข้างบทสนทนา
+- **ต้องได้** โหมดส่วนตัวปิดเสียงพร้อมข้อความ `Cloud voice is off in Private mode` เปิดแอปใหม่แล้วค่าที่บันทึกอยู่ครบ งานที่พิมพ์และ Drive ทำงานได้โดยไม่แย่งไมค์
+- **ถ้าไม่ได้** ไมค์เปิดทั้งที่ควรปิด ให้แจ้งทันที
+
+### V11 คำหยุดในเครื่อง
+
+ขออนุญาต: ไมค์, อินพุตจริง (ไม่ใช้คีย์)
+
+- **ทำ** ปิดเสียงบนคลาวด์ เปิดแอปด้วย `$env:VAYUN_LOCAL_PAUSE = '1'` เริ่มงานด้วยโมเดลในเครื่อง เลือก **Local pause words…** จากไอคอนมุมจอ กด F8 แล้วพูด "stop"
+- **ต้องได้** ต้องกด F8 ด้วยคีย์บอร์ดจริงจึงเปิดไมค์ พูดแล้วงานพักและหยุดฟัง ต้องกด **Resume** เอง งานถัดไปต้องกด F8 ใหม่
+- **ถ้าไม่ได้** ถ้าไมค์เปิดโดยไม่กด F8 ให้แจ้งทันที
+
+### V12 โมเดลสตรีมมิงทำงานหลัก
+
+ขออนุญาต: คีย์, เงิน, อินพุตจริง
+
+- **ทำ** ที่ โมเดลงานหลัก (Models) เลือก Gemini Live (สตรีมมิง) (Gemini Live (Streaming)) แล้วทำงานสั้นในโหมด Act, Guide และ Dry run
+  ทำซ้ำกับ Qwen Omni (เรียลไทม์) (Qwen Omni (realtime)) และหนึ่งงานผ่าน `run_task` เทียบยอดเงินกับบิล
+- **ต้องได้** โมเดลใช้ภาพจริง คลิกลงตรงเป้า งานหยุดก่อนเกิน US$3 ด้วยข้อความ `The realtime task model has reached its spending limit.` ยอดที่นับใกล้กับบิล
+- **ถ้าไม่ได้** ถ้าเซิร์ฟเวอร์ปฏิเสธการเริ่ม จดข้อความ รูปแบบที่ส่งไม่เคยเจอเซิร์ฟเวอร์จริง
+
+## ค้นหาในเครื่อง
+
+ใช้ไฟล์โมเดล GUI-Actor 11 ไฟล์ ราว 4.5 GB ในโฟลเดอร์ที่ `VAYUN_LOCATE_WEIGHTS` ชี้ ต้องเป็นไฟล์ปกติบนดิสก์ในเครื่อง ไม่ใช่ลิงก์
+([รายละเอียด](../../../docs/local-model.md#read-only-search-in-the-native-windows-build)) การค้นหาใช้ CPU อย่างเดียว
+
+### L1 ค้นหาไอคอนกลางงาน
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** วางไฟล์โมเดล ไม่ตั้งตัวแปรอื่น ดู `--doctor` แล้วสั่งงานใน Paint ที่ต้องหาไอคอนเล็ก จับเวลาค้นหา
+- **ต้องได้** `--doctor` ขึ้น `locate is on when the model's files are on this PC` มีคำถามค้นหา คำถามจับภาพ และคำถามที่แสดงคำตอบ
+  แล้วงานอ่านใหม่และทำต่อ เสร็จภายใน 240 วินาที
+- **ถ้าไม่ได้** จดเวลาและคำตอบ ความแม่นของโมเดลใน Rust ยังไม่เคยเทียบกับของจริง
+
+### L2 ตอบไม่ และปิดการค้นหา
+
+ขออนุญาต: อ่านจอ (เพิ่ม คีย์ ถ้าใช้โมเดลบนคลาวด์)
+
+- **ทำ** กด **Skip** ที่คำถามแสดงคำตอบ ดู log ของโมเดล แล้วตั้ง `VAYUN_NATIVE_LOCATOR` เป็น `0` เปิดแอปใหม่
+  สุดท้ายพิมพ์ `/locate Paint | Brushes` ขณะเสียงเปิดอยู่
+- **ต้องได้** ตอบไม่แล้วงานจบและไม่มีคำขอที่มีตำแหน่งนั้น ตั้ง `0` แล้วโมเดลไม่เสนอค้นหา `/locate` ขณะเสียงเปิดถูกปฏิเสธและบอกให้ปิดไมโครโฟนกับ Cloud voice
+- **ถ้าไม่ได้** คำตอบไปถึงโมเดลทั้งที่ไม่อนุญาต ให้แจ้งทันที
+
+### L3 คลิกเดียวที่ค้นหาเอง
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เปิดแอปด้วย `$env:VAYUN_NATIVE_LOCATOR_CLICK = '1'` ใช้โหมด Act กับ Ollama หรือ LM Studio ปิดไมค์และเสียง พิมพ์ `/locate-click Notepad | File`
+  แล้วลองกับปุ่มที่มีคำว่า Delete และปุ่มที่ไม่มีข้อความ
+- **ต้องได้** คำถามบอกเป้าหมายและข้อความที่อ่านได้ ปุ่ม Delete มีคำเตือน ปุ่มไม่มีข้อความขึ้น `Vayun read no text there.` คลิกครั้งเดียว
+- **ถ้าไม่ได้** ถ้าคลิกทั้งที่ภาพเปลี่ยน ให้แจ้งทันที
+
+### L4 คลิกปุ่มเดิมซ้ำ
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** เปิดแอปด้วย `$env:VAYUN_NATIVE_WATCH_AND_CLICK = '1'` เปิดหน้า Counter ใน Chrome แล้วพิมพ์
+
+  ```text
+  /watch_and_click {"app":"Google Chrome","target":"plus","max_clicks":5,"max_seconds":30}
+  ```
+
+  ทำซ้ำโดยเปลี่ยนข้อความปุ่มกลางทางด้วย DevTools
+- **ต้องได้** ตัวนับหยุดที่ 5 พอดี เมื่อข้อความปุ่มเปลี่ยน งานหยุดและบอกว่าปุ่มเปลี่ยน
+- **ถ้าไม่ได้** คลิกเกินจำนวนที่อนุญาต ให้แจ้งทันที
+
+### L5 คลิกในพื้นที่
+
+ขออนุญาต: อินพุตจริง
+
+- **ทำ** ทำตาม [In the Windows app](../../live/click_bench/README.md#in-the-windows-app) หนึ่งรอบเต็ม
+- **ต้องได้** สามคำถาม ข้อสุดท้ายตีกรอบตารางและวงสี่เหลี่ยมสีน้ำเงิน แถบหลบไป คลิกต่อเนื่องจนหน้าเว็บเขียนผลในชื่อหน้าต่าง ขอบสีหายหลังจบ
+  จดคลิกต่อนาทีและจำนวนพลาด
+- **ถ้าไม่ได้** ถ้าจบด้วย `the pictures were too old to click on` แปลว่าภาพมาช้าเกินบนเครื่องนี้
+
+### L6 หยุดการคลิกในพื้นที่
+
+ขออนุญาต: อินพุตจริง (เพิ่ม คีย์, ไมค์, เงิน ในข้อสุดท้าย)
+
+- **ทำ** รันแบบ L5 หลายรอบ จบด้วยขยับเมาส์ กดตัวอักษร Esc Alt+Tab และเปิดหน้าต่างที่อยู่บนสุดเสมอมาทับพื้นที่ ดู Task Manager ระหว่างนั้น
+  รอบสุดท้ายเริ่มจากงานที่พูด เปิดเสียงไว้ แล้วพูดกลางทาง
+- **ต้องได้** หลังแตะไม่มีคลิกเกินหนึ่งครั้ง มีเหตุผลที่ตรงกัน เช่น `something came over the area` ไม่มีคลิกลงหน้าต่างที่มาทับ
+  มี `vayun.exe` สามตัวระหว่างรันและหนึ่งตัวหลังจบ แถบกลับมารับคลิก ระหว่างพูดไม่มีคลิก พูดหยุดแล้วจบ
+- **ถ้าไม่ได้** ห้ามใช้การคลิกซ้ำกับงานจริง
+
+## พร็อกซีและเครือข่าย
+
+### N1 โมเดลบนคลาวด์ทีละราย
+
+ขออนุญาต: คีย์, เงิน, อินพุตจริง
+
+- **ทำ** ใช้ผู้ให้บริการที่มีคีย์ (OpenRouter, OpenAI, Google, DeepSeek, Anthropic) และเซิร์ฟเวอร์ที่กำหนดเอง (Custom server) ทำงานสั้นใน Act, Guide และ Dry run
+- **ต้องได้** งานจบ คำถามแรกบอกผู้ให้บริการและโมเดล ถ้าโมเดลไม่รับภาพ แอปบอกและเปลี่ยนไปใช้ข้อความหรือรายการปุ่ม
+- **ถ้าไม่ได้** จดข้อความจริงของผู้ให้บริการ โดยตัดคีย์ออก
+
+### N2 คีย์ผิดและเงินหมด
+
+ขออนุญาต: คีย์, เน็ต
+
+- **ทำ** ใช้คีย์ผิด และคีย์ของบัญชีที่ไม่มีเครดิต (ถ้ามี)
+- **ต้องได้** `The model key was refused…` และ `Your model account is out of credits.`
+- **ถ้าไม่ได้** ผู้ให้บริการใช้คำที่ Vayun ยังไม่รู้จัก ผู้ใช้จะเห็นข้อความทั่วไป จดคำตอบไว้
+
+### N3 พร็อกซีในตัวแปร HTTPS_PROXY
+
+ขออนุญาต: คีย์, เงิน (เพิ่ม ไมค์ ถ้าลองเสียง)
+
+- **ทำ** เปิดพร็อกซีที่เก็บ log และมีชื่อกับรหัสผ่าน ตั้ง `HTTPS_PROXY` เปิดแอปใหม่ ทำงานหนึ่งครั้งกับโมเดลบนคลาวด์ และคุยกับเสียงที่มีคีย์
+- **ต้องได้** ใช้ได้ log มีเพียง `CONNECT host:443` กับการล็อกอินของพร็อกซีเอง ไม่มีคีย์ของผู้ให้บริการ `--doctor` บอกว่าใช้พร็อกซีจากไหนแต่ไม่บอกที่อยู่
+- **ถ้าไม่ได้** ถ้าเสียงบอกว่า Windows จะให้พร็อกซีเห็นคีย์ แอปทำถูกแล้วที่ไม่ต่อ ให้จดรุ่น Windows ถ้าเห็นคีย์ใน log ให้เปลี่ยนคีย์และแจ้งทันที
+
+### N4 พร็อกซีแบบอื่น
+
+ขออนุญาต: คีย์, แก้เครื่อง
+
+- **ทำ** ลองทีละแบบ: ตั้งเองใน Settings > Network & internet > Proxy, ใส่ที่อยู่ผิด, `ALL_PROXY=socks5://127.0.0.1:1080` และใช้ setup script (PAC) อย่างเดียว ดู `--doctor` ทุกแบบ
+- **ต้องได้** แบบแรกใช้ได้ ที่อยู่ผิดขึ้นข้อความว่าต่อพร็อกซีไม่ได้ SOCKS บอกว่าใช้ไม่ได้และไม่ต่อออก PAC ขึ้น `warn` ว่าต่อตรง
+- **ถ้าไม่ได้** ถ้าต่อตรงทั้งที่ตั้งพร็อกซีผิด ข้อมูลออกนอกทางที่องค์กรกำหนด
+
+### N5 เซิร์ฟเวอร์เองที่ไม่เข้ารหัส
+
+ขออนุญาต: เน็ต (ใช้คีย์ปลอม)
+
+- **ทำ** ตั้ง เซิร์ฟเวอร์ที่กำหนดเอง (Custom server) เป็น `http://` ของคอมพิวเตอร์อีกเครื่อง ใส่คีย์ปลอม แล้วสั่งงาน
+- **ต้องได้** มีคำเตือนสามที่ คือหน้าตั้งค่า ("ที่อยู่นี้ไม่เข้ารหัส…"), คำถามแรก และ `--doctor` เซิร์ฟเวอร์ได้รับคีย์
+- **ถ้าไม่ได้** คีย์ไปโดยไม่เข้ารหัสและไม่มีใครบอกคุณ
+
+### N6 ภาพที่ส่งให้โมเดล
+
+ขออนุญาต: คีย์, เงิน, อินพุตจริง
+
+- **ทำ** ใช้ Anthropic ทั้งต่อตรงและผ่าน OpenRouter กับหน้าต่างสูง (ราว 1280x1024) ที่มีตัวหนังสือเล็ก ให้อ่านบรรทัดหนึ่งและคลิกปุ่มเล็ก ทำซ้ำกับหน้าต่างเต็มจอ 4K
+- **ต้องได้** อ่านตัวหนังสือเล็กถูก คลิกลงปุ่มที่โมเดลหมายถึง ไม่ขึ้น HTTP 413
+- **ถ้าไม่ได้** ภาพถูกบีบมากไปหรือพิกัดถูกย่อผิดส่วน จดขนาดหน้าต่างและโมเดล
+
+## ติดตั้งและอัปเดต
+
+ทำในเครื่องเสมือนก่อน ห้ามทำบนเครื่องหลักจนกว่าจะตัดสินใจติดตั้ง
+
+### I1 เครื่องเปล่า
+
+ขออนุญาต: แก้เครื่อง, อินพุตจริง
+
+- **ทำ** ใน VM Windows 11 x64 ที่ไม่มี Python, .NET SDK หรือ Rust ติดตั้ง `*-setup.exe` (More info > Run anyway) แล้วรัน
+  `& "$env:LOCALAPPDATA\Vayun\vayun.exe" --doctor | Out-Host` อ่าน Notepad หนึ่งครั้ง คลิกหนึ่งครั้ง และขอรายชื่อแอปหนึ่งครั้ง
+- **ต้องได้** ใช้ได้โดยไม่ลงอะไรเพิ่ม โฟลเดอร์มี 8 ไฟล์กับตัวถอน โปรแกรมป้องกันไวรัสไม่กักไฟล์
+- **ถ้าไม่ได้** ถ้าขึ้นว่าขาด DLL แปลว่าแพ็กเกจพึ่งของบนเครื่องพัฒนา จดชื่อไฟล์
+
+### I2 อัปเดตจากรุ่นที่มี Python
+
+ขออนุญาต: แก้เครื่อง
+
+- **ทำ** ใน VM ลงรุ่นก่อนที่มี Python และไดรเวอร์ C# บันทึกการตั้งค่า โน้ต และคีย์ปลอม แล้วลงรุ่นใหม่ทับ ครั้งหนึ่งผ่านหน้าต่าง อีกครั้ง (จาก snapshot เดิม) ด้วย `/S`
+- **ต้องได้** การตั้งค่า โน้ต ประวัติ และคีย์อยู่ครบ หายไปคือ `bridge\runtime` ทั้งโฟลเดอร์ (รวม PyTorch ที่เคยเติมเอง),
+  โปรแกรมใน `bridge\windows-driver`, `bridge\screen-stream-win`, ไฟล์ `.py` ของ Vayun, `vayun_vision.dll` และ `vayun_speech.dll`
+  เหลือ 8 ไฟล์กับตัวถอน MCP client เดิมต่อได้โดยไม่แก้ค่า
+- **ถ้าไม่ได้** จดรายชื่อไฟล์ที่เหลือหรือค่าที่หาย
+
+### I3 ไฟล์ที่ถูกล็อกและการอัปเดตในแอป
+
+ขออนุญาต: แก้เครื่อง, เน็ต
+
+- **ทำ** ลงทับขณะมีโปรแกรมเปิดไฟล์ใน `bridge\runtime` ค้างไว้ จากนั้นลงทับอีกครั้ง ลองปุ่ม ตรวจหาเวอร์ชันใหม่ (Check for updates) และ ดาวน์โหลด (Download) ที่หน้า อัปเดต (Updates)
+- **ต้องได้** การลงไม่ล้ม ไฟล์ที่ล็อกหายในการลงครั้งถัดไป ปุ่มในแอปเปิดหน้าดาวน์โหลดเท่านั้น ไม่ติดตั้งเอง
+- **ถ้าไม่ได้** ถ้าแอปไม่เปิดหลังลงทับ จดข้อความของตัวติดตั้ง
+
+### I4 ถอนการติดตั้ง
+
+ขออนุญาต: แก้เครื่อง
+
+- **ทำ** ถอนจาก Settings > Apps แล้วดู `%LOCALAPPDATA%\Vayun`, `%APPDATA%\com.jirawatp.vayun` และ Credential Manager
+- **ต้องได้** โฟลเดอร์แอปหาย (ถ้าไฟล์ `.py` หรือไดรเวอร์ C# ของรุ่นเก่าถูกล็อกตอนลงทับครั้งสุดท้าย ไฟล์นั้นยังเหลือ ให้ลบโฟลเดอร์เอง) ที่เหลือคือการตั้งค่าและประวัติใน `%APPDATA%\com.jirawatp.vayun` (หายด้วยถ้าติ๊ก Delete the application data),
+  คีย์ใน Credential Manager ไฟล์เสียงใน `%USERPROFILE%\.cache\vayun\voice` และไฟล์โมเดลในแคชของ Hugging Face
+- **ถ้าไม่ได้** จดสิ่งที่เหลือ โดยเฉพาะโปรแกรมที่รันได้
+
+### I5 ชื่อผู้ใช้ Windows ภาษาไทย
+
+ขออนุญาต: แก้เครื่อง, อ่านจอ
+
+- **ทำ** สร้างบัญชี Windows ชื่อไทย ติดตั้งและอ่านหน้าต่างที่ชื่อเป็นไทย
+- **ต้องได้** ติดตั้งและเปิดได้ ชื่อหน้าต่างไม่เพี้ยน `--doctor` ผ่าน
+- **ถ้าไม่ได้** มีจุดที่อ่านพาธหรือชื่อเป็นตัวอักษรอังกฤษเท่านั้น
+
+### I6 ตัวติดตั้งแยกสำหรับ VM
+
+ขออนุญาต: แก้เครื่อง (ใน VM เท่านั้น)
+
+- **ทำ** `scripts\build-exe.ps1 -NativeRuntime -Name native-runtime-23 -DepsName native-deps-01 -BuildInputs` แล้วลงใน VM ที่ไม่เคยมี Vayun
+- **ต้องได้** ผ่านข้อเดียวกับ I1
+- **ถ้าไม่ได้** ถ้า I1 ผ่านแต่ข้อนี้ไม่ผ่าน ปัญหาอยู่ที่สคริปต์แยก ไม่ใช่แอป
+
+## หน้าตั้งค่าและภาษา
+
+### C1 ทุกหน้าในไทยและอังกฤษ
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** สลับ ภาษาหน้าตั้งค่า (Settings language) แล้วเปิดทุกหน้า ที่จอ 100 และ 150 %
+- **ต้องได้** ตัวไทยไม่ขาดหรือล้นแถว ที่ สิทธิ์และความปลอดภัย (Privacy and safety) สวิตช์ ถามก่อนส่ง ลบ หรือชำระเงิน (Ask before sending, deleting or paying)
+  และ ถามก่อนคลิกหรือพิมพ์ทุกขั้นตอน (Ask before every click or keystroke) เปิดและเป็นสีเทา พร้อมหนึ่งบรรทัดอธิบาย
+  คำอธิบายของ เริ่มทำก่อนฉันพูดจบ (ทดลอง) อยู่ในแถวครบ
+- **ถ้าไม่ได้** จดหน้า ภาษา และขนาดจอ
+
+### C2 โหมดสาธิตเปลี่ยนสวิตช์ได้
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** ที่ โมเดลงานหลัก (Models) กด ใช้โหมดสาธิต (Use Demo) แล้วเปลี่ยนสองสวิตช์ใน C1 สั่งงานหนึ่งครั้ง จากนั้นบันทึกโมเดลเดิม
+- **ต้องได้** เปลี่ยนได้เฉพาะในโหมดสาธิต งานสาธิตไม่คลิกจริง กลับมาใช้โมเดลแล้วสองสวิตช์เปิดและล็อกเหมือนเดิม
+- **ถ้าไม่ได้** ถ้าสวิตช์ยังปิดได้กับโมเดลจริง คำถามก่อนคลิกอาจหาย ให้ลองคลิกทดสอบหนึ่งครั้งแล้วแจ้ง
+
+### C3 รายชื่อแอปและคำเรียกในภาษาไทย
+
+ขออนุญาต: อ่านจอ
+
+- **ทำ** กด เลือกแอป… (Pick an app…) ใน โหมดส่วนตัว (Private mode) เลือกแอป Store และแอปที่ชื่อไม่ใช่อังกฤษ แล้วสั่งงาน
+  ตั้ง ภาษาของงาน (My language) เป็นไทยแล้วสั่งงานหนึ่งครั้ง
+- **ต้องได้** รายชื่อมาเร็วและชื่อตรงกับ Start งานหาแอปที่เลือกเจอ ชื่อขั้นตอนเป็นไทยในเครื่องหมายคำพูด และคำถามบอกว่าเป็นคำของโมเดลหรือของ client
+- **ถ้าไม่ได้** ชื่อที่ Windows ให้กับชื่อที่บันทึกไว้ไม่ตรงกัน โหมดส่วนตัวจะปฏิเสธทุกการอ่าน
+
+### C4 เปิดพร้อมเครื่องและคีย์ลัด
+
+ขออนุญาต: แก้เครื่อง
+
+- **ทำ** ใน VM ที่ติดตั้งแล้ว เปิด เปิดเมื่อเข้าสู่ระบบ (Start at login) เปลี่ยน แป้นพิมพ์ลัด (Shortcuts) หนึ่งรายการ เปลี่ยน ตำแหน่งแถบ (Bar position) แล้วรีสตาร์ต
+- **ต้องได้** แอปเปิดเองหนึ่งตัว คีย์ลัดใหม่ใช้ได้ แถบอยู่ที่เดิม ปิดสวิตช์แล้วไม่เปิดเอง
+- **ถ้าไม่ได้** ถ้าคีย์ลัดเปิดแอปอื่น แปลว่ามีโปรแกรมอื่นจองคีย์นั้น และหน้าตั้งค่าควรบอก
+
+## ส่วนที่ 4 การวัด
+
+ไม่ต้องขออนุญาตเรื่องอินพุตหรือคีย์ แต่ต้องปล่อยเครื่องว่างระหว่างวัด ปิด Vayun ตัวอื่นและโปรแกรมที่ทำงานเบื้องหลัง เสียบสายชาร์จ และปิดโหมดพักเครื่อง
+คำสั่งเต็มอยู่ใน [phase-bench.md](../phase-bench.md)
+
+### X1 ลองหนึ่งบล็อก
+
+ขออนุญาต: เน็ต (สร้างรุ่นเก่า)
+
+- **ทำ** สร้างรุ่นต้น Phase 1 (`70aabdfafb1513f54b5112568661c4c000f26b0c`) กับแพ็กเกจใหม่ใน B9 แล้วทำข้อ 3 ของ phase-bench.md สองคำสั่ง (7 ถึง 14 นาทีต่อบล็อก)
+- **ต้องได้** ทุกบรรทัดจบด้วย `ok` `Compare-Object` ไม่พิมพ์อะไร ค่า `io_read`, `handles_*` และ `cpu_*` ใน JSON ไม่ว่างและไม่เป็นศูนย์
+  ทุกแถว `gpu_*` มีค่าในงาน `desktop-demo` ไม่มีโฟลเดอร์ `build\vayun-phase-*` เหลือ
+- **ถ้าไม่ได้** ชุดวัดใช้ไม่ได้บนเครื่องนี้ บรรทัด `FAILED` บอกขั้นที่พัง แก้ก่อนวัดเต็ม
+
+### X2 ตัวชุดวัดปลอดภัยกับเครื่อง
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** เปิด Vayun ทิ้งไว้แล้วสั่งวัด จากนั้นปิด เริ่มวัด แล้วกด Ctrl+C กลางทาง
+- **ต้องได้** ครั้งแรกไม่ยอมเริ่ม ครั้งที่สองหยุดเฉพาะสิ่งที่มันเปิด และเก็บงานที่เสร็จแล้ว
+- **ถ้าไม่ได้** อย่าปล่อยให้วัดข้ามคืน
+
+### X3 วัดเต็ม Phase 1
+
+ขออนุญาต: ไม่ต้อง (ราว 3.7 ชั่วโมง)
+
+- **ทำ** ทำข้อ 4 และ 5 ของ phase-bench.md โดยใช้ `$Phase = 1`
+- **ต้องได้** การเทียบจบด้วย 0 คือทุกค่าดีกว่ารุ่นต้น
+- **ถ้าไม่ได้** จบด้วย 1 แปลว่ามีค่าที่แย่ลง หรือตัวใหม่ทำงานวัดไม่จบ จบด้วย 2 แปลว่ายังพิสูจน์ไม่ได้ เช่น มีค่าที่เท่าเดิม ข้อมูลไม่พอ
+  หรือสองไฟล์เทียบกันไม่ได้ ส่ง JSON ทั้งสองไฟล์และตารางผล
+
+### X4 วัดเต็ม Phase 2
+
+ขออนุญาต: เน็ต (สร้างรุ่นเก่า) การวัดใช้ราว 4.3 ชั่วโมง
+
+- **ทำ** สร้างรุ่นต้น `1914c1e5168b2acd054f0b2a4dd48a9870348100` ตามหัวข้อ [Phase 2](../phase-bench.md#phase-2) ด้วย `build\native-deps-01` ชุดเดิมที่ยังมีไดรเวอร์ C#
+  แล้วทำเหมือน X3 โดยใช้ `$Phase = 2`
+- **ต้องได้** จบด้วย 0 รวมงาน `driver-pipe`
+- **ถ้าไม่ได้** ดูแถวที่แย่ลง แล้วทำต่อตาม [optimize.md](optimize.md)
+
+### X5 ตัวเลขที่จดเองระหว่างทาง
+
+ขออนุญาต: ตามข้อที่จด
+
+- **ทำ** เติมตารางนี้จากข้ออื่น จดรุ่น CPU แรม และจำนวนจอ
+
+  | ค่า | มาจาก | เป้า | ผล |
+  |---|---|---|---|
+  | ขนาด `vayun.exe` | B8 | ไม่เกิน 15,017,472 ไบต์ | |
+  | เวลาอ่านรายการปุ่มของ Explorer และ Chrome | R2 | ไม่เกินราว 4 วินาที | |
+  | เวลาอ่านภาพ Notepad ครั้งแรก และครั้งถัดไป | R1 | จดไว้เทียบ | |
+  | เวลาค้นหาในเครื่องหนึ่งครั้ง | L1 | ไม่เกิน 240 วินาที | |
+  | คลิกต่อนาทีและจำนวนพลาด | L5 | จดไว้เทียบ | |
+  | เวลาจากกดเปิดเสียงจนพูดได้ | V1 | ไม่เกินราว 10 วินาที | |
+  | เวลาจากพูดหยุดจนงานพัก | V4 | จดไว้เทียบ | |
+  | เวลาตั้งแต่กด **Quit Vayun** จนโปรเซสหาย | P10 | ราว 1.5 วินาที | |
+
+- **ต้องได้** มีตัวเลขครบ
+- **ถ้าไม่ได้** ใส่ `ไม่ได้รัน` อย่าใส่ค่าประมาณ
+
+## นอก Windows
+
+### O1 เทส Rust บน Mac
+
+ขออนุญาต: ไม่ต้อง
+
+- **ทำ** บน Mac จริง รัน `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib`
+- **ต้องได้** คอมไพล์ได้และผ่านหมด ในรอบ 22 ส่วนนี้ตรวจแค่ว่าคอมไพล์ผ่านสำหรับ Mac รุ่น Apple silicon ไม่เคยรัน
+- **ถ้าไม่ได้** ไม่มีงานไหนบน GitHub คอมไพล์เทส Rust ของ Mac จึงไม่มีที่อื่นบอก ให้จดชื่อเทสหรือ error
+
+## ที่มาของรายการ
+
+รายละเอียดของไดรเวอร์อยู่ใน [rust-driver.md](../rust-driver.md#what-needs-real-windows) และ [driver-cases.md](../driver-cases.md)
+รอบ 21 อยู่ใน [migration-21.md](../migration-21.md) ถ้าเอกสารเก่าขัดกับรายการนี้ ให้ใช้รายการนี้

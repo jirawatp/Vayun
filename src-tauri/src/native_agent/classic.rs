@@ -7,6 +7,7 @@ use std::io;
 const FLAG: &str = "--classic-bar";
 
 // A misspelling must never select a different agent, even with a preview flag.
+#[cfg(any(test, windows))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Choice {
     Standard,
@@ -14,6 +15,7 @@ pub(crate) enum Choice {
     Invalid,
 }
 
+#[cfg(any(test, windows))]
 pub(crate) fn choice(name: Option<&std::ffi::OsStr>) -> Choice {
     let Some(name) = name else { return Choice::Standard };
     let Some(value) = name.to_str().map(str::trim) else {
@@ -43,12 +45,7 @@ pub(super) fn unpack(
     if !requested(launch) {
         return Ok(None);
     }
-    if cfg!(all(windows, feature = "native-runtime"))
-        && bar
-        && !remote_dry
-        && !captures
-        && launch.args.last().is_some_and(|v| v == FLAG)
-    {
+    if cfg!(windows) && bar && !remote_dry && !captures && launch.args.last().is_some_and(|v| v == FLAG) {
         let mut local = launch.clone();
         local.args.pop();
         if follow_up_model(&local).is_some() {
@@ -74,6 +71,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_name_that_is_not_an_agent_selects_none() {
+        let named = |name: &str| choice(Some(name.as_ref()));
+        assert!(choice(None) == Choice::Standard);
+        for name in ["", "  ", " Default ", "jiuWen"] {
+            assert!(named(name) == Choice::Standard, "{name}");
+        }
+        assert!(named(" classic ") == Choice::Classic);
+        for name in ["clas sic", "classic2", "other"] {
+            assert!(named(name) == Choice::Invalid, "{name}");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let broken = std::ffi::OsString::from_wide(&[0xd800]);
+            assert!(choice(Some(&broken)) == Choice::Invalid);
+        }
+    }
+
+    #[test]
     fn classic_rejects_other_owners_and_extra_launch_options() {
         let mut launch = Invocation {
             program: Default::default(),
@@ -89,10 +105,7 @@ mod tests {
                 .env()
                 .into(),
         };
-        assert_eq!(
-            unpack(&launch, true, false, false).is_ok(),
-            cfg!(all(windows, feature = "native-runtime"))
-        );
+        assert_eq!(unpack(&launch, true, false, false).is_ok(), cfg!(windows));
         assert!(unpack(&launch, false, false, false).is_err());
         assert!(unpack(&launch, true, true, false).is_err());
         assert!(unpack(&launch, true, false, true).is_err());

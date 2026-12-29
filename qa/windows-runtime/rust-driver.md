@@ -1,11 +1,11 @@
 # The Windows desktop driver in Rust
 
-28 December 2026. The `native-runtime` build of the Windows x64 app no
-longer starts a C# program to see and use a window. The driver is now a
-mode of `vayun.exe`, written in Rust. The client that asks it is almost
-unchanged. **Nothing here ran on real Windows.** The code was compiled
-for `x86_64-pc-windows-gnu` and tested under Wine 9. The release uses
-MSVC, and Wine replaces every system service.
+29 December 2026. The Windows x64 app starts no C# program to see and
+use a window. The driver is a mode of `vayun.exe`, written in Rust. The
+client that asks it is almost unchanged. **Nothing here ran on real
+Windows.** The code was compiled for `x86_64-pc-windows-gnu` and tested
+under Wine 9. The release uses MSVC, and Wine replaces every system
+service.
 
 ## What it replaces
 
@@ -24,7 +24,7 @@ Apache-2.0. Every ported file says so at the top and is listed in
 is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
 has about 14,000 lines without its tests. The C# folder has 41,335.
 
-The build without `native-runtime` still uses the C# driver.
+There is one Windows app, and it holds no code for the C# driver.
 
 ## How it runs
 
@@ -197,10 +197,10 @@ and its script was tested with a stand-in for the test program.
 ## Reproduction
 
 ```text
-cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --features native-runtime --tests -- -D warnings
 cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --tests -- -D warnings
+cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --features mcp-launcher,portable-demo --tests -- -D warnings
 cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --features native-runtime --lib --no-run
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --lib --no-run
 wine vayun_lib-*.exe --exact <names in 8 shards> --test-threads=1
 cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib
 python -m unittest discover -s scripts/tests
@@ -208,11 +208,11 @@ python -m unittest discover -s scripts/tests
 
 | Suite | Result |
 |---|---|
-| Clippy, Windows GNU target with `native-runtime` | Passed |
-| Clippy, Windows GNU target without it, and Linux | Passed |
-| Application library under Wine | 2,526 passed, 26 ignored |
-| Application library on Linux | 1,530 passed, 7 ignored |
-| Script tests | 427 run, 7 skipped, none failed |
+| Clippy, Windows GNU target, the app | Passed |
+| Clippy, Windows GNU target with the MCP launcher and the demo, and Linux | Passed |
+| Application library under Wine | 2,461 passed, 24 ignored |
+| Application library on Linux | 1,500 passed, 7 ignored |
+| Script tests | 359 run, 7 skipped, none failed |
 
 The numbers are of the build that has the driver, the lists of controls, the
 local tools, visible pixels only, the whole screen, store apps and work beside

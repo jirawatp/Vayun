@@ -22,7 +22,7 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         match &task.route {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Route::PlannerConsent(..) => crate::native_agent::planner::takes_pictures(&self.invocation),
             Route::Model(planner) => planner.sees(),
             _ => false,
@@ -61,5 +61,5 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(super) mod tests;

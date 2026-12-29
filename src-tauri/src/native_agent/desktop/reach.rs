@@ -23,6 +23,7 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) names: Vec<String>,
     pub(in crate::native_agent) calls: Vec<String>,
     /// What Windows would hand to a control of a covered window.
+    #[cfg(windows)]
     pub(in crate::native_agent) control: Option<&'static str>,
     /// The rows of the last list. Numbers count in it alone.
     pub(in crate::native_agent) listed: &'static str,
@@ -36,7 +37,7 @@ pub(in crate::native_agent) struct Script {
     /// Whose window the last picture was.
     pub(in crate::native_agent) pictured: String,
     /// Whose window is under each point of the whole screen that is asked about.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(in crate::native_agent) under: std::collections::VecDeque<Result<&'static str>>,
 }
 
@@ -80,14 +81,14 @@ impl Script {
         Ok(super::WindowList::fixture(action["app"].as_str().unwrap(), rows))
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn screen(&mut self) -> Result<String> {
         self.calls.push("screen".into());
         Ok("the whole main screen (1920 x 1080 pixels), where msedge is in front".into())
     }
 
     /// The picture is half as wide and high as the screen.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn under(&mut self, action: &serde_json::Value) -> Result<(String, Option<[i32; 2]>)> {
         self.calls.push("under".into());
         let name = self.under.pop_front().expect("an unexpected point")?.to_owned();
@@ -96,7 +97,7 @@ impl Script {
         Ok((name, side("x").zip(side("y")).map(|(x, y)| [x, y])))
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn beside(&self) -> Option<super::WindowList> {
         let list = super::WindowList::fixture(&self.pictured, self.listed);
         (self.numbered && !list.empty()).then_some(list)
@@ -251,7 +252,7 @@ mod system {
             }
             check_cancel(cancelled)?;
             super::super::Driver::running_applications(
-                &super::super::driver_program(&self.bridge)?,
+                &super::super::driver_program()?,
                 crate::running_apps::TIMEOUT,
                 cancelled,
             )

@@ -88,7 +88,6 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn only_a_plain_external_application_name_can_be_offered() {
@@ -121,7 +120,7 @@ mod tests {
             assert_eq!(pin.app(), "Notes");
             assert!(pin.verify(name).is_err());
         }
-        let mut desktop = Desktop::new(Path::new(""));
+        let mut desktop = Desktop::new();
         assert!(desktop.first_image(FirstWindow::fixture("Notes"), &cancelled).is_err());
         assert!(desktop.last_start.is_none() && !desktop.connected() && desktop.seen.is_none());
     }

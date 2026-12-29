@@ -53,6 +53,7 @@ pub(super) fn only_of(notes: &Value, app: &str) -> bool {
 /// The limits of Settings bound the size too, at some 45 KB for every app and every note in any script.
 /// Err means the command cannot use this profile. Ok(None) means every
 /// entry was checked and no notes belong to this particular instruction.
+#[cfg(any(test, windows))]
 pub(crate) fn select_local(command: &Value) -> Result<Option<Value>, ()> {
     select(command, None)
 }
@@ -126,6 +127,7 @@ pub(super) fn select(command: &Value, only: Option<&str>) -> Result<Option<Value
 
 /// Keep the existing strict selectors. Do not copy unused note bodies
 /// or allow another unverified command field to be dropped.
+#[cfg(any(test, windows))]
 pub(crate) fn without_notes(command: &Value) -> Option<Value> {
     Some(Value::Object(
         command

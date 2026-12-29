@@ -18,7 +18,7 @@ pub(crate) const MAX_TIMEOUT_MS: u64 = 120_000;
 /// Integers above this lose their value in other JSON readers.
 const MAX_ID: u64 = 9_007_199_254_740_991;
 
-/// The error codes of the C# driver.
+/// The error codes of the protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Code {
     Busy,
@@ -141,7 +141,7 @@ pub(crate) enum Method {
     Capture,
     Execute,
     Finish,
-    /// Not in the C# driver. `hello` announces it.
+    /// `hello` announces it.
     Elements,
 }
 

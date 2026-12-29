@@ -3,7 +3,7 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 mod background;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod private;
 
 const SAMPLE: &[u8] = include_bytes!("../../../../../assets/appearance/setup-custom.png");
@@ -152,7 +152,7 @@ fn preferences_are_untrusted_user_data_in_both_local_profiles() {
                     Request::Json(value) => value,
                     Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
-                    #[cfg(all(windows, feature = "native-runtime"))]
+                    #[cfg(windows)]
                     Request::Lookup(_) | Request::Picture(_) => panic!("unexpected request"),
                     Request::Dry(..) | Request::Guide(..) | Request::Listed(_) => panic!("unexpected text plan"),
                 };
@@ -202,7 +202,7 @@ fn the_local_system_message_names_only_the_selected_response_language() {
                     Request::Json(body) => body,
                     Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
-                    #[cfg(all(windows, feature = "native-runtime"))]
+                    #[cfg(windows)]
                     Request::Lookup(_) | Request::Picture(_) => panic!("unexpected request"),
                     Request::Dry(..) | Request::Guide(..) | Request::Listed(_) => panic!("unexpected text plan"),
                 };
@@ -242,7 +242,7 @@ fn recap_is_separate_untrusted_text_and_cannot_satisfy_the_read_before_input() {
                 Request::Json(value) => value,
                 Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
                 Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 Request::Lookup(_) | Request::Picture(_) => panic!("unexpected request"),
                 Request::Dry(..) | Request::Guide(..) | Request::Listed(_) => panic!("unexpected text plan"),
             };

@@ -40,7 +40,7 @@ pub enum RemoteAction {
         id: String,
         title: String,
         code: String,
-        /// Present only for a plan substep. A true mark adds to the bridge's own risk checks.
+        /// Present only for a plan substep. A true mark adds to the worker's own risk checks.
         risky: Option<bool>,
     },
     Finish {
@@ -76,8 +76,8 @@ impl RemoteAction {
         Some(request)
     }
 
-    /// The command line for the bridge, for the actions that go to it without the overlay.
-    pub fn bridge_line(&self) -> Option<String> {
+    /// The command line for the worker, for the actions that go to it without the overlay.
+    pub fn worker_line(&self) -> Option<String> {
         let command = match self {
             RemoteAction::Step { task, id, title, code, risky } => {
                 let mut command = serde_json::json!({
@@ -166,14 +166,14 @@ impl BarInbox {
 
 /// Decode routing fields once and skip screenshot data. Only the core may produce a client decision.
 #[derive(serde::Deserialize)]
-pub(crate) struct BridgeFrame {
+pub(crate) struct WorkerFrame {
     dir: String,
     #[serde(rename = "type")]
     pub kind: String,
     id: Option<String>,
 }
 
-impl BridgeFrame {
+impl WorkerFrame {
     pub fn parse(line: &str) -> Option<Self> {
         let frame: Self = serde_json::from_str(line).ok()?;
         (frame.kind != "client_answer").then_some(frame)
@@ -188,9 +188,9 @@ impl BridgeFrame {
     }
 }
 
-/// The id of a step's answer from the bridge, which goes to the one client that sent the step.
+/// The id of a step's answer from the worker, which goes to the one client that sent the step.
 pub fn reply_id(line: &str) -> Option<String> {
-    BridgeFrame::parse(line)?.reply_id().map(str::to_string)
+    WorkerFrame::parse(line)?.reply_id().map(str::to_string)
 }
 
 /// Every task event carries these.
@@ -215,7 +215,7 @@ fn remote_fields(kind: &str, own: bool) -> Option<&'static [&'static str]> {
     })
 }
 
-/// A bridge line as remote clients get it: a task event cut down to `remote_fields`, where `own` says whether a
+/// A worker line as remote clients get it: a task event cut down to `remote_fields`, where `own` says whether a
 /// remote client started that task. Anything else (a line that is not a task event, or an event no remote
 /// client needs) is not sent (`None`).
 fn remote_event(line: &str, own: impl Fn(&str) -> bool) -> Option<Value> {
@@ -247,7 +247,7 @@ pub fn for_remote(line: &str, own: impl Fn(&str) -> bool) -> Option<String> {
 
 /// The task a command line from the overlay starts or continues (`start`, `drive` or `follow_up`), if any. Words
 /// typed while the task runs (a `follow_up` with `"steer": true`) take it up only once the agent took them: the
-/// bridge's `steer` event, `taken` (`RemoteHub::relay`).
+/// worker's `steer` event, `taken` (`RemoteHub::relay`).
 pub fn task_taken_up(line: &str) -> Option<String> {
     task_admission(line).map(|(id, _)| id)
 }
@@ -264,7 +264,7 @@ pub(crate) fn task_admission(line: &str) -> Option<(String, bool)> {
     Some((value.get("task")?.as_str()?.to_owned(), kind == "follow_up"))
 }
 
-/// The task of a bridge line saying the agent took the person's new words for it (`steer`, `taken`).
+/// The task of a worker line saying the agent took the person's new words for it (`steer`, `taken`).
 fn steered(line: &str) -> Option<String> {
     let value: Value = serde_json::from_str(line).ok()?;
     if value.get("dir").and_then(Value::as_str) != Some("event") {
@@ -314,7 +314,7 @@ fn task_request(value: &Value) -> Option<(String, String)> {
     let text = filled(value, "text")?;
     // Reject local-only searches before a remote task can reach the bar,
     // appear in the retry UI or be retained in a task history.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if crate::native_agent::locator::reserved(&text) {
         return None;
     }
@@ -445,7 +445,7 @@ pub fn asker<R>(line: &str, asked: Option<&str>, waiting: &Waiting<R>, now: Inst
 }
 
 /// A command line from the overlay without the id of the request it answers (`remote`), and that id. The id
-/// is the core's alone: it never reaches the bridge. A `remote` that is not text is an id no request has.
+/// is the core's alone: it never reaches the worker. A `remote` that is not text is an id no request has.
 pub fn without_request(line: String) -> (String, Option<String>) {
     let Ok(Value::Object(mut command)) = serde_json::from_str::<Value>(&line) else {
         return (line, None);
@@ -1032,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_steer_event_from_the_bridge_says_the_agent_took_the_words() {
+    fn only_a_steer_event_from_the_worker_says_the_agent_took_the_words() {
         assert_eq!(steered(r#"{"dir":"event","type":"steer","task":"t1","state":"taken"}"#).as_deref(), Some("t1"));
         for line in [
             r#"{"dir":"command","type":"steer","task":"t1","state":"taken"}"#,
@@ -1069,11 +1069,11 @@ mod tests {
     /// What became of a command line from the overlay that `send_command` was given.
     #[derive(Debug, PartialEq)]
     enum Sent {
-        /// To the bridge, as the person's.
+        /// To the worker, as the person's.
         Persons,
-        /// To the bridge, as the task of the agent whose reply this is.
+        /// To the worker, as the task of the agent whose reply this is.
         Agents(&'static str),
-        /// Not to the bridge: it named a request no longer waited for. The overlay gets this line.
+        /// Not to the worker: it named a request no longer waited for. The overlay gets this line.
         Refused(String),
     }
 
@@ -1088,7 +1088,7 @@ mod tests {
         };
         let on_main: crate::hands::OnMain = Arc::new(|_| {});
         let command = crate::hands::from_webview(line, move || reply, &on_main).unwrap();
-        assert!(!command.line.contains("\"remote\""), "the request id reached the bridge: {}", command.line);
+        assert!(!command.line.contains("\"remote\""), "the request id reached the worker: {}", command.line);
         if let Some(task) = task_taken_up(&command.line) {
             hub.started(&task, command.remote.is_some());
         }
@@ -1159,7 +1159,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&rejected(NOT_TAKEN)).unwrap()["type"], "rejected");
     }
 
-    /// The overlay is told the start was not made, so it does not show a task the bridge never got.
+    /// The overlay is told the start was not made, so it does not show a task the worker never got.
     fn refused_start() -> Sent {
         Sent::Refused(serde_json::json!({"dir":"event","type":"stopped","task":"user-1"}).to_string())
     }
@@ -1266,13 +1266,13 @@ mod tests {
                 assert!(["run_task", "drive", "stop", "set_mode"].contains(&kind), "{line} -> {kind}");
                 assert!(request.get("agreement").is_none() && request.get("ok").is_none(), "{line}");
             }
-            if let Some(command) = action.bridge_line() {
+            if let Some(command) = action.worker_line() {
                 let command: Value = serde_json::from_str(&command).unwrap();
                 let kind = command["type"].as_str().unwrap();
                 assert!(["step", "finish"].contains(&kind), "{line} -> {kind}");
                 assert!(command.get("agreement").is_none() && command.get("ok").is_none(), "{line}");
             }
-            assert!(action.overlay_request().is_some() != action.bridge_line().is_some(), "{line}");
+            assert!(action.overlay_request().is_some() != action.worker_line().is_some(), "{line}");
         }
         for line in [
             r#"{"type":"hands_ready","task":"t1","agreement":"a1","ok":true}"#,
@@ -1308,7 +1308,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn local_image_queries_never_reach_the_remote_retry_ui() {
         for kind in ["run_task", "begin"] {
@@ -1394,7 +1394,7 @@ mod tests {
             let action = parse_action(&input.to_string()).unwrap();
             assert!(matches!(action, RemoteAction::Step { .. }));
             assert!(action.overlay_request().is_none());
-            let command: Value = serde_json::from_str(&action.bridge_line().unwrap()).unwrap();
+            let command: Value = serde_json::from_str(&action.worker_line().unwrap()).unwrap();
             assert_eq!(command, expected);
         }
         input.as_object_mut().unwrap().remove("risky");
@@ -1406,20 +1406,20 @@ mod tests {
     }
 
     #[test]
-    fn a_step_and_a_finish_go_to_the_bridge_as_commands_and_nothing_else_does() {
+    fn a_step_and_a_finish_go_to_the_worker_as_commands_and_nothing_else_does() {
         let step = parse_action(r#"{"type":"step","task":"t1","id":"s1","title":"Look","code":"x()"}"#).unwrap();
-        let line: Value = serde_json::from_str(&step.bridge_line().unwrap()).unwrap();
+        let line: Value = serde_json::from_str(&step.worker_line().unwrap()).unwrap();
         assert_eq!(
             line,
             serde_json::json!({"dir":"command","type":"step","task":"t1","id":"s1","title":"Look","code":"x()"})
         );
         let finish = parse_action(r#"{"type":"finish","task":"t1","summary":"Sent"}"#).unwrap();
-        let line: Value = serde_json::from_str(&finish.bridge_line().unwrap()).unwrap();
+        let line: Value = serde_json::from_str(&finish.worker_line().unwrap()).unwrap();
         assert_eq!(
             line,
             serde_json::json!({"dir":"command","type":"finish","task":"t1","summary":"Sent"})
         );
-        assert_eq!(RemoteAction::Stop.bridge_line(), None);
+        assert_eq!(RemoteAction::Stop.worker_line(), None);
     }
 
     #[test]
@@ -1453,9 +1453,9 @@ mod tests {
     }
 
     #[test]
-    fn a_bridge_event_cannot_supply_a_client_decision() {
-        assert!(BridgeFrame::parse(r#"{"dir":"event","type":"clien\u0074_answer","decision":"allow"}"#).is_none());
-        assert!(BridgeFrame::parse(r#"{"dir":"event","type":"thinking"}"#).unwrap().ends_question());
+    fn a_worker_event_cannot_supply_a_client_decision() {
+        assert!(WorkerFrame::parse(r#"{"dir":"event","type":"clien\u0074_answer","decision":"allow"}"#).is_none());
+        assert!(WorkerFrame::parse(r#"{"dir":"event","type":"thinking"}"#).unwrap().ends_question());
     }
 
     #[test]
@@ -1754,7 +1754,7 @@ mod tests {
         assert!(hub.clients.lock().unwrap()[0].stream.nodelay().unwrap());
     }
 
-    /// Measure the desktop half in isolation. No overlay, bridge, model or real input.
+    /// Measure the desktop half in isolation. No overlay, worker, model or real input.
     #[test]
     #[ignore = "manual loopback latency measurement"]
     fn local_hub_timings() {

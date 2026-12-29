@@ -41,9 +41,7 @@ impl<F: Fn(String)> Engine<F> {
         if !self.sees_screen(task) || (task.drive() && data["app"] == desktop::WHOLE) {
             return Some(Err(NOT_HERE));
         }
-        let seen = self
-            .desktop
-            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+        let seen = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
         if kind == READ {
             let about = match seen.ask_screen() {
                 Ok(about) => self.scrubber.text(&about),

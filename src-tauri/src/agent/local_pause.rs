@@ -107,7 +107,7 @@ mod tests {
     fn synthetic() -> Bench {
         let (tx, events) = mpsc::channel();
         let sink = move |line: String| drop(tx.send(serde_json::from_str(&line).unwrap()));
-        let mut agent = Agent::new(|| panic!("must not spawn"), Arc::new(sink));
+        let mut agent = Agent::new(Arc::new(sink));
         let (sender, words) = mpsc::channel();
         let sender = Mutex::new(sender);
         agent.voice.open = Box::new(|_, _, _, _| panic!("the tray opens no connection"));
@@ -137,6 +137,7 @@ mod tests {
                 ],
             }),
             alive: Arc::new(true.into()),
+            #[cfg(not(windows))]
             listens: false,
         });
         *agent.admission.lock().unwrap() = Admission {

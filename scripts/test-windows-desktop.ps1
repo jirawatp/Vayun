@@ -22,13 +22,14 @@ $Modules = @(
     'desktop_driver::elements::uia::tests::'
     'desktop_driver::process::tests::'
     'native_agent::desktop::driver::background::tests::'
+    'native_agent::desktop::driver::background::with_a_driver_process::'
     'native_agent::desktop::driver::joined::'
     'native_agent::desktop::locator::area::tests::'
 )
 # Ignored everywhere else, because they need a real compositor. Other ignored tests need more than this and stay out.
 $Pictures = @(
     'desktop_driver::stream::win32::tests::the_real_display_gives_pictures_of_the_right_size'
-    'native_agent::desktop::driver::background::tests::a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected'
+    'native_agent::desktop::driver::background::with_a_driver_process::a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected'
 )
 # These depend on the programs that the runner's Windows has. Any other test that skips itself here is a failure.
 $MaySkip = @(
@@ -73,8 +74,8 @@ if (!$Program) {
     $Root = Split-Path -Parent $PSScriptRoot
     # generate_context! needs the folder, the tests never load it.
     $null = New-Item -ItemType Directory -Force (Join-Path $Root 'dist')
-    $Messages = cargo test --locked --manifest-path (Join-Path $Root 'src-tauri/Cargo.toml') --features native-runtime `
-        --lib --no-run --message-format=json-render-diagnostics
+    $Messages = cargo test --locked --manifest-path (Join-Path $Root 'src-tauri/Cargo.toml') --lib --no-run `
+        --message-format=json-render-diagnostics
     if ($LASTEXITCODE) { throw 'The tests did not build.' }
     $Built = foreach ($Line in $Messages) {
         $Message = $Line | ConvertFrom-Json -AsHashtable

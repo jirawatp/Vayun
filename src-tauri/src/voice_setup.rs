@@ -1,5 +1,5 @@
 //! What cloud voice needs before it can be turned on: the picked provider's key and its local speech files.
-//! Windows checks and downloads the models without starting an interpreter, including in a checkout.
+//! Windows checks and downloads the models in this program, macOS and Linux through the bridge.
 
 #[cfg(windows)]
 mod packaged;
@@ -8,26 +8,28 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{self, key_variable, KeyVault};
+use crate::keys::KeyVault;
+#[cfg(not(windows))]
+use crate::keys::{self, key_variable};
 use crate::settings::{Settings, VoiceSource};
 
-#[cfg(any(not(windows), all(test, not(feature = "native-runtime"))))]
+#[cfg(not(windows))]
 const MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 pub const NO_ANSWER: &str =
     "The agent's runtime did not answer. Reinstall Vayun, or run scripts/start.sh in a checkout.";
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub const NO_ANSWER: &str = "Could not locate the local speech model folder. Check your Windows profile.";
 
-#[cfg(not(all(windows, feature = "native-runtime", target_arch = "x86_64")))]
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 pub const CLOUD_UNAVAILABLE: &str = "Realtime cloud voice is not available in this build.";
-#[cfg(all(windows, feature = "native-runtime", target_arch = "x86_64"))]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub const CLOUD_UNAVAILABLE: &str =
     "This build supports Cloud voice with Gemini Live, OpenAI Realtime, OpenRouter and Qwen. Check voice setup in Settings.";
 
 /// Transport availability alone grants no permission to listen or use a key.
 pub fn cloud_available(source: VoiceSource) -> bool {
-    if cfg!(all(windows, feature = "native-runtime")) {
+    if cfg!(windows) {
         cfg!(target_arch = "x86_64")
             && matches!(source, VoiceSource::Gemini | VoiceSource::OpenAi | VoiceSource::OpenRouter | VoiceSource::Qwen)
     } else {
@@ -35,10 +37,10 @@ pub fn cloud_available(source: VoiceSource) -> bool {
     }
 }
 
-/// The compatibility bridge can check models without selecting a provider.
-/// Native cloud voice requires an explicit supported provider first.
+/// The bridge can check the models without a provider. On Windows cloud voice
+/// needs an explicit, supported one first.
 pub fn cloud_models(bridge_dir: &Path) -> Result<Models, String> {
-    if !cfg!(all(windows, feature = "native-runtime")) {
+    if !cfg!(windows) {
         models(bridge_dir)
     } else {
         Ok(Models {
@@ -48,10 +50,10 @@ pub fn cloud_models(bridge_dir: &Path) -> Result<Models, String> {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use packaged::cloud::key as provider_key;
 
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 pub(crate) fn provider_key(
     source: VoiceSource,
     settings: &Settings,
@@ -67,11 +69,11 @@ pub(crate) fn provider_on_open(
     shell: &dyn Fn(&str) -> Option<String>,
     vault: &dyn KeyVault,
 ) -> Result<Option<VoiceSource>, String> {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     {
         packaged::cloud::check_open(settings, shell, vault, || models(bridge_dir))
     }
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     {
         on_open(settings, shell, vault, || cloud_models(bridge_dir))
     }
@@ -94,6 +96,7 @@ pub fn in_use(settings: &Settings) -> VoiceSource {
 }
 
 /// Only a voice the person explicitly switched on can resume when the bar opens.
+#[cfg(not(windows))]
 fn starting(settings: &Settings, shell: &dyn Fn(&str) -> Option<String>, vault: &dyn KeyVault) -> Option<VoiceSource> {
     let source = in_use(settings);
     let starts = settings.voice_on == Some(true) && source != VoiceSource::Dictation;
@@ -102,6 +105,7 @@ fn starting(settings: &Settings, shell: &dyn Fn(&str) -> Option<String>, vault: 
 
 /// The cloud voice that starts when the person opens the bar (`starting`), with its key and the speech models there.
 /// Looking for the models takes a moment in which the person may pick another voice, so `settings` is read again after.
+#[cfg(not(windows))]
 pub fn on_open(
     settings: impl Fn() -> Settings,
     shell: &dyn Fn(&str) -> Option<String>,
@@ -127,6 +131,7 @@ fn recheck(
 }
 
 /// The variables of the voice in use for the bridge, where they were found; none in Private mode or Demo, which keep voice off.
+#[cfg(not(windows))]
 pub fn credentials(
     settings: &Settings,
     shell: &dyn Fn(&str) -> Option<String>,
@@ -144,7 +149,7 @@ pub fn credentials(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyState {
-    /// The bridge has it.
+    /// Voice may use it.
     Ready,
     /// It is on this computer, and the person has not said voice may use it.
     Found,
@@ -159,11 +164,12 @@ pub struct VoiceKey {
     pub variables: Vec<&'static str>,
     /// Demo runs no model, so cloud voice is off in it whatever key there is.
     pub demo: bool,
-    /// This build gets a task ready before the sentence ends. Settings offers it on Windows only when it is said here.
+    /// This app gets a task ready before the sentence ends. Settings offers it on Windows only when it is said here.
     #[serde(rename = "earlyStart")]
     pub early_start: bool,
 }
 
+#[cfg(not(windows))]
 pub fn key(
     source: VoiceSource,
     settings: &Settings,
@@ -190,7 +196,7 @@ fn key_status(source: VoiceSource, settings: &Settings, missing: Vec<&'static st
         state,
         variables,
         demo: settings.model.is_demo(),
-        early_start: cfg!(all(windows, feature = "native-runtime")),
+        early_start: cfg!(windows),
     }
 }
 
@@ -205,11 +211,11 @@ pub struct Models {
 /// The checklist can preview a provider before the person selects it. Every voice needs the same two models: one hears
 /// when speech starts and ends, the other one hears "stop" and "pause" without the cloud.
 pub fn models_for(bridge_dir: &Path, source: Option<VoiceSource>) -> Result<Models, String> {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if source.is_some_and(|voice| voice != VoiceSource::Dictation && !cloud_available(voice)) {
         return cloud_models(bridge_dir);
     }
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     let _ = source;
     models(bridge_dir)
 }
@@ -252,11 +258,11 @@ pub fn download_for(
     source: Option<VoiceSource>,
     on_progress: impl Fn(Progress),
 ) -> Result<(), String> {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if source.is_some_and(|voice| voice != VoiceSource::Dictation && !cloud_available(voice)) {
         return Err(CLOUD_UNAVAILABLE.into());
     }
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     let _ = source;
     download(bridge_dir, on_progress)
 }
@@ -295,9 +301,7 @@ pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(),
     ended.into_inner().unwrap()
 }
 
-#[cfg(any(not(windows), all(test, not(feature = "native-runtime"))))]
+#[cfg(not(windows))]
 fn command(bridge_dir: &Path, download: bool) -> std::process::Command {
-    let mut command = crate::backend::Invocation::voice_models(bridge_dir, download, cfg!(windows)).command();
-    crate::update::hide_console(&mut command);
-    command
+    crate::backend::Invocation::voice_models(bridge_dir, download).command()
 }

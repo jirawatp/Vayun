@@ -7,7 +7,7 @@ use super::frames::{Frame, FrameSink};
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 pub(crate) type SendLine = Arc<dyn Fn(&str) + Send + Sync>;
-/// The line that tells the bridge the microphone or speaker stopped: the device's own reason, and whether it was
+/// The line that tells the worker the microphone or speaker stopped: the device's own reason, and whether it was
 /// the microphone permission (only then does the panel point to System Settings).
 fn failed(reason: &str) -> String {
     let reason: String = reason.chars().take(300).collect();
@@ -37,7 +37,7 @@ type Packet = (u64, Vec<u8>);
 pub(super) type Output = Arc<Playback>;
 const MAX_PACKETS: usize = 32;
 
-/// The bridge never waits for space. The player releases the lock before waiting or scheduling audio.
+/// The worker never waits for space. The player releases the lock before waiting or scheduling audio.
 #[derive(Default)]
 pub(super) struct Playback {
     queue: Mutex<VecDeque<Packet>>,
@@ -107,12 +107,7 @@ impl Duplex {
     }
 
     /// Every later request gets a device that hears and plays nothing.
-    #[cfg(all(
-        test,
-        windows,
-        feature = "native-runtime",
-        any(feature = "qa-agent", not(feature = "qa-shell"))
-    ))]
+    #[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
     pub(crate) fn be_silent(&self) {
         let silent: Device = |_, _, _, stopped, _| {
             while !stopped.load(Ordering::Acquire) {
@@ -223,7 +218,7 @@ impl Stream {
         let generation = stream.generation.clone();
         let rx = stream.speaker.clone();
         std::thread::spawn(move || {
-            // Neither the real-time tap nor the playback loop can block on bridge stdin.
+            // Neither the real-time tap nor the playback loop can block on a worker that does not read.
             let (tx, frames) = mpsc::sync_channel::<Frame>(25);
             let overflow = Arc::new(AtomicBool::new(false));
             let full = overflow.clone();
@@ -286,7 +281,7 @@ mod tests {
         let send: SendLine = Arc::new(|_| panic!("no device or audio expected"));
         assert!(!device.requested_or_active());
         device.request();
-        device.receive(OFF, send.clone()); // A new bridge's greeting preserves the pending switch.
+        device.receive(OFF, send.clone()); // A new worker's greeting preserves the pending switch.
         assert!(device.requested_or_active());
         {
             // Simulate voice_ready's handover without starting capture or playback threads.
@@ -394,10 +389,5 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod replay {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../qa/replay/duplex_native.rs"));
-    }
-
-    #[cfg(windows)]
-    mod replay_windows {
-        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../qa/replay/duplex_windows.rs"));
     }
 }

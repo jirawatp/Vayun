@@ -114,7 +114,7 @@ fn agent(saved: &Settings) -> (Agent, mpsc::Receiver<String>) {
     };
     let (person, client, steps) = (choose.clone(), choose.clone(), choose);
     let sink = Arc::new(move |line| drop(tx.send(line)));
-    let agent = Agent::new(|| panic!("no process in this build"), sink)
+    let agent = Agent::new(sink)
         .with_overlay_route(move |command, pending| person(command, pending, &bar))
         .with_handoff_route(move |command| client(command, None, &handoff))
         .with_drive_route(move |call| steps(&Value::Null, None, &|ask| drive(ask, call)));
@@ -233,7 +233,7 @@ impl World {
                 RemoteAction::Step { id, .. } => {
                     self.hub.checks.lock().unwrap().step(&action);
                     self.steps.push((id.clone(), reply));
-                    self.agent.send_remote(&action.bridge_line().unwrap());
+                    self.agent.send_remote(&action.worker_line().unwrap());
                 }
                 RemoteAction::Vision(check) => {
                     // The model that decides gets the picture of the approved read, and says "the second".
@@ -241,7 +241,7 @@ impl World {
                     assert!(request.image.starts_with("iVBOR"));
                     reply.send(&check.result(2));
                 }
-                _ => self.agent.send_remote(&action.bridge_line().unwrap()),
+                _ => self.agent.send_remote(&action.worker_line().unwrap()),
             }
         }
     }

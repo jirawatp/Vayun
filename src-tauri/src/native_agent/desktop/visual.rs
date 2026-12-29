@@ -1,9 +1,11 @@
 //! Translate local OCR into one bounded observation. The compatibility header
 //! is for run_plan. A numbered row is a visible line, never an AX control.
 use super::{protocol::UNSUPPORTED, Result};
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 use crate::accessibility::Door;
-use crate::mcp_native::{visual_status, PIXELS, RECOGNIZED};
+use crate::mcp_native::visual_status;
+#[cfg(windows)]
+use crate::mcp_native::{PIXELS, RECOGNIZED};
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -108,7 +110,7 @@ impl Index {
 
 /// Says that the app itself told nothing, or was not asked, so that nobody
 /// takes these lines for its controls.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(super) fn noted(text: &str, door: Door) -> String {
     let source = if door.closed() { PIXELS } else { RECOGNIZED };
     text.replacen("\nTree: full", &format!("\n{source}\nTree: full"), 1)

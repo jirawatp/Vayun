@@ -80,9 +80,13 @@ class WindowsRunner(unittest.TestCase):
         self.assertIn("--test-threads=1", vision[0])
         self.assertTrue(all("--locked" in command for command in vision))
         self.assertIn("not live", commands["bridge"][0])
-        for command in commands["rust-native"]:
-            self.assertEqual(command[command.index("--features") + 1], "native-runtime")
-        self.assertIn("--test-threads=1", commands["rust-native"][0])
+
+    def test_the_windows_app_is_tested_as_it_ships_without_a_cargo_feature(self):
+        app = [command for command in test_windows.suites()["rust"] if "src-tauri/Cargo.toml" in command]
+        self.assertEqual([command[:2] for command in app], [["cargo", "test"], ["cargo", "clippy"]])
+        for command in app:
+            self.assertFalse({"--features", "--all-features", "--no-default-features", "-F"} & set(command))
+        self.assertIn("--tests", app[1])
 
     def test_low_headroom_stops_the_job_before_the_next_child(self):
         self.assertIsNone(test_windows.pressure(8192, 10000, 64000))

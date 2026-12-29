@@ -1,5 +1,5 @@
-//! A bridge reply identifies its step, not the task, socket or settings.
-//! Namespace the bridge id after revocation so that reusing even the same
+//! A worker's reply identifies its step, not the task, socket or settings.
+//! Namespace the worker id after revocation so that reusing even the same
 //! client task and step cannot claim an old reply, form or capture lease.
 use super::Settings;
 use std::collections::HashMap;
@@ -14,9 +14,9 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
         || before.sees_pixels_only() != after.sees_pixels_only()
 }
 
-// Without the bridge a conversation has a worker of its own. No task is chosen
+// On Windows a conversation has a worker of its own. No task is chosen
 // by these settings, so a change of them ends the conversation and no task.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn apart_from_voice(before: &Settings, after: &Settings) -> Settings {
     Settings {
         voice_on: before.voice_on, voice_source: before.voice_source,
@@ -28,7 +28,7 @@ fn apart_from_voice(before: &Settings, after: &Settings) -> Settings {
 // The same conditions fence an unclaimed request and revoke an admitted
 // worker. A change followed by a quick switch back still expires the claim.
 pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let after = &apart_from_voice(before, after);
     before.model != after.model || before.private_mode != after.private_mode
         // The consent named this server. A new address is a new recipient, and gets no key by an old approval.
@@ -43,9 +43,9 @@ pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
 }
 
 pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let after = &apart_from_voice(before, after);
-    planner_changed(before, after) || before.restarts_bridge(after)
+    planner_changed(before, after) || before.restarts_worker(after)
         || before.mcp_enabled != after.mcp_enabled
         || super::client_forms_enabled(before) != super::client_forms_enabled(after)
 }
@@ -53,7 +53,7 @@ pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
 /// A conversation keeps the provider, language and key it began with. Voice has
 /// a worker of its own, so a restart for the next task no longer ends it. It
 /// ends here, and only the person's own switch starts another one.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn voice_changed(before: &Settings, after: &Settings) -> bool {
     before.voice_source != after.voice_source || before.language != after.language
         || before.private_mode != after.private_mode || before.voice_approvals != after.voice_approvals
@@ -63,7 +63,7 @@ pub(super) fn voice_changed(before: &Settings, after: &Settings) -> bool {
 }
 
 /// Whether the voice in use was started with this key or address.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn voice_reads(settings: &Settings, variable: &str) -> bool {
     use crate::voice_setup::{in_use, needs};
     needs(in_use(settings)).contains(&variable)
@@ -127,20 +127,20 @@ pub(super) struct Step<T> {
 }
 
 impl<T> Step<T> {
-    pub fn id<'a>(&'a self, bridge: &'a str) -> &'a str {
-        self.original.as_deref().unwrap_or(bridge)
+    pub fn id<'a>(&'a self, worker: &'a str) -> &'a str {
+        self.original.as_deref().unwrap_or(worker)
     }
 
     /// Change only the top-level reply id. Never replace text in a screenshot
     /// or in a label. An unmodified id needs no extra parsing or allocation.
-    pub fn restore(&self, bridge: &str, line: &mut String) -> Option<()> {
+    pub fn restore(&self, worker: &str, line: &mut String) -> Option<()> {
         let Some(id) = &self.original else { return Some(()) };
         #[derive(serde::Deserialize)]
         struct Borrowed<'a> {
             id: &'a str,
         }
         let field = serde_json::from_str::<Borrowed<'_>>(line).ok()?.id;
-        if field != bridge {
+        if field != worker {
             return None;
         }
         let offset = field.as_ptr() as usize - line.as_ptr() as usize;
@@ -166,7 +166,7 @@ impl<T> Steps<T> {
 
     /// Keep a stable id within an epoch for the worker's duplicate check.
     /// Reserve the entire internal namespace even before the first change.
-    fn bridge_id(&self, id: &str) -> Option<String> {
+    fn worker_id(&self, id: &str) -> Option<String> {
         if !self.scoped && !id.starts_with("scope-") {
             return None;
         }
@@ -177,7 +177,7 @@ impl<T> Steps<T> {
 
     /// Outer None means a duplicate. Inner None keeps the original id.
     pub fn insert(&mut self, id: &str, origin: T) -> Option<Option<String>> {
-        let wire = self.bridge_id(id);
+        let wire = self.worker_id(id);
         let key = wire.as_deref().unwrap_or(id);
         if self.entries.contains_key(key) {
             return None;
@@ -238,12 +238,12 @@ mod tests {
         for (from, to) in [(&off, &on), (&on, &off)] {
             // Nothing changes in a build that cannot keep to pixels.
             let kept = crate::settings::KEEPS_TO_PIXELS;
-            assert_eq!(kept, cfg!(all(windows, feature = "native-runtime")));
+            assert_eq!(kept, cfg!(windows));
             assert_eq!(changed(from, to), kept);
             assert_eq!(planner_changed(from, to), kept);
             assert_eq!(handoff_changed(from, to), kept);
-            assert_eq!(from.restarts_bridge(to), kept);
-            assert!(!changed(from, from) && !planner_changed(from, from) && !from.restarts_bridge(from));
+            assert_eq!(from.restarts_worker(to), kept);
+            assert!(!changed(from, from) && !planner_changed(from, from) && !from.restarts_worker(from));
         }
     }
 
@@ -256,7 +256,7 @@ mod tests {
         assert!(!handoff_changed(&saved, &saved));
         for other in [
             Settings { model: crate::model_ref::ModelRef::parse("lmstudio/second").unwrap(), ..saved.clone() },
-            #[cfg(not(all(windows, feature = "native-runtime")))]
+            #[cfg(not(windows))]
             Settings { voice_approvals: !saved.voice_approvals, ..saved.clone() },
             Settings { mic_on: !saved.mic_on, ..saved.clone() },
             Settings { mcp_approvals: !saved.mcp_approvals, ..saved.clone() },
@@ -276,7 +276,7 @@ mod tests {
     }
 
     // The conversation ends with them, see `voice_changed`. The task goes on.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn voice_settings_end_no_task_and_everything_else_still_does() {
         use crate::settings::{TaskModel, VoiceSource};
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(starts, 1);
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_conversation_ends_with_what_it_was_started_with_and_with_nothing_else() {
         use crate::{language::Language, model_ref::ModelRef, settings::{VoicePictures, VoiceSource}};
@@ -373,7 +373,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_new_key_ends_only_the_conversation_that_reads_it() {
         use crate::settings::VoiceSource;

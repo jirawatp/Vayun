@@ -1,5 +1,5 @@
 //! "My language" in Settings: the language the person speaks and writes to Vayun in. Automatic, the default,
-//! leaves each model to guess as before. A picked language goes to the bridge as `language` on each request (the task
+//! leaves each model to guess as before. A picked language goes to the worker as `language` on each request (the task
 //! model is told to answer in it) and on the cloud voice switch (each voice's speech recognition is told it).
 
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ pub fn for_request(from_another_agent: bool, picked: Language) -> Language {
     }
 }
 
-/// The line for the bridge with the picked language on it: a request (`start`, `follow_up`) or cloud voice turned
+/// The line for the worker with the picked language on it: a request (`start`, `follow_up`) or cloud voice turned
 /// on. Any other line, or Automatic, goes as it came, and a `language` the page put on a line is never trusted: the
 /// core's own setting replaces it, or takes it away.
 pub fn with_language(line: String, language: Language) -> String {

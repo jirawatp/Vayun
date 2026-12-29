@@ -51,12 +51,9 @@ impl<F: Fn(String)> Engine<F> {
         if self.locator_fixture.is_some() {
             return Ok(Candidate::fixture(&request.app));
         }
-        Desktop::with_door(&self.invocation.cwd, Door::Closed).locator_candidate(
-            &request.app,
-            cancelled,
-            deadline,
-            |image| local::position(request, image, cancelled, deadline),
-        )
+        Desktop::with_door(Door::Closed).locator_candidate(&request.app, cancelled, deadline, |image| {
+            local::position(request, image, cancelled, deadline)
+        })
     }
 
     fn click_step(

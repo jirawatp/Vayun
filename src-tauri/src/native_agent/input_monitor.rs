@@ -99,7 +99,7 @@ fn pressed() -> Option<bool> {
 
 #[cfg(test)]
 pub(super) use tests::act;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(super) use tests::{hand_moves, move_after, wait};
 #[cfg(test)]
 use tests::{cursor, last_input, pressed};
@@ -252,7 +252,7 @@ pub(super) fn after_dispatch(success: bool) {
 
 /// The counter moved once more with our own click, which the caller has
 /// checked. Only for the counter that this click left, never after an interruption.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn echo(left: u32, now: u32) {
     if matches!(PHASE.get(), Phase::Armed(tick) if tick == left) {
         PHASE.set(Phase::Armed(now));
@@ -436,14 +436,14 @@ impl Monitor {
 }
 
 /// Lets a test of the driver client begin as an active task does.
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(super) fn arm_for_test() {
     arm(false);
     arm(true);
 }
 
 /// Lets a test of the driver client act as a task that no hands pause.
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(super) fn free_for_test(free: bool) {
     free::task(free);
 }
@@ -516,7 +516,7 @@ mod tests {
         arm(true);
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn an_echo_moves_only_the_counter_it_was_checked_against() {
         reset();
@@ -699,7 +699,7 @@ mod tests {
 
     #[test]
     fn local_handoff_disarms_while_asking_and_pauses_if_input_cannot_be_checked() {
-        let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+        let config = Invocation::offline(&[]);
         let mut monitor = Monitor::new(&config);
         let events = Mutex::new(Vec::new());
         let mut engine = Engine::new(config, |line| {
@@ -853,7 +853,7 @@ mod tests {
     fn input_during_offer_or_after_approval_revokes_the_step_before_dispatch() {
         for interrupt_at in ["confirm", "step"] {
             INPUT.set(Some(1));
-            let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+            let config = Invocation::offline(&[]);
             let mut monitor = Monitor::new(&config);
             let events = Mutex::new(Vec::new());
             let mut engine = Engine::new(config, |line| {
@@ -1013,7 +1013,7 @@ mod tests {
     #[test]
     fn switching_the_pause_off_and_on_never_ends_the_task_or_forgets_a_touch() {
         INPUT.set(Some(1));
-        let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+        let config = Invocation::offline(&[]);
         let mut monitor = Monitor::new(&config);
         let events = Mutex::new(Vec::new());
         let mut engine = Engine::new(config, |line| {

@@ -41,9 +41,10 @@ key and clicks nothing. It skips the welcome window. Open the panel from the tra
 
 Install the bridge with the `dev` and `live` extras. The tests use `websockets` for voice and
 the Python MCP SDK for the [test reference](bridge/tests/mcp_reference/). The desktop app
-serves MCP in Rust by default. Python still runs the task agent and the computer-use driver,
+serves MCP in Rust. On macOS and Linux Python still runs the task agent and the computer-use driver,
 which has its own internal MCP dependency. To refresh a development checkout, run
-`uv pip install --python bridge/.venv -e "bridge[dev,live]"`.
+`uv pip install --python bridge/.venv -e "bridge[dev,live]"`. The Windows app needs none of this. For the
+bridge and script tests in a Windows checkout, run `uv venv --python 3.12 bridge/.venv` first.
 
 Setup runs again at the next `scripts/start.sh` after a change raises `SETUP_VERSION` in it, such as a new driver
 patch: it applies the patches again and rebuilds the driver's native helper. On macOS you may then have to grant the
@@ -57,8 +58,8 @@ see [Windows setup .exe](docs/building.md#windows-setup-exe).
 On Windows, run `bridge\.venv\Scripts\python.exe scripts/test_windows.py` to run the non-live
 suites serially. The Windows job limits the runner and all its child processes together to 10% of
 CPU time, 1,920 MiB of committed memory and 32 processes at below-normal priority. It aborts if
-Windows cannot apply the limits. Append `ui`, `rust`, `rust-native`, `bridge` or `scripts` to run
-one suite. `rust-native` tests the build that ships on Windows.
+Windows cannot apply the limits. Append `ui`, `rust`, `bridge` or `scripts` to run
+one suite. `rust` tests the build that ships on Windows, which needs no Cargo feature.
 The runner checks memory before each command and every five seconds. It stops the job after 15 minutes
 per command, below 2 GiB of available RAM, below 3 GiB of commit headroom or at 85% system commit.
 Inspect the [local diagnostic counters](docs/privacy.md#windows-test-runner) if a suite stops early.
@@ -148,10 +149,11 @@ request. The guides are in English only.
 | Private mode: which apps the agent may use | `bridge/openskydive_bridge/scope.py` |
 | Models and providers | `bridge/openskydive_bridge/providers.json`, `model_config.py` |
 | The agents | `jiuwen_agent.py` (default), `real_agent.py` (classic, `VAYUN_AGENT=classic`), `fake_agent.py` (`--demo` and tests) |
+| The Windows app's agent, desktop driver and voice, with its own copy of the rows above on asking, pausing and Private mode | `src-tauri/src/native_agent/`, `src-tauri/src/desktop_driver/`, `src-tauri/src/native_voice/` |
 | The MCP server and command line | `src-tauri/src/mcp_native/`, `src-tauri/src/mcp_mode.rs` |
 | Keys kept out of text and logs | `bridge/openskydive_bridge/redact.py` |
 | The contract every part tests against | `protocol/fixtures.jsonl` |
-| Installers | `scripts/build-dmg.sh`, `scripts/build-exe.ps1`, `scripts/build-linux.sh`, `scripts/bundle-runtime.*` |
+| Installers | `scripts/build-dmg.sh`, `scripts/build-exe.ps1`, `scripts/build-linux.sh`, `scripts/bundle-runtime.sh` |
 | Logo and icons | `brand/`, then `scripts/export-icons.sh` |
 
 ## Rules
@@ -188,6 +190,8 @@ deleting, paying, buying, publishing.
    German *zahlen* and Russian *перевести*.
 3. Add cases to `bridge/tests/test_risky_elsewhere.py`: titles and labels that must ask, and harmless ones that
    must not.
+4. Do the same for the Windows app, which has its own lists: `src-tauri/src/native_agent/commitment.rs`, and
+   `commitment/label.rs` for the words in a button's label. Their tests are in the same files.
 
 [#41](https://github.com/jirawatp/Vayun/pull/41) added Russian this way. Say on
 [#83](https://github.com/jirawatp/Vayun/issues/83) which language you are taking.

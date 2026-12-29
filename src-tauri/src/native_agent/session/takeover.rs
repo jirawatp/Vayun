@@ -324,7 +324,7 @@ impl<F: Fn(String)> Engine<F> {
             .takeover
             .other
             .take()
-            .unwrap_or_else(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            .unwrap_or_else(|| Desktop::with_door(self.door));
         self.takeover.other = self.desktop.replace(next);
         if let (Some(now), Some(other)) = (&mut self.desktop, &mut self.takeover.other) {
             now.invalidate();
@@ -336,5 +336,5 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests;
