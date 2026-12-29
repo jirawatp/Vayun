@@ -47,7 +47,7 @@ If a read proceeds without a question naming the app, data type and local addres
 
 ## On Windows x64
 
-The app without Python keeps the same limits, with these differences.
+The Windows app keeps the same limits, with these differences.
 
 * The model asks with one JSON call, for example
   `{"action":{"version":1,"kind":"read","app":"Notepad","view":"tree"}}`. Anything else is refused and never asked.

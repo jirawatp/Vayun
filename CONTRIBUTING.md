@@ -41,9 +41,10 @@ key and clicks nothing. It skips the welcome window. Open the panel from the tra
 
 Install the bridge with the `dev` and `live` extras. The tests use `websockets` for voice and
 the Python MCP SDK for the [test reference](bridge/tests/mcp_reference/). The desktop app
-serves MCP in Rust by default. Python still runs the task agent and the computer-use driver,
+serves MCP in Rust. On macOS and Linux Python still runs the task agent and the computer-use driver,
 which has its own internal MCP dependency. To refresh a development checkout, run
-`uv pip install --python bridge/.venv -e "bridge[dev,live]"`.
+`uv pip install --python bridge/.venv -e "bridge[dev,live]"`. The Windows app needs none of this. For the
+bridge and script tests in a Windows checkout, run `uv venv --python 3.12 bridge/.venv` first.
 
 Setup runs again at the next `scripts/start.sh` after a change raises `SETUP_VERSION` in it, such as a new driver
 patch: it applies the patches again and rebuilds the driver's native helper. On macOS you may then have to grant the

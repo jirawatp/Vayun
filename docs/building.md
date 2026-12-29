@@ -93,8 +93,7 @@ After reviewing the local release build, add `--run` to the final command for
 one offline `--check-demo` run. It requires byte equality with the local
 build. A Windows job limits it to the checker and one Demo process. It checks
 the synthetic confirmations, skipped steps, a stale answer and stop. It never
-opens a window. The old ignored `portable_demo` Rust integration test is
-for archived CPython previews only.
+opens a window.
 
 Keep the directory together. Open `vayun.exe` or `Start-Vayun-Demo.cmd`.
 Use the tray or Ctrl+Shift+Space and enter a made-up request. If another app

@@ -8,7 +8,7 @@ can propose a checked plan after reading a foreground image. Vayun asks
 for each action and verification locally. For background tasks, see the
 [separate Drive and bar controls](rust-migration.md#directed-background-input-on-windows).
 
-The compatibility worker uses the jiuwen agent (v2), assembled on openJiuwen's `DeepAgent` with the
+On macOS and Linux the bridge uses the jiuwen agent (v2), assembled on openJiuwen's `DeepAgent` with the
 computer-use driver's tools. Nothing needs to be set for it. The agent Vayun used before it (v1, the
 classic agent) is still there as an option: see [The classic agent (v1)](#the-classic-agent-v1).
 
@@ -62,10 +62,9 @@ exceed the endpoint's limit. If the error persists, start a new task or check th
 
 ## The classic agent (v1)
 
-The following describes the compatibility release. In the isolated
-Windows Rust development package, [Classic on the bar](rust-migration.md#private-visual-tasks-and-classic-on-windows)
-supports a smaller local profile. It asks for a fresh task after a change
-and does not run Python.
+The following describes macOS and Linux. In the Windows app,
+[Classic on the bar](rust-migration.md#private-visual-tasks-and-classic-on-windows) supports a smaller local
+profile. It asks for a fresh task after a change.
 
 v1 is the agent computer-use ships, `ComputerUseAgent`, which Vayun ran until v2 replaced it. It has
 `computer_use` alone (no `run_plan`, `locate` or `watch_and_click`), the same model settings, keys, modes, Private
@@ -103,7 +102,7 @@ It can keep a run log on this computer, one JSONL file per run, kept 7 days (at 
 `VAYUN_RUN_LOGS` names a folder for it when Vayun starts. The log holds timings,
 step kinds, the model's id, token counts and generation ids, not your task, window titles, trees or code; typed text only by its length. From a
 checkout, `uv run scripts/run-times.py` prints where the latest runs spent their time (preparing, the
-model, the driver and each plan step), per run and as medians. The native Windows build writes the same kind of
+model, the driver and each plan step), per run and as medians. The Windows app writes the same kind of
 file; [what differs](rust-migration.md#timing-logs-on-windows).
 
 The agent lists the running apps once before a task's first step, and again when an app quit or restarted
