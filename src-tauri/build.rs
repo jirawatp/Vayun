@@ -58,8 +58,17 @@ fn prepare_mcp() {
 /// its first list or picture, most of them never. What it needs to stop, to let
 /// go of a key or button or to see the lock screen loads at the start.
 /// ws2_32 stays out: finding `WSAGetLastError` late could change the error.
-const LATER: [&str; 9] =
-    ["coremessaging", "crypt32", "d3d11", "msimg32", "shell32", "shlwapi", "userenv", "version", "winhttp"];
+const LATER: [&str; 9] = [
+    "coremessaging",
+    "crypt32",
+    "d3d11",
+    "msimg32",
+    "shell32",
+    "shlwapi",
+    "userenv",
+    "version",
+    "winhttp",
+];
 
 fn delay(program: &str, libraries: &[&str]) {
     println!("cargo:rustc-link-arg-bin={program}=delayimp.lib");
