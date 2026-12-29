@@ -20,7 +20,9 @@ impl Planner {
             return Err(STOPPED);
         }
         if self.lists() {
-            return self.verify_listed(feedback, remaining);
+            let read = self.verify_listed(feedback, remaining)?;
+            self.held.begun = None;
+            return Ok(read);
         }
         if !self.sees() {
             return Err(LOCAL);
@@ -66,6 +68,8 @@ impl Planner {
         }
         self.conversation.check(&read, remaining)?;
         self.remaining = remaining - 1;
+        // The step is over. What becomes of this read says nothing about it: an edit that ran stays counted.
+        self.held.begun = None;
         Ok(read)
     }
 }

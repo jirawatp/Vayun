@@ -1075,7 +1075,8 @@ with the picture of the approved read and the same focus inside it. If the
 person holds a mouse button over it, brought it forward, or changed its focus
 or picture, nothing is sent. The task reads the window again and asks for the
 step again. After four such refusals it ends and gives the reason. An edit
-that never began does not count towards the edits of the task.
+that never began does not count towards the edits of the task. One that ran
+does, also if the look at its effect fails.
 
 The driver works as before and reports the person's own activity in its
 receipt. In such a task that part is accepted when the driver saw input of the
