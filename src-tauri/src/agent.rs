@@ -110,6 +110,7 @@ impl Worker {
             if crate::native_agent::background_drive::valid_handoff(&kind_of(config)))
     }
 
+    #[cfg(all(windows, feature = "native-runtime"))]
     fn background_bar(&self) -> bool {
         matches!(self, Self::UiLocal(config)
             if crate::native_agent::background_drive::bar(&kind_of(config)))

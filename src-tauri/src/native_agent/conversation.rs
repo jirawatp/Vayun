@@ -195,7 +195,7 @@ impl Seat {
     }
 
     /// As the Agent does when the page names the stopped task.
-    #[cfg(test)]
+    #[cfg(all(test, windows, feature = "native-runtime"))]
     pub(super) fn renamed(&self, before: &str, task: &str) {
         rename(&self.shelf, before, task);
     }
