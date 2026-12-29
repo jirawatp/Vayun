@@ -3,6 +3,8 @@
   plan                                       what would run and for how long. Touches nothing.
   run --build NAME=FOLDER --build NAME=FOLDER --out FOLDER
                                              reference first, then the end build. Writes NAME.json for each.
+  run --itself --build NAME=FOLDER --out FOLDER
+                                             one build in both places, to see how far the same program measures apart.
   compare REFERENCE.json END.json            a verdict for every metric of every workload.
   summary REFERENCE.json END.json            the same for a reader: what was measured, before, after, better or not.
 
@@ -29,6 +31,7 @@ BLOCKS = 5
 # The slowest launches of a computer come right after another one: scanners and caches are still busy with it.
 GAP_S = 31
 RUN_LIMIT_S = 600
+NOTABLE = 0.05  # Two runs of one program that differ by less are not worth a line.
 LARGEST = 200  # Files a report names with their size. The rest is one sum.
 WATCH_S = 5  # As often as the other Windows test runners look at the memory of the computer.
 # Everything that decides what is measured. Two reports with another version of any of these are not comparable.
@@ -126,9 +129,9 @@ def package(sizes, private):
     return dict(largest=listed, others=[len(sizes) - len(largest), sum(sizes.values()) - sum(size for _, size in listed)])
 
 
-def fresh(build, role, machine, private=()):
+def fresh(build, role, machine, private=(), itself=False):
     return dict(format=rules.FORMAT, kit=rules.KIT_NAME, role=role, label=build.label, identity=build.identity,
-                protocol=protocol(), machine=machine, workloads={}, no_counterpart={}, interrupted=[],
+                itself=itself, protocol=protocol(), machine=machine, workloads={}, no_counterpart={}, interrupted=[],
                 package=package(build.sizes, private))
 
 
@@ -147,16 +150,17 @@ def save(out, reports, private):
         pending.replace(out / f"{report['label']}.json")
 
 
-def prepare(out, builds, names, machine, private=()):
+def prepare(out, builds, names, machine, private=(), itself=False):
     """New reports, or the earlier ones of the same builds, kit and computer, to add workloads to."""
-    reports = [fresh(build, role, machine, private) for build, role in zip(builds, ("reference", "end"))]
+    reports = [fresh(build, role, machine, private, itself) for build, role in zip(builds, ("reference", "end"))]
     for n, report in enumerate(reports):
         path = out / f"{report['label']}.json"
         if not path.exists():
             continue
         try:
             earlier = load(path)
-            same = all(earlier[key] == report[key] for key in ("format", "kit", "role", "identity", "protocol", "machine"))
+            same = all(earlier[key] == report[key]
+                       for key in ("format", "kit", "role", "itself", "identity", "protocol", "machine"))
         except (ValueError, KeyError, TypeError, OSError):
             same = False
         if not same:
@@ -235,6 +239,8 @@ async def one(kind, build, host, pacer, measure):
 def run(args, names):
     if not __debug__:
         raise SystemExit("Run without -O: the scripted app checks every message with an assertion")
+    if args.itself and len(args.build) != 1:
+        raise SystemExit("Give one build with --itself. It takes both places")
     if not 1 <= len(args.build) <= 2:
         raise SystemExit("Give the reference build first and then the end build. One build alone is only a trial")
     if not (find_spec("mcp") and find_spec("PIL")):
@@ -244,7 +250,9 @@ def run(args, names):
         raise SystemExit("The folder above --out does not exist")
     builds = [open_build(text) for text in args.build]
     if len({build.label for build in builds}) != len(builds) or len({b.identity["digest"] for b in builds}) != len(builds):
-        raise SystemExit("Give two different builds with two different names")
+        raise SystemExit("Give two different builds with two different names. For one build in both places use --itself")
+    if args.itself:
+        builds.append(builds[0]._replace(label=f"{builds[0].label[:26]}-again"))
     from phase_windows import Host
 
     host = Host()
@@ -252,7 +260,7 @@ def run(args, names):
     from profile_mcp_calls import Pacer
 
     args.out.mkdir(exist_ok=True)
-    reports = prepare(args.out, builds, names, host.machine(), host.private())
+    reports = prepare(args.out, builds, names, host.machine(), host.private(), args.itself)
     try:
         rules.check_private(reports, host.private())  # Found out later, this would cost the measurement.
     except ValueError:
@@ -303,6 +311,29 @@ def report_result(result, every):
         counts[item["verdict"]] = counts.get(item["verdict"], 0) + 1
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.items()))
     report_open(result)
+
+
+def report_noise(result, every):
+    rows = rules.noise(result)
+    print("One build in both places. Any difference is the computer, not a build. A gain below the last column cannot be "
+          "shown on it.\n")
+    print(f"{'workload':<13} {'metric':<20} {'':<7} {'usual value':>14} {'measured apart':>16} {'of the value':>13}")
+    for item in rows:
+        share = item["off"] / abs(item["value"]) if item["value"] else None
+        if every or item["apart"] or share is None or share > NOTABLE:
+            print(f"{item['workload']:<13} {item['metric']:<20} {item['statistic']:<7} {shown(item['value']):>14} "
+                  f"{shown(item['off']):>16} {'-' if share is None else format(share, '.1%'):>13}"
+                  f"{'  a false difference' if item['apart'] else ''}")
+    apart = sum(item["apart"] for item in rows)
+    print(f"\n{len(rows)} rows. {apart} show a difference that is not there. Up to one row in twenty does that by chance."
+          f"{'' if every else f' Rows below {NOTABLE:.0%} are left out.'}")
+    if missing := [item for item in result["rows"] if item["verdict"] == rules.MISSING]:
+        print(f"{len(missing)} rows have no value: "
+              + ", ".join(sorted({f"{item['workload']} {item['metric']}" for item in missing})[:12]))
+    if failed := [item for item in result["rows"] if item["metric"] in rules.TOPICS["Must stay at zero"] and item["end"]]:
+        print("Failed runs, processes left behind or outside connections in: "
+              + ", ".join(sorted({item["workload"] for item in failed})))
+    print("This is no verdict about any build.")
 
 
 def report_open(result):
@@ -374,7 +405,10 @@ def read_reports(args, show):
         print(f"Not comparable: a report is missing or not complete ({type(error).__name__})", file=sys.stderr)
         return 2
     try:
-        show(result)
+        if result["verdict"] == "itself":
+            report_noise(result, getattr(args, "all", False))
+        else:
+            show(result)
     except OSError as error:
         print(f"The verdict is not shown or not saved. --json needs a new file ({type(error).__name__})", file=sys.stderr)
         return 2
@@ -405,6 +439,8 @@ def main(argv=None):
         if name == "run":
             command.add_argument("--build", action="append", default=[], metavar="NAME=FOLDER")
             command.add_argument("--out", type=Path, required=True)
+            command.add_argument("--itself", action="store_true",
+                                 help="measure the one build given in both places, for the noise of this computer")
     for name in ("compare", "summary"):
         command = commands.add_parser(name)
         command.add_argument("reference", type=Path)

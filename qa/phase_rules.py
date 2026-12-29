@@ -290,7 +290,9 @@ def compare(reference, end):
         need(isinstance(report, dict) and report.get("format") == FORMAT and report.get("kit") == KIT_NAME,
              "Not a report of this kit")
     need((reference["role"], end["role"]) == ("reference", "end"), "Give the reference report first, then the end report")
-    need(reference["identity"]["digest"] != end["identity"]["digest"], "Both reports are of the same build")
+    itself = [report.get("itself", False) for report in (reference, end)]
+    need(itself[0] is itself[1], "Only one report is of a build against itself")
+    need((reference["identity"]["digest"] == end["identity"]["digest"]) is itself[0], "Both reports are of the same build")
     for key in ("protocol", "machine"):
         need(reference[key] == end[key], f"The two reports differ in their {key}")
     stopped = _interrupted(reference, end)
@@ -335,7 +337,7 @@ def compare(reference, end):
     verdicts = {item["verdict"] for item in rows}
     overall = FAIL if FAIL in verdicts else PASS if verdicts == {PASS} else "blocked"
     skipped = {**reference["no_counterpart"], **end["no_counterpart"]}
-    return dict(verdict=overall, rows=rows, no_counterpart=skipped, interrupted=stopped, uncovered=list(UNCOVERED),
+    return dict(verdict="itself" if itself[0] else overall, rows=rows, no_counterpart=skipped, interrupted=stopped, uncovered=list(UNCOVERED),
                 package=_package(reference, end))
 
 
@@ -345,6 +347,16 @@ def _package(*reports):
     others = [report.get("package", {}).get("others") for report in reports]
     names = sorted(listed[0].keys() | listed[1].keys(), key=lambda name: -max(part.get(name, 0) for part in listed))
     return dict(files=[[name, *(part.get(name) for part in listed)] for name in names], others=others)
+
+
+def noise(result):
+    """For a build against itself: how far apart the same program measures, per row. A smaller gain cannot be shown.
+
+    `apart` marks a range without zero. There is no real difference, so the computer or the kit made this one.
+    """
+    return [dict(workload=item["workload"], metric=item["metric"], statistic=item["statistic"], value=item["reference"],
+                 off=max(map(abs, item["interval"])), apart=not item["interval"][0] <= 0 <= item["interval"][1])
+            for item in result["rows"] if item["interval"] and item["workload"] != "installation"]
 
 
 ANSWERS = {PASS: "yes", FAIL: "NO, WORSE", EQUAL: "no, the same", INCONCLUSIVE: "not shown, measure more",

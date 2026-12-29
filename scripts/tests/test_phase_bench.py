@@ -312,11 +312,11 @@ class Run(unittest.TestCase):
             (self.folder / name).mkdir()
             (self.folder / name / "vayun.exe").write_text(name, encoding="utf8")
 
-    def run_kit(self, *labels):
+    def run_kit(self, *labels, more=()):
         async def measure(*args, **more):
             return dict(net_remote=0, leftover=0)
 
-        argv = ["run", "--out", str(self.folder / "out"), "--only", "worker", "--blocks", "1"]
+        argv = ["run", "--out", str(self.folder / "out"), "--only", "worker", "--blocks", "1", *more]
         for label, name in zip(labels, ("before", "after")):
             argv += ["--build", f"{label}={self.folder / name}"]
         with (patch.object(kit, "find_spec", return_value=True), patch.object(kit, "Gap"), redirect_stdout(io.StringIO()),
@@ -330,6 +330,17 @@ class Run(unittest.TestCase):
         self.assertEqual([report["role"] for report in reports], ["reference", "end"])
         self.assertEqual([len(report["workloads"]["worker"]["runs"]) for report in reports], [2, 2])
         self.assertEqual(rules.compare(*reports)["verdict"], "blocked")
+
+    def test_one_build_can_take_both_places_and_says_so(self):
+        self.assertEqual(self.run_kit("before", more=["--itself"]), 0)
+        reports = [json.loads((self.folder / f"out/{name}.json").read_text(encoding="utf8"))
+                   for name in ("before", "before-again")]
+        self.assertEqual([(report["role"], report["itself"]) for report in reports], [("reference", True), ("end", True)])
+        self.assertEqual(rules.compare(*reports)["verdict"], "itself")
+        with self.assertRaisesRegex(SystemExit, "one build with --itself"):
+            self.run_kit("before", "after", more=["--itself"])
+        with self.assertRaisesRegex(SystemExit, "another build"):  # A later evening without the switch.
+            self.run_kit("before", "after")
 
     def test_a_build_named_after_the_person_is_refused_before_anything_runs(self):
         with self.assertRaisesRegex(SystemExit, "without the name"):
@@ -381,6 +392,19 @@ class Verdict(unittest.TestCase):
         blocked["workloads"]["worker"]["runs"][0]["metrics"]["gpu_memory_peak"] = None
         self.assertEqual(self.compare(report("reference"), blocked), 2)
         self.assertRegex(self.text.getvalue(), r"worker +gpu_memory_peak .* missing")
+
+    def test_a_build_against_itself_prints_its_noise_and_never_a_verdict(self):
+        pair = report("reference"), report("end")
+        for side in pair:
+            side.update(itself=True)
+            side["identity"]["digest"] = "one"
+        for run in pair[1]["workloads"]["worker"]["runs"]:
+            run["metrics"]["handles_idle"] = 50
+        for command in ("compare", "summary"):
+            self.assertEqual(self.compare(*pair, command=command), 2)
+            self.assertRegex(self.text.getvalue(), r"worker +handles_idle +value +100\S* +50\S* +50\.\d% +a false difference")
+            self.assertIn("1 show a difference that is not there", self.text.getvalue())
+            self.assertNotIn("passed", self.text.getvalue())
 
     def test_the_summary_says_better_or_not_for_a_reader_and_keeps_the_open_points(self):
         end = report("end", 0.9)

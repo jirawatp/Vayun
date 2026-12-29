@@ -292,6 +292,42 @@ class Compare(unittest.TestCase):
                 self.compare()
 
 
+class Itself(unittest.TestCase):
+    """One build in both places."""
+
+    def setUp(self):
+        self.pair = report("reference"), report("end")
+        for side in self.pair:
+            side.update(itself=True)
+            side["identity"].update(digest="one", bytes=1000)
+
+    def test_it_never_becomes_a_verdict_however_good_it_looks(self):
+        for run in self.pair[1]["workloads"]["worker"]["runs"]:
+            run["metrics"]["handles_idle"] = 1.0
+        result = rules.compare(*self.pair)
+        self.assertEqual(result["verdict"], "itself")
+        apart = {item["metric"] for item in rules.noise(result) if item["apart"]}
+        self.assertEqual(apart, {"handles_idle"})
+
+    def test_the_noise_is_the_far_end_of_the_range(self):
+        for at, side in enumerate(self.pair):
+            for run in side["workloads"]["worker"]["runs"]:
+                run["metrics"].update(threads_idle=7, handles_idle=100 + (-3 if run["block"] % 2 else 5) * (at or -1))
+        noise = {(item["workload"], item["metric"]): item for item in rules.noise(rules.compare(*self.pair))}
+        self.assertEqual(noise["worker", "threads_idle"], dict(workload="worker", metric="threads_idle", statistic="value",
+                                                               value=7, off=0, apart=False))
+        self.assertEqual(noise["worker", "handles_idle"]["off"], 10)
+
+    def test_it_is_refused_for_two_builds_and_two_equal_builds_without_it(self):
+        self.pair[1]["identity"]["digest"] = "other"
+        with self.assertRaises(rules.NotComparable):
+            rules.compare(*self.pair)
+        self.pair[1]["identity"]["digest"] = "one"
+        self.pair[1]["itself"] = False
+        with self.assertRaises(rules.NotComparable):
+            rules.compare(*self.pair)
+
+
 class Summary(unittest.TestCase):
     def lines(self, **metrics):
         reference, end = report("reference"), report("end", 0.5)
