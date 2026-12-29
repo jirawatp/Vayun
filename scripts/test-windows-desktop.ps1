@@ -73,8 +73,8 @@ if (!$Program) {
     $Root = Split-Path -Parent $PSScriptRoot
     # generate_context! needs the folder, the tests never load it.
     $null = New-Item -ItemType Directory -Force (Join-Path $Root 'dist')
-    $Messages = cargo test --locked --manifest-path (Join-Path $Root 'src-tauri/Cargo.toml') --features native-runtime `
-        --lib --no-run --message-format=json-render-diagnostics
+    $Messages = cargo test --locked --manifest-path (Join-Path $Root 'src-tauri/Cargo.toml') --lib --no-run `
+        --message-format=json-render-diagnostics
     if ($LASTEXITCODE) { throw 'The tests did not build.' }
     $Built = foreach ($Line in $Messages) {
         $Message = $Line | ConvertFrom-Json -AsHashtable

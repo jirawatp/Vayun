@@ -48,9 +48,10 @@ function Get-VayunCargoNoticeMetadata([string]$Root, [switch]$NativeRuntime) {
         $Process.StartInfo.WorkingDirectory = $Root
         $Process.StartInfo.Arguments = 'metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml'
         if ($NativeRuntime) {
-            # Include optional desktop dependencies and the standalone launcher
-            # in one offline graph. The portable Demo keeps its original graph.
-            $Process.StartInfo.Arguments += ' --features native-runtime,tauri/custom-protocol,mcp-launcher'
+            # The app and the standalone launcher in one offline graph. The
+            # target alone selects the crates of the agent and the voice, so
+            # the portable Demo lists them too.
+            $Process.StartInfo.Arguments += ' --features tauri/custom-protocol,mcp-launcher'
         }
         $Process.StartInfo.UseShellExecute = $false
         $Process.StartInfo.CreateNoWindow = $true
@@ -120,15 +121,15 @@ function Get-VayunRustNoticePackages([string]$Root, $Overrides, [switch]$NativeR
         if ($Packages.ContainsKey($Member) -and $Packages[$Member]['manifest_path'] -eq $Manifest) {
             $Found = $true
             if ($NativeRuntime) {
-                $Features = $Nodes[$Member]['features']
-                if ('native-runtime' -cnotin $Features -or 'native-drive' -cnotin $Features -or 'mcp-launcher' -cnotin $Features) {
-                    throw 'Missing native runtime features in the Cargo notice graph.'
+                if ('mcp-launcher' -cnotin $Nodes[$Member]['features']) {
+                    throw 'Missing the MCP launcher in the Cargo notice graph.'
                 }
             }
         }
         $Pending.Push($Member)
     }
     if (!$Found) { throw 'Cargo metadata does not describe the desktop manifest.' }
+    $Linked = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     while ($Pending.Count) {
         $Id = $Pending.Pop()
         if (!$Seen.Add($Id)) { continue }
@@ -150,7 +151,15 @@ function Get-VayunRustNoticePackages([string]$Root, $Overrides, [switch]$NativeR
             [IO.Path]::GetFileName($Path) -cne 'Cargo.toml' -or ![IO.File]::Exists($Path)) {
             throw "Missing crate manifest for $Id"
         }
+        [void]$Linked.Add([string]$Package['name'])
         New-VayunNoticePackage $Package ([IO.Path]::GetDirectoryName($Path)) $Package['authors'] $Overrides $Package['license_file']
+    }
+    # A graph for another system, or one read before these crates were linked,
+    # would leave out the licences of what they bring.
+    if ($NativeRuntime) {
+        foreach ($Name in 'vayun-realtime', 'vayun-speech', 'vayun-vision', 'vayun-voice-session') {
+            if (!$Linked.Contains($Name)) { throw "Missing $Name in the Cargo notice graph." }
+        }
     }
 }
 
@@ -355,7 +364,7 @@ function Write-VayunNativeNotices {
     $LibraryText = ''
     if ($ForRuntime) {
         . (Join-Path $PSScriptRoot 'windows-native-library-notices.ps1')
-        $LibraryText = Get-VayunNativeLibraryNotices $Root $RuntimeAssets $Crates $Adapted
+        $LibraryText = Get-VayunNativeLibraryNotices $Root $RuntimeAssets $Adapted
     }
     $Text = New-VayunNativeNoticeText $Root $Crates $Npm $Adapted $LibraryText
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($OutFile))

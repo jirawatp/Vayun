@@ -3,7 +3,8 @@
 ; In-place updates copy new files over the old installation, and neither an in-app update nor a silent install runs the
 ; old uninstaller. Earlier versions carried an embedded Python and a C# desktop driver, so the update removes them:
 ; bridge\runtime as a whole, with any package a person added to it, such as PyTorch (docs/privacy.md says so), and
-; everywhere else only files Vayun shipped, by name, and folders left empty.
+; everywhere else only files Vayun shipped, by name, and folders left empty. Two libraries that the Python worker loaded
+; go the same way.
 ; This runs after the running app was closed. A file still in use stays until the next update. Do not ask for a restart.
 
 !include LogicLib.nsh
@@ -64,7 +65,10 @@ FunctionEnd
   RMDir "$INSTDIR\bridge\windows-driver\os_adapter"
   RMDir "$INSTDIR\bridge\windows-driver"
   RMDir "$INSTDIR\bridge\screen-stream-win"
-  ; Vayun's own Python modules, by name. The provider list and two libraries in this folder are current files.
+  ; The two libraries of the Python worker. vayun.exe has their code itself.
+  Delete "$INSTDIR\bridge\openskydive_bridge\vayun_speech.dll"
+  Delete "$INSTDIR\bridge\openskydive_bridge\vayun_vision.dll"
+  ; Vayun's own Python modules, by name. The provider list in this folder is a current file.
   Delete "$INSTDIR\bridge\openskydive_bridge\__init__.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\__main__.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\agent_choice.py"
@@ -195,7 +199,7 @@ FunctionEnd
 ; runs the uninstaller without /UPDATE, so EBWebView goes then too; the app keeps nothing in web storage, so only the
 ; webview's cache is lost.
 ;
-; It also removes bridge\runtime, if files in use kept a part of it through the last update.
+; It also removes bridge\runtime and the two libraries, if a file in use kept a part of them through the last update.
 ;
 ; What stays, as docs/privacy.md and docs/local-model.md say: the run logs in %APPDATA%\<bundle id> and the local
 ; model's files in the Hugging Face cache.
@@ -203,6 +207,9 @@ FunctionEnd
   ${If} $UpdateMode <> 1
     Push "$INSTDIR\bridge\runtime"
     Call un.VayunRemoveTree
+    Delete "$INSTDIR\bridge\openskydive_bridge\vayun_speech.dll"
+    Delete "$INSTDIR\bridge\openskydive_bridge\vayun_vision.dll"
+    RMDir "$INSTDIR\bridge\openskydive_bridge"
     RMDir "$INSTDIR\bridge"
     RMDir "$INSTDIR"
     SetShellVarContext current

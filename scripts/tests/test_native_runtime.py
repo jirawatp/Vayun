@@ -39,7 +39,7 @@ def resources():
     # Reconstruct the mapping independently from the shipping resource lists.
     provider = "bridge/openskydive_bridge/providers.json"
     result = {provider: provider}
-    for group in ("licenses", "mcp-win", "speech-libs-win", "speech-win", "vision-win"):
+    for group in ("licenses", "mcp-win", "speech-libs-win"):
         for source, dest in config(f"tauri.{group}.conf.json")["bundle"]["resources"].items():
             if dest in result or not source.startswith("../"):
                 raise ValueError("Duplicate resource or unexpected source")
@@ -65,7 +65,7 @@ class NativeRuntime(unittest.TestCase):
     def test_exact_allowlist_and_no_interpreter_or_python_extensions(self):
         entries = SCRIPT.split("$Resources = [ordered]@{\n", 1)[1].split("\n}", 1)[0].splitlines()
         pairs = [re.fullmatch(r"    '([^']+)' = '([^']+)'", line).groups() for line in entries]
-        self.assertEqual(len(pairs), 9)
+        self.assertEqual(len(pairs), 7)
         self.assertEqual(dict(pairs), resources())
         for dest, source in pairs:
             for path in (dest, source):
@@ -76,12 +76,12 @@ class NativeRuntime(unittest.TestCase):
         self.assertNotRegex(SCRIPT.lower(), r"\b(remove-item|invoke-expression|npm|python|nsis)\b|::delete\(")
 
     def test_desktop_origin_and_safe_release_restore(self):
-        self.assertIn("'native-runtime,tauri/custom-protocol'", SCRIPT)
+        self.assertIn("'--features', 'tauri/custom-protocol', '--config'", SCRIPT)
         self.assertIn("cargo build --offline --locked --release --jobs 1", SCRIPT)
         self.assertIn("--bin vayun", SCRIPT)
-        for flag in ("native-runtime", "native-drive"):
-            self.assertIn(f"'{flag}' -cnotin $Artifact.features", SCRIPT)
-        self.assertIn("$Artifact.executable -ne $Desktop", SCRIPT)
+        # test_windows_artifact.ps1 runs both checks: what Cargo reports and what the finished program holds.
+        self.assertIn("if (!(Test-VayunDesktopArtifact $Artifact $Desktop)) { throw", SCRIPT)
+        self.assertIn("Assert-VayunExecutable (Join-Path $Folder 'vayun.exe') -Desktop\n", SCRIPT)
         self.assertIn("$Saved['vayun.exe'] -eq $Digest", SCRIPT)
         build = SCRIPT.split("function New-VayunDesktop", 1)[1]
         self.assertLess(build.index("[IO.File]::Copy($Live, $Backup)"), build.index("Invoke-VayunNativeCargo"))

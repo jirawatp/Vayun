@@ -4,8 +4,7 @@
 # desktop driver is a mode of that executable, so it has no file of its own.
 $VayunWindowsResources = @(
     'LICENSE', 'NOTICE', 'THIRD_PARTY_LICENSES.txt', 'vayun-mcp.exe',
-    'bridge/openskydive_bridge/providers.json', 'bridge/openskydive_bridge/vayun_speech.dll',
-    'bridge/openskydive_bridge/vayun_vision.dll', 'bridge/windows-speech/lib/onnxruntime.dll',
+    'bridge/openskydive_bridge/providers.json', 'bridge/windows-speech/lib/onnxruntime.dll',
     'bridge/windows-speech/lib/sherpa-onnx-c-api.dll'
 )
 
@@ -23,7 +22,7 @@ function New-VayunNativeBundlePatch([string]$Name, $Maps, [string[]]$Files) {
             $Entries[$Key] = $null
         }
     }
-    if ($Files.Length -ne 10 -or 'vayun.exe' -cnotin $Files -or 'vayun-mcp.exe' -cnotin $Files -or
+    if ($Files.Length -ne 8 -or 'vayun.exe' -cnotin $Files -or 'vayun-mcp.exe' -cnotin $Files -or
         'THIRD_PARTY_LICENSES.txt' -cnotin $Files) { throw 'Incomplete native desktop inventory.' }
 
     $Destinations = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -159,7 +158,7 @@ function Assert-VayunStandardManifest([string[]]$Lines, [string]$DesktopPath, [s
 # installed name to reviewed source, in the order Tauri merges the maps.
 function Get-VayunWindowsSources([string]$Root) {
     $Merged = [ordered]@{}
-    foreach ($Suffix in '', '.windows', '.licenses', '.mcp-win', '.speech-libs-win', '.speech-win', '.vision-win') {
+    foreach ($Suffix in '', '.windows', '.licenses', '.mcp-win', '.speech-libs-win') {
         $File = Join-Path $Root "src-tauri/tauri$Suffix.conf.json"
         $Map = ([IO.File]::ReadAllText($File) | ConvertFrom-Json).bundle.resources
         if ($Map -isnot [Management.Automation.PSCustomObject]) { throw "Expected a resource map in tauri$Suffix.conf.json." }

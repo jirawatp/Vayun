@@ -1,5 +1,5 @@
-# Read-only checks. Use reviewed source texts and a synthetic list of graph
-# entries. Never run Cargo, open a DLL or reference an installed runtime.
+# Read-only checks on reviewed source texts. Never run Cargo, open a DLL or
+# reference an installed runtime.
 $ErrorActionPreference = 'Stop'
 $Scripts = Split-Path -Parent $PSScriptRoot
 $Checkout = Split-Path -Parent $Scripts
@@ -10,15 +10,8 @@ $Pins = @{
     'bridge/windows-speech/lib/onnxruntime.dll' = '7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25'
     'bridge/windows-speech/lib/sherpa-onnx-c-api.dll' = 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a'
 }
-$Labels = @(
-    'itoa 1.0.19', 'memchr 2.8.4', 'proc-macro2 1.0.107', 'quote 1.0.47',
-    'serde 1.0.230', 'serde_core 1.0.230', 'serde_derive 1.0.230', 'serde_json 1.0.157',
-    'syn 3.0.10', 'unicode-ident 1.0.27', 'windows-link 0.101.0', 'windows-sys 0.101.0',
-    'zmij 1.0.23', 'vayun-vision 0.1.0'
-)
-$Linked = @($Labels | ForEach-Object { [pscustomobject]@{ Label = $_ } })
 $List = ConvertFrom-VayunNoticeJson (Read-VayunNoticeText (Join-Path $Scripts 'adapted-code.json'))
-$Section = Get-VayunNativeLibraryNotices $Checkout $Pins $Linked $List
+$Section = Get-VayunNativeLibraryNotices $Checkout $Pins $List
 $Notices = New-VayunNativeNoticeText $Checkout @() @() $List $Section
 foreach ($Text in 'Additional native Windows components', 'sherpa-onnx-core 2.0.4 (Apache-2.0)',
     'Apache-2.0 licence for sherpa-onnx-core:',
@@ -48,23 +41,19 @@ foreach ($Key in $Pins.Keys) {
     $Changed = $Pins.Clone()
     $Changed[$Key] = 'f' * 64
     Assert-VayunNativeLibraryRejection {
-        Get-VayunNativeLibraryNotices $Checkout $Changed $Linked $List
+        Get-VayunNativeLibraryNotices $Checkout $Changed $List
     } 'require the reviewed speech libraries'
 }
-$Missing = @($Linked | Where-Object { $_.Label -ne 'windows-link 0.101.0' })
-Assert-VayunNativeLibraryRejection {
-    Get-VayunNativeLibraryNotices $Checkout $Pins $Missing $List
-} 'Missing desktop notice for native library dependency windows-link 0.101.0'
 $Incomplete = @($List | Where-Object { $_['name'] -ne 'GUI-Actor' })
 Assert-VayunNativeLibraryRejection {
-    Get-VayunNativeLibraryNotices $Checkout $Pins $Linked $Incomplete
+    Get-VayunNativeLibraryNotices $Checkout $Pins $Incomplete
 } 'Missing or repeated native attribution'
 $ChangedList = ConvertFrom-VayunNoticeJson (Read-VayunNoticeText (Join-Path $Scripts 'adapted-code.json'))
 foreach ($Entry in $ChangedList) {
     if ($Entry['name'] -ceq 'GUI-Actor') { $Entry['license'] = 'Apache-2.0' }
 }
 Assert-VayunNativeLibraryRejection {
-    Get-VayunNativeLibraryNotices $Checkout $Pins $Linked $ChangedList
+    Get-VayunNativeLibraryNotices $Checkout $Pins $ChangedList
 } 'Review changed native attribution'
 Assert-VayunNativeLibraryRejection {
     Read-VayunReviewedText $Checkout 'LICENSE' ('0' * 64)
