@@ -22,6 +22,8 @@ has its numbers and how they were taken in its message (`git log 609ebea..`).
 
 Both programs passed the checks of `scripts/windows-artifact.ps1` in PowerShell 7 and started under Wine: the
 offline probe of the driver, and the tool lists of the MCP server in its three modes.
+The library tests also pass under Wine when they are built with the options of the scripts (2,569 names, 24 of them
+ignored).
 The release loads nine system libraries at their first use. A build that imitates this (`dlltool --output-delaylib` for the same
 nine) had 32 modules in a driver that had answered, and 43 without it. Start, three empty reads and end took 191 and not
 213 ms (median of 15 in turn). `shell32` is loaded early all the same: the driver gets the shell ready at its start.
@@ -30,7 +32,7 @@ nine) had 32 modules in a driver that had answered, and 43 without it. Start, th
 
 | Metric | Phase | Before | After | How measured | Still to confirm on Windows |
 | --- | --- | ---: | ---: | --- | --- |
-| Drivers started for one Act, Guide, Drive or Background task | 2 | 2 | 1 | `whole_path::counts` with the real driver process | Task Manager during a task |
+| Drivers started for one Act, Guide, Drive or Background task without a local search or clicking run | 2 | 2 | 1 | `whole_path::counts` with the real driver process | Task Manager during a task |
 | Yes to a ready driver and the names of the apps, ms | 2 | 844.9 | 14.6 | Median of 25 under Wine | Time from Allow to the first step |
 | Driver after the end of a task | 2 | up to 60 s | ends with it | The same tests | Task Manager after a task |
 | First list of apps, slow shell or none, ms | 2 | 1,000 or 2,500 | 180 | Clock of a test | First task after a restart, with a store app open |
@@ -84,7 +86,7 @@ The same for both phases: voice ran in Rust in both. Real speech files, a releas
 | Metric | Phase | Before | After | How measured | Still to confirm on Windows |
 | --- | --- | ---: | ---: | --- | --- |
 | Connections for two tasks of one conversation | 1, 2 | 2 | 1 | Server in a test, local and hosted | The same TCP port for a follow-up within 50 s |
-| Stop to "stopped" while a model thinks, ms | 1, 2 | 18.2 | 1.0 | Median of 31 stops under Wine | Stop on the bar |
+| Stop to "stopped" while a model thinks, ms | 1, 2 | 18.2 | 1.0 | Median of 31 stops under Wine, without and with the new signal | Stop on the bar |
 | Looks at a waiting request in 4 s, where the hands pause nothing | 1, 2 | 192 | 32 | Counted by a test | None |
 | Buffers for the picture of a request | 1, 2 | 2, or 4 for "Read this window" | 1 | Counting allocator on Linux | Peak memory during a task with pictures |
 | Timers a second of the bar's page at rest | 1, 2 | 1.0 | 0 | Trace of headless Chromium | CPU of WebView2 at rest |
