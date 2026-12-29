@@ -2141,13 +2141,34 @@ fn place_mascot(app: &AppHandle) {
     let away = *core.mascot_away.lock().unwrap();
     if mascot_shows(core.store.load().show_mascot, can_draw, away) {
         move_mascot(&mascot, &core, MascotMove::Show);
-        let _ = mascot.show();
+        show_mascot(&mascot, true);
         // Queued after the show, which Linux needs (tao#1409); asked here, a window just shown may still say hidden.
         let ring = core.marks.lock().unwrap().ring;
         let_clicks_past(&mascot, ring.agent_clicks());
     } else {
-        let _ = mascot.hide();
+        show_mascot(&mascot, false);
     }
+}
+
+/// WebView2 goes by its own switch, not by its window: behind a hidden window Glide's page would go on drawing every
+/// frame. So the mascot's page rests from when its window is hidden until just before it shows. The bar's page has
+/// nothing to draw while hidden, and must have its size and its question ready the moment it shows: it stays on.
+#[cfg(windows)]
+fn show_mascot(mascot: &WebviewWindow, on: bool) {
+    let shown = mascot.clone();
+    // In one piece on the UI thread: a show and a hide at the same time never leave a window without its page.
+    let _ = mascot.run_on_main_thread(move || {
+        let page: &tauri::Webview = shown.as_ref();
+        let done = if on { page.show().and(shown.show()) } else { shown.hide().and(page.hide()) };
+        if let Err(error) = done {
+            diagnostic!("Vayun: could not show or hide the mascot: {error}");
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn show_mascot(mascot: &WebviewWindow, on: bool) {
+    let _ = if on { mascot.show() } else { mascot.hide() };
 }
 
 /// The agent's clicks go through the mascot while it acts; yours land on it the rest of the time.
