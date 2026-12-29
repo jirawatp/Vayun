@@ -270,6 +270,15 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     input.disabled = true;
     return field(label, input, why);
   };
+  /** The agent of the native Windows app asks before every step and reads neither confirmation switch. Its Demo does. */
+  const alwaysAsks = (): boolean => api.native() && !isDemoModel(settings.model);
+  const confirmSwitch = (label: string, key: "confirmRisky" | "confirmAll", hint: string, where: HTMLElement) => {
+    if (!alwaysAsks()) return toggle(label, key, hint, where);
+    const input = el("input", { type: "checkbox" });
+    input.checked = true;
+    input.disabled = true;
+    return field(label, input);
+  };
   const voiceUnavailable = () => voiceWhy ?? t(`${VOICE_UNAVAILABLE}.`, "อุปกรณ์นี้ยังใช้งานเสียงไม่ได้");
 
   /** Filled in when the check answers, a few seconds later; the pane is usable meanwhile. */
@@ -456,10 +465,14 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     },
     async privacy(into) {
       const controls = group(t("When to ask", "จังหวะที่ต้องขออนุญาต"),
-        toggle(t("Ask before sending, deleting or paying", "ถามก่อนส่ง ลบ หรือชำระเงิน"), "confirmRisky",
+        confirmSwitch(t("Ask before sending, deleting or paying", "ถามก่อนส่ง ลบ หรือชำระเงิน"), "confirmRisky",
           t("Detection is best effort. Vayun checks the step description and may miss a risk.", "ตรวจจากคำอธิบายขั้นตอน จึงอาจตรวจไม่พบความเสี่ยงบางอย่าง"), into),
-        toggle(t("Ask before every click or keystroke", "ถามก่อนคลิกหรือพิมพ์ทุกขั้นตอน"), "confirmAll",
+        confirmSwitch(t("Ask before every click or keystroke", "ถามก่อนคลิกหรือพิมพ์ทุกขั้นตอน"), "confirmAll",
           t("Review every step that changes something, including low-risk actions.", "ให้คุณตรวจก่อนลงมือทุกครั้ง รวมถึงขั้นตอนที่ความเสี่ยงต่ำ"), into),
+        ...(alwaysAsks() ? [el("p", { class: "hint", "data-part": "always-asks" }, [
+          t("This app asks before every step. Both stay on. You can change them for the Demo only.",
+            "แอปนี้ถามก่อนทุกขั้นตอน ทั้งสองข้อจึงเปิดไว้เสมอ เปลี่ยนได้เฉพาะในโหมดสาธิต"),
+        ])] : []),
       );
       const input = group(t("Mouse and keyboard", "เมาส์และคีย์บอร์ด"),
         toggle(t("Pause when I use the mouse or keyboard", "พักงานเมื่อฉันขยับเมาส์หรือพิมพ์"), "pauseOnInput",

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { DEMO_MODEL } from "../src/core/modelRef";
 import { defaultBindings, type Platform } from "../src/core/shortcuts";
 import { PROVIDER_LIST } from "../src/core/providers";
 import { decisionPicker } from "../src/settings/decisionPicker";
@@ -64,6 +65,10 @@ class FakeApi implements SettingsApi {
   os: Platform = "mac";
   platform() {
     return this.os;
+  }
+  agentHere = false;
+  native() {
+    return this.agentHere;
   }
   async history() {
     return this.entries;
@@ -1235,6 +1240,37 @@ describe("privacy and safety", () => {
     change(every, true);
     await flush();
     expect(api.saved.at(-1)).toMatchObject({ confirmAll: true });
+  });
+
+  describe("in the Windows app that asks before every step", () => {
+    const labels = ["Ask before sending, deleting or paying", "Ask before every click or keystroke"];
+    beforeEach(() => {
+      api.os = "windows";
+      api.agentHere = true;
+      Object.assign(api.settings, { confirmAll: false, confirmRisky: false });
+    });
+
+    it.each(labels)("shows “%s” on and fixed, and keeps what was saved", async (label) => {
+      await open("privacy");
+      const box = byLabel<HTMLInputElement>(label);
+      expect([box.checked, box.disabled]).toEqual([true, true]);
+      expect(root.querySelector("[data-part=always-asks]")?.textContent).toContain("asks before every step");
+      expect(text()).not.toContain("may miss a risk");
+      change(byLabel("Pause when I use the mouse or keyboard"), false);
+      await flush();
+      expect(api.saved).toEqual([{ ...api.settings, confirmAll: false, confirmRisky: false, pauseOnInput: false }]);
+    });
+
+    it.each(labels)("leaves “%s” to the person in the Demo", async (label) => {
+      api.settings.model = { ...DEMO_MODEL };
+      await open("privacy");
+      const box = byLabel<HTMLInputElement>(label);
+      expect([box.checked, box.disabled]).toEqual([false, false]);
+      expect(root.querySelector("[data-part=always-asks]")).toBeNull();
+      change(box, true);
+      await flush();
+      expect(api.saved).toHaveLength(1);
+    });
   });
 
   it("pauses for your own mouse and keyboard unless turned off", async () => {

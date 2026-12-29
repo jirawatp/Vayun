@@ -37,6 +37,12 @@ notes change no confirmation. *Never send notes* keeps them stored and sends non
 
 ### How sure is "asks first"?
 
+**In the Windows app** (the build without Python) every step asks: each look at a window, and each click, keystroke
+or text. No setting turns that off, so Settings → Privacy shows the two confirmation switches on and fixed. A yes
+covers one step. Only an agreement for repeated clicks covers more, and it names its area and limits. In the Demo,
+which sends no input, you can change both switches. What follows about them is for the other builds.
+“Pause when I use the mouse or keyboard” works in all of them.
+
 In Settings → Privacy, the two confirmation switches and “Pause when I use the mouse or keyboard”
 take effect in the running task, including a task driven over MCP. Each new step uses the saved settings.
 An open question still needs your answer. A paused task waits for Resume. Turning on per-step approval
