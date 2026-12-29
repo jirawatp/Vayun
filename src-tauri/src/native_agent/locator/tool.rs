@@ -133,11 +133,7 @@ pub(in crate::native_agent) fn line_at(lines: &[(String, [u32; 4])], at: [i32; 2
         dx <= MARGIN && dy <= MARGIN
     };
     let area = |(_, [_, _, width, height]): &&(String, [u32; 4])| u64::from(*width) * u64::from(*height);
-    lines
-        .iter()
-        .filter(holds)
-        .min_by_key(area)
-        .map(|(text, _)| text.as_str())
+    lines.iter().filter(holds).min_by_key(area).map(|(text, _)| text.as_str())
 }
 
 /// The recognised line that holds the point, or the nearest one.
