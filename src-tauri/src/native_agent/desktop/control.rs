@@ -71,7 +71,11 @@ impl Desktop {
     pub(super) fn list(&mut self, binding: &Value, cancel: &Arc<AtomicBool>) -> Result<Option<List>> {
         let driver = self.driver.as_mut().ok_or(STALE)?;
         let reply = driver.controls(binding, cancel)?;
-        Ok(reply.and_then(|reply| List::read(&reply, binding)).filter(List::usable))
+        let mut list = reply.and_then(|reply| List::read(&reply, binding)).filter(List::usable);
+        if let Some(list) = &mut list {
+            self.warned.keep(binding, list);
+        }
+        Ok(list)
     }
 
     /// Windows hands the action to the app. There is no pointer and no key, so

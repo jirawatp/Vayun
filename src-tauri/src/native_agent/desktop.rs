@@ -225,6 +225,8 @@ pub(super) struct Desktop {
     #[cfg(windows)]
     lines_only: bool,
     #[cfg(windows)]
+    warned: elements::Warned,
+    #[cfg(windows)]
     door: Door,
     #[cfg(test)]
     pub(super) script: Option<reach::Script>,
@@ -320,6 +322,8 @@ impl Desktop {
             serial: 0,
             #[cfg(windows)]
             lines_only: false,
+            #[cfg(windows)]
+            warned: Default::default(),
             #[cfg(windows)]
             door,
             #[cfg(test)]
