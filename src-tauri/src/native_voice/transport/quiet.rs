@@ -8,10 +8,17 @@ use std::thread;
 
 const ANSWER: Duration = Duration::from_millis(400);
 
-/// Three readers are all there may be, so tests with real ones take turns.
+/// Three readers are all there may be, so tests with real ones take turns. The reader of the test before gives its
+/// place back a moment after that test is over.
 pub(super) fn alone() -> MutexGuard<'static, ()> {
     static TURN: Mutex<()> = Mutex::new(());
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let until = Instant::now() + CLOSE_WAIT * 4;
+    while OUTSTANDING.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < until, "a reader of an earlier test never ended");
+        thread::sleep(Duration::from_millis(5));
+    }
+    turn
 }
 
 /// The first connection, upgraded.
