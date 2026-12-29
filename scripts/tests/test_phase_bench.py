@@ -145,6 +145,18 @@ class Builds(unittest.TestCase):
         (self.folder / "bridge/runtime/python.exe").write_bytes(b"ZM")
         self.assertNotEqual(kit.open_build(f"reference={self.folder}").identity["digest"], before)
 
+    def test_the_report_names_the_largest_files_and_adds_up_the_rest(self):
+        (self.folder / "LICENSE").write_bytes(b"x" * 5)
+        build = kit.open_build(f"reference={self.folder}")
+        with patch.object(kit, "LARGEST", 2):
+            found = kit.package(build.sizes, ())
+        self.assertEqual(found, dict(largest=[["vayun.exe", 20], ["LICENSE", 5]], others=[1, 2]))
+        found = kit.package({"bridge/run~time/someone.pyd": 7, f"{'long/' * 40}end.dll": 3}, ["Someone"])
+        self.assertEqual(found["largest"][0], ["file 1", 7])  # A file can carry the name of the person.
+        self.assertTrue(found["largest"][1][0].endswith("long > end.dll"))
+        rules.check_private(found, ["someone"])
+        self.assertEqual(kit.package({"a/b~c": 1}, ())["largest"], [["a > b_c", 1]])
+
     @unittest.skipIf(sys.platform == "win32", "Links need a privilege there")
     def test_an_installation_a_cargo_folder_and_a_link_are_refused_without_their_path(self):
         def link():
@@ -350,13 +362,13 @@ class Verdict(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def compare(self, reference, end, *more):
+    def compare(self, reference, end, *more, command="compare"):
         paths = [self.folder / "reference.json", self.folder / "end.json"]
         for path, content in zip(paths, (reference, end)):
             path.write_text(json.dumps(content), encoding="utf8")
         self.text = io.StringIO()
         with redirect_stdout(self.text), redirect_stderr(self.text):
-            return kit.main(["compare", *map(str, paths), *more])
+            return kit.main([command, *map(str, paths), *more])
 
     def test_the_exit_code_tells_pass_fail_and_blocked_apart(self):
         saved = self.folder / "verdict.json"
@@ -369,6 +381,25 @@ class Verdict(unittest.TestCase):
         blocked["workloads"]["worker"]["runs"][0]["metrics"]["gpu_memory_peak"] = None
         self.assertEqual(self.compare(report("reference"), blocked), 2)
         self.assertRegex(self.text.getvalue(), r"worker +gpu_memory_peak .* missing")
+
+    def test_the_summary_says_better_or_not_for_a_reader_and_keeps_the_open_points(self):
+        end = report("end", 0.9)
+        self.assertEqual(self.compare(report("reference"), end, command="summary"), 0)
+        self.assertIn("| Start | new profile, process start to the first usable answer | worker |", self.text.getvalue())
+        self.assertNotIn("Not better", self.text.getvalue().split("**Better**")[0].split("\n\n", 1)[1])
+        for run in end["workloads"]["worker"]["runs"]:
+            run["metrics"]["private_idle"] = 3 * 2**20
+        self.assertEqual(self.compare(report("reference"), end, command="summary"), 1)
+        first = self.text.getvalue().split("**Not better, or not shown**")[1].split("**Better**")[0]
+        self.assertRegex(first, r"Memory \| private bytes, idle \| worker \| 100 bytes \| 3\.0 MiB \| NO, WORSE")
+        self.assertIn("Live models", self.text.getvalue())
+        self.assertIn("FAIL", self.text.getvalue())
+
+    def test_numbers_are_written_as_a_person_writes_them(self):
+        for value, unit, text in ((1234.5, "ms", "1.23 s"), (12.345, "ms", "12.3 ms"), (2500, "ms CPU", "2.50 s CPU"),
+                                  (2048, "bytes", "2.0 KiB"), (-3 * 2**20, "bytes", "-3.0 MiB"), (7, "handles", "7 handles"),
+                                  (3.5, "% of one core", "3.5% of one core"), (None, "ms", "-"), (0, "bytes", "0 bytes")):
+            self.assertEqual(kit.readable(value, unit), text)
 
     def test_a_verdict_that_cannot_be_saved_does_not_look_like_a_worse_build(self):
         saved = self.folder / "verdict.json"
@@ -428,6 +459,8 @@ class Workloads(unittest.TestCase):
         values = self.check("mcp-handoff")
         self.assertEqual([len(values[name]) for name in ("begin_ms", "cancel_ms", "reconnect_ms")], [6, 8, 8])
         self.assertGreater(values["net_bytes"], 1000)
+        # Every task is one message and so is every stop. The rest are the first lines of the connections.
+        self.assertGreaterEqual(values["net_requests"], 2 * 8 + 8)
 
     @WITH_MCP
     def test_drive(self):
@@ -632,9 +665,25 @@ class Arithmetic(unittest.TestCase):
             reader.feed_data(b"four\n")
             line = await workloads.Counted(reader, app).readline()
             await app._tell(SimpleNamespace(write=written.append, drain=AsyncMock()), "\u00e9")
-            return app.bytes, len(line), sum(map(len, written))
+            return app.bytes, app.requests, len(line), sum(map(len, written))
 
-        self.assertEqual(asyncio.run(talk()), (8, 5, 3))
+        self.assertEqual(asyncio.run(talk()), (8, 1, 5, 3))
+
+    def test_the_relay_counts_what_the_client_asks_and_every_byte(self):
+        async def talk():
+            async def app(reader, writer):
+                writer.write(b"one\ntwo\n" if await reader.readline() else b"")
+                writer.close()
+
+            server = await asyncio.start_server(app, "127.0.0.1", 0)
+            async with server, workloads.Relay(server.sockets[0].getsockname()[1]) as relay:
+                reader, writer = await asyncio.open_connection("127.0.0.1", relay.port)
+                writer.write(b"ask\n")
+                answer = await reader.read()
+                writer.close()
+                return answer, relay.requests, relay.bytes
+
+        self.assertEqual(asyncio.run(talk()), (b"one\ntwo\n", 1, 12))
 
 
 class WindowsTables(unittest.TestCase):

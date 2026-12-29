@@ -81,6 +81,7 @@ METRICS = {
     "io_read": Metric("bytes", "bytes read, files and pipes together"),
     "io_write": Metric("bytes", "bytes written, files and pipes together"),
     "net_connections": Metric("connections", "most open TCP connections seen"),
+    "net_requests": Metric("messages", "messages the MCP process sends to the app"),
     "net_bytes": Metric("bytes", "loopback bytes between the MCP process and the app"),
     "growth_private": Metric("bytes", "private bytes gained over the paced cycles", "once"),
     "growth_handles": Metric("handles", "handles gained over the paced cycles", "once"),
@@ -88,7 +89,7 @@ METRICS = {
 }
 # A program that runs has some of each. A zero here is a counter that does not work, not a saving. The CPU time of one
 # short phase is not in the list: Windows adds it up in steps of about 16 ms, and a small program can stay below one.
-NEVER_ZERO = {"cpu_total_ms", "io_read", "io_write", "net_connections", "net_bytes",
+NEVER_ZERO = {"cpu_total_ms", "io_read", "io_write", "net_connections", "net_requests", "net_bytes",
               *(f"{name}_{state}" for name in ("private", "ws", "handles", "threads", "processes")
                 for state in ("idle", "peak", "stopped"))}
 # A value that cannot get better: a program is at least one process, and the rest cannot fall below nothing. An end build
@@ -98,6 +99,27 @@ LEAST = {**{f"processes_{state}": 1 for state in ("idle", "peak", "stopped")},
 RESOURCES = tuple(name for name in METRICS if name.split("_")[0] in (
     "cpu", "private", "ws", "handles", "threads", "processes", "gpu", "io", "net", "growth"))
 OFFLINE = tuple(name for name in RESOURCES if not name.startswith("net_"))  # Pipes only, no connection to count.
+# The points the owner wants better, in his order, and the metrics that answer each. Every metric answers one.
+TOPICS = {
+    "Start": ("start_cold_ms",),
+    "Warm start": ("start_warm_ms",),
+    "First answer": ("client_start_ms",),
+    "Observation": ("observe_ms",),
+    "Frame age": ("frame_age_ms",),
+    "Question to a person": ("approval_ms",),
+    "Stop": ("stop_ms", "cancel_ms", "close_ms"),
+    "Throughput": ("work_per_s",),
+    "Other waits": ("tools_list_ms", "status_ms", "begin_ms", "handoff_ms", "task_ms", "act_ms", "plan_ms",
+                    "plan_external_ms", "plan_vision_ms", "finish_ms", "reconnect_ms", "transaction_ms"),
+    **{title: tuple(name for name in METRICS if name.startswith(starts)) for title, starts in {
+        "CPU": "cpu_", "Memory": ("private_", "ws_", "growth_private"), "GPU": "gpu_",
+        "Handles": ("handles_", "growth_handles"), "Threads": ("threads_", "growth_threads"),
+        "Processes": "processes_"}.items()},
+    "Disk space": ("disk_bytes",),
+    "Disk traffic": ("io_read", "io_write"),
+    "Network": ("net_connections", "net_requests", "net_bytes"),
+    "Must stay at zero": ("failed_runs", "leftover", "net_remote"),
+}
 SESSION = ("start_cold_ms", "start_warm_ms", "close_ms", "work_per_s")
 MCP = (*SESSION, "tools_list_ms", "status_ms", "cancel_ms", "stop_ms", "reconnect_ms")
 
@@ -108,19 +130,25 @@ class Workload(NamedTuple):
     launches: int  # Program starts a run needs. They are at least half a minute apart.
     seconds: int  # What a run takes besides those gaps, for the plan only.
     needs: str = ""  # A command line that only some builds have.
+    least: dict = {}  # Like LEAST, where the least depends on what the workload starts.
+
+
+# One end of the connection to the scripted app. In the desktop app both ends belong to the build.
+LINKED, BOTH_ENDS = {"net_connections": 1}, {"net_connections": 2}
 
 
 WORKLOADS = {
     "mcp-handoff": Workload("vayun.exe --mcp --tools handoff against a scripted app",
-                            (*MCP, "begin_ms", *RESOURCES), 2, 50),
+                            (*MCP, "begin_ms", *RESOURCES), 2, 50, least=LINKED),
     "mcp-drive": Workload("vayun.exe --mcp --tools drive against a scripted app",
-                          (*MCP, "begin_ms", "observe_ms", "act_ms", "plan_ms", "finish_ms", *RESOURCES), 2, 50),
+                          (*MCP, "begin_ms", "observe_ms", "act_ms", "plan_ms", "finish_ms", *RESOURCES), 2, 50,
+                          least=LINKED),
     "mcp-decision": Workload("checked plans with mock choices and synthetic pictures",
                              (*MCP, "begin_ms", "plan_ms", "plan_external_ms", "plan_vision_ms", "frame_age_ms",
-                              *RESOURCES), 2, 60),
+                              *RESOURCES), 2, 60, least=LINKED),
     "desktop-demo": Workload("the whole desktop app in Demo, with one MCP client",
                              (*MCP, "client_start_ms", "begin_ms", "handoff_ms", "observe_ms", "approval_ms",
-                              *RESOURCES), 3, 110),
+                              *RESOURCES), 3, 110, least=BOTH_ENDS),
     "worker": Workload("the scripted Agent and Drive of the packaged worker, over its pipe",
                        (*SESSION, "task_ms", "observe_ms", "approval_ms", "stop_ms", *OFFLINE), 2, 50),
     "driver-pipe": Workload("empty transactions with the packaged Windows driver",
@@ -297,7 +325,7 @@ def compare(reference, end):
                 continue
             for statistic in values[0]:
                 a, b = values[0][statistic], values[1][statistic]
-                verdict, found = judge(a, b, METRICS[metric].higher, LEAST.get(metric))
+                verdict, found = judge(a, b, METRICS[metric].higher, {**LEAST, **workload.least}.get(metric))
                 rows.append(row(name, metric, statistic, verdict, median(a), median(b), found,
                                 "too few runs" if verdict == MISSING else ""))
     size = [report["identity"]["bytes"] for report in (reference, end)]
@@ -307,8 +335,47 @@ def compare(reference, end):
     verdicts = {item["verdict"] for item in rows}
     overall = FAIL if FAIL in verdicts else PASS if verdicts == {PASS} else "blocked"
     skipped = {**reference["no_counterpart"], **end["no_counterpart"]}
-    return dict(verdict=overall, rows=rows, no_counterpart=skipped, interrupted=stopped,
-                uncovered=list(UNCOVERED))
+    return dict(verdict=overall, rows=rows, no_counterpart=skipped, interrupted=stopped, uncovered=list(UNCOVERED),
+                package=_package(reference, end))
+
+
+def _package(*reports):
+    """The bytes of each file by name, for both builds. None where a build has no such file among its largest."""
+    listed = [dict(report.get("package", {}).get("largest", ())) for report in reports]
+    others = [report.get("package", {}).get("others") for report in reports]
+    names = sorted(listed[0].keys() | listed[1].keys(), key=lambda name: -max(part.get(name, 0) for part in listed))
+    return dict(files=[[name, *(part.get(name) for part in listed)] for name in names], others=others)
+
+
+ANSWERS = {PASS: "yes", FAIL: "NO, WORSE", EQUAL: "no, the same", INCONCLUSIVE: "not shown, measure more",
+           NOISE: "not shown, unsteady", MISSING: "not measured"}
+# From the best to the worst. A metric with two statistics is as good as the worse one.
+SEVERITY = (PASS, EQUAL, INCONCLUSIVE, NOISE, MISSING, FAIL)
+OTHER_ROWS = {"disk_bytes": ("bytes", "size of the package"), "failed_runs": ("runs", "failed runs"),
+              "leftover": ("processes", "processes left behind"),
+              "net_remote": ("connections", "connections past this computer"), "all": ("", "the whole workload")}
+
+
+def summary(result):
+    """One line per metric and workload, in the owner's order, with the answer in plain words."""
+    groups = {}
+    for item in result["rows"]:
+        groups.setdefault((item["metric"], item["workload"]), []).append(item)
+    lines = []
+    for topic, metrics in {**TOPICS, "Not run": ("all",)}.items():
+        for (metric, workload), items in groups.items():
+            if metric not in metrics:
+                continue
+            verdict = max((item["verdict"] for item in items), key=SEVERITY.index)
+            unit, about = METRICS[metric][:2] if metric in METRICS else OTHER_ROWS[metric]
+            answer = ANSWERS[verdict]
+            if verdict == PASS and topic == "Must stay at zero":
+                answer = "zero"
+            elif verdict == PASS and any(low <= 0 <= high for low, high in (item["interval"] for item in items)):
+                answer = "cannot get better"  # A pass whose range reaches "the same": the value is at its least.
+            lines.append(dict(topic=topic, metric=metric, about=about, workload=workload, unit=unit, verdict=verdict,
+                              answer=answer, **{side: [item[side] for item in items] for side in ("reference", "end")}))
+    return lines
 
 
 UNSAFE = re.compile(r"[\\/:@%$~\r\n]")

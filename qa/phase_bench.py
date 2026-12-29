@@ -4,6 +4,7 @@
   run --build NAME=FOLDER --build NAME=FOLDER --out FOLDER
                                              reference first, then the end build. Writes NAME.json for each.
   compare REFERENCE.json END.json            a verdict for every metric of every workload.
+  summary REFERENCE.json END.json            the same for a reader: what was measured, before, after, better or not.
 
 Both builds are unpacked folders. Nothing is installed, and no key, model, personal window or real input is used.
 Steps for a PC: qa/windows-runtime/phase-bench.md. How to read the result: docs/performance.md.
@@ -28,6 +29,7 @@ BLOCKS = 5
 # The slowest launches of a computer come right after another one: scanners and caches are still busy with it.
 GAP_S = 31
 RUN_LIMIT_S = 600
+LARGEST = 200  # Files a report names with their size. The rest is one sum.
 WATCH_S = 5  # As often as the other Windows test runners look at the memory of the computer.
 # Everything that decides what is measured. Two reports with another version of any of these are not comparable.
 KIT = ("qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_workloads.py", "qa/phase_windows.py", "qa/bench_mcp_batch.py",
@@ -41,6 +43,7 @@ class Build(NamedTuple):
     exe: Path
     python: Path | None
     identity: dict
+    sizes: dict = {}  # The bytes of every file, by its path in the folder.
 
 
 def digest(path):
@@ -65,17 +68,18 @@ def open_build(text):
         if any(path.is_symlink() or path.is_junction() for path in paths):
             raise SystemExit(f"{label}: the folder has links, so its size is not its own")
         files = [path for path in paths if path.is_file()]
-        whole, total = hashlib.sha256(), 0
+        whole, sizes = hashlib.sha256(), {}
         for path in files:
-            whole.update(f"{path.relative_to(folder).as_posix()}\n{digest(path)}\n".encode())
-            total += path.stat().st_size
+            name = path.relative_to(folder).as_posix()
+            whole.update(f"{name}\n{digest(path)}\n".encode())
+            sizes[name] = path.stat().st_size
     except OSError as error:
         raise SystemExit(f"{label}: the build cannot be read ({type(error).__name__})") from None
     python = folder / "bridge/runtime/python.exe"
     python = python if python.is_file() else None
-    identity = dict(exe_sha256=digest(exe), exe_bytes=exe.stat().st_size, files=len(files), bytes=total,
+    identity = dict(exe_sha256=digest(exe), exe_bytes=exe.stat().st_size, files=len(files), bytes=sum(sizes.values()),
                     digest=whole.hexdigest(), python=python is not None)
-    return Build(label, folder, exe, python, identity)
+    return Build(label, folder, exe, python, identity, sizes)
 
 
 def protocol():
@@ -112,9 +116,20 @@ def cause(error):
     return type(error).__name__
 
 
-def fresh(build, role, machine):
+def package(sizes, private):
+    """The largest files of a build, and the rest as one sum. A slash cannot stand in a report, so " > " does."""
+    largest = sorted(sizes, key=lambda name: (-sizes[name], name))[:LARGEST]
+    listed = []
+    for n, name in enumerate(largest, 1):
+        shown = rules.UNSAFE.sub("_", name.replace("/", " > "))[-110:]
+        listed.append([f"file {n}" if rules.names_someone(shown, private) else shown, sizes[name]])
+    return dict(largest=listed, others=[len(sizes) - len(largest), sum(sizes.values()) - sum(size for _, size in listed)])
+
+
+def fresh(build, role, machine, private=()):
     return dict(format=rules.FORMAT, kit=rules.KIT_NAME, role=role, label=build.label, identity=build.identity,
-                protocol=protocol(), machine=machine, workloads={}, no_counterpart={}, interrupted=[])
+                protocol=protocol(), machine=machine, workloads={}, no_counterpart={}, interrupted=[],
+                package=package(build.sizes, private))
 
 
 def load(path):
@@ -132,9 +147,9 @@ def save(out, reports, private):
         pending.replace(out / f"{report['label']}.json")
 
 
-def prepare(out, builds, names, machine):
+def prepare(out, builds, names, machine, private=()):
     """New reports, or the earlier ones of the same builds, kit and computer, to add workloads to."""
-    reports = [fresh(build, role, machine) for build, role in zip(builds, ("reference", "end"))]
+    reports = [fresh(build, role, machine, private) for build, role in zip(builds, ("reference", "end"))]
     for n, report in enumerate(reports):
         path = out / f"{report['label']}.json"
         if not path.exists():
@@ -237,7 +252,7 @@ def run(args, names):
     from profile_mcp_calls import Pacer
 
     args.out.mkdir(exist_ok=True)
-    reports = prepare(args.out, builds, names, host.machine())
+    reports = prepare(args.out, builds, names, host.machine(), host.private())
     try:
         rules.check_private(reports, host.private())  # Found out later, this would cost the measurement.
     except ValueError:
@@ -287,6 +302,11 @@ def report_result(result, every):
     for item in rows:
         counts[item["verdict"]] = counts.get(item["verdict"], 0) + 1
     print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.items()))
+    report_open(result)
+
+
+def report_open(result):
+    """What the numbers above leave open, and the verdict. It ends every kind of output."""
     for name, why in result["no_counterpart"].items():
         print(f"No counterpart, so not compared: {name}. {why}.")
     for item in result["interrupted"]:
@@ -300,7 +320,51 @@ def report_result(result, every):
            "blocked": "\nBLOCKED: nothing is shown to be worse, but not every metric is shown to be better."}[result["verdict"]])
 
 
-def compare(args):
+def readable(value, unit):
+    """A number as a person writes it."""
+    if value is None:
+        return "-"
+    if unit == "bytes" and abs(value) >= 1024:
+        power = 2 if abs(value) >= 2**20 else 1
+        return f"{value / 1024**power:,.1f} {' KM'[power]}iB"
+    if unit.startswith("ms") and abs(value) >= 1000:
+        return f"{value / 1000:,.2f} s{unit[2:]}"
+    number = f"{value:,.0f}" if value == int(value) or abs(value) >= 100 else f"{value:.3g}"
+    return f"{number}{'' if unit.startswith('%') else ' '}{unit}".strip()
+
+
+def report_summary(result):
+    """Markdown, so that it can go into the write-up as it is."""
+    lines = rules.summary(result)
+    print("| What the owner asked for | Better | Not better | Not shown |\n| --- | ---: | ---: | ---: |")
+    for topic in dict.fromkeys(line["topic"] for line in lines):
+        verdicts = [line["verdict"] for line in lines if line["topic"] == topic]
+        good, bad = verdicts.count(rules.PASS), sum(verdict in (rules.FAIL, rules.EQUAL) for verdict in verdicts)
+        print(f"| {topic} | {good} | {bad} | {len(verdicts) - good - bad} |")
+    print("\nA time, a peak and a growth have two values: the usual one, and a slow or bad case. "
+          "The answer is that of the worse one.")
+    for title, passed in (("Not better, or not shown", False), ("Better", True)):
+        chosen = [line for line in lines if (line["verdict"] == rules.PASS) is passed]
+        if chosen:
+            print(f"\n**{title}**\n\n| What | Metric | Where | Original | End | Better? |\n| --- | --- | --- | ---: | ---: | --- |")
+        for line in chosen:
+            cells = [" / ".join(readable(value, line["unit"]) for value in line[side]) for side in ("reference", "end")]
+            print(f"| {line['topic']} | {line['about']} | {line['workload']} | {cells[0]} | {cells[1]} | {line['answer']} |")
+    report_package(result["package"], 15)
+    print()
+    report_open(result)
+
+
+def report_package(package, most):
+    files = package["files"][:most]
+    if files:
+        print(f"\n| The {len(files)} largest files of the package | Original | End |\n| --- | ---: | ---: |")
+        for name, *sizes in files:
+            print(f"| {name} | {' | '.join(readable(size, 'bytes') for size in sizes)} |")
+
+
+def read_reports(args, show):
+    """Compare two saved reports and show the result. Returns it, or the exit code when that was not possible."""
     try:
         result = rules.compare(load(args.reference), load(args.end))
     except rules.NotComparable as error:
@@ -310,15 +374,24 @@ def compare(args):
         print(f"Not comparable: a report is missing or not complete ({type(error).__name__})", file=sys.stderr)
         return 2
     try:
-        report_result(result, args.all)
-        if args.json:
-            with args.json.open("x", encoding="utf8") as stream:
-                json.dump(result, stream, indent=1)
-                stream.write("\n")
+        show(result)
     except OSError as error:
         print(f"The verdict is not shown or not saved. --json needs a new file ({type(error).__name__})", file=sys.stderr)
         return 2
     return {rules.PASS: 0, rules.FAIL: 1}.get(result["verdict"], 2)
+
+
+def compare(args):
+    def show(result):
+        report_result(result, args.all)
+        if args.all:
+            report_package(result["package"], None)
+        if args.json:
+            with args.json.open("x", encoding="utf8") as stream:
+                json.dump(result, stream, indent=1)
+                stream.write("\n")
+
+    return read_reports(args, show)
 
 
 def main(argv=None):
@@ -332,14 +405,18 @@ def main(argv=None):
         if name == "run":
             command.add_argument("--build", action="append", default=[], metavar="NAME=FOLDER")
             command.add_argument("--out", type=Path, required=True)
-    command = commands.add_parser("compare")
-    command.add_argument("reference", type=Path)
-    command.add_argument("end", type=Path)
-    command.add_argument("--all", action="store_true", help="also list the metrics that passed")
-    command.add_argument("--json", type=Path, help="write every verdict to this new file")
+    for name in ("compare", "summary"):
+        command = commands.add_parser(name)
+        command.add_argument("reference", type=Path)
+        command.add_argument("end", type=Path)
+        if name == "compare":
+            command.add_argument("--all", action="store_true", help="also list the metrics that passed, and every file")
+            command.add_argument("--json", type=Path, help="write every verdict to this new file")
     args = parser.parse_args(argv)
     if args.command == "compare":
         return compare(args)
+    if args.command == "summary":
+        return read_reports(args, report_summary)
     names = [name for name in rules.WORKLOADS if not args.only or name in args.only]
     if args.command == "run":
         return run(args, names)

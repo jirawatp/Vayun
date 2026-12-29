@@ -71,13 +71,14 @@ class Counted:
     async def readline(self):
         line = await self.reader.readline()
         self.app.bytes += len(line)
+        self.app.requests += bool(line)
         return line
 
 
 class ScriptedApp(FakeApp):
-    """The app's side of the connection. It counts bytes and knows when it last sent a picture."""
+    """The app's side of the connection. It counts what passes and knows when it last sent a picture."""
 
-    bytes = 0
+    bytes = requests = 0
     pictured = None
 
     async def _serve(self, reader, writer):
@@ -107,10 +108,10 @@ class Frames:
 
 
 class Relay:
-    """Passes the MCP connection of the desktop app on unchanged, to count its bytes. Loopback on both sides."""
+    """Passes the MCP connection of the desktop app on unchanged, to count what passes. Loopback on both sides."""
 
     def __init__(self, port):
-        self.target, self.bytes, self.open = port, 0, set()
+        self.target, self.bytes, self.requests, self.open = port, 0, 0, set()
 
     async def __aenter__(self):
         self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
@@ -133,14 +134,15 @@ class Relay:
             return
         self.open |= {writer, far_writer}
         try:
-            await asyncio.gather(self._pass(reader, far_writer), self._pass(far_reader, writer))
+            await asyncio.gather(self._pass(reader, far_writer, True), self._pass(far_reader, writer))
         finally:
             self.open -= {writer, far_writer}
 
-    async def _pass(self, reader, writer):
+    async def _pass(self, reader, writer, requests=False):
         with suppress(ConnectionError):
             while data := await reader.read(2**16):
                 self.bytes += len(data)
+                self.requests += requests * data.count(b"\n")  # A message is a line.
                 writer.write(data)
                 await writer.drain()
         writer.close()
@@ -150,7 +152,7 @@ class Work:
     """What every workload has. A subclass fills in how to start, one cycle, and what it can stop or cancel."""
 
     cycles, period, burst = 40, 0.5, 20
-    link = None  # Whoever counts the bytes of the connection.
+    link = None  # Whoever counts what passes over the connection.
 
     def __init__(self, build, home):
         self.build, self.home = build, home
@@ -622,7 +624,8 @@ async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_
             values.update(ws_peak=most(seen, "ws_peak"), private_peak=most(seen, "private_peak"), io_read=last["io_read"],
                           io_write=last["io_write"], cpu_total_ms=last["cpu_ms"], net_remote=most(seen, "net_remote"))
             if work.link:
-                values.update(net_connections=most(seen, "net_connections"), net_bytes=work.link.bytes)
+                values.update(net_connections=most(seen, "net_connections"), net_requests=work.link.requests,
+                              net_bytes=work.link.bytes)
             values.update({name: times[0] if METRICS[name].kind == "once" else times
                            for name, times in work.times.items()})
             stage("warm start")
