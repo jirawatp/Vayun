@@ -21,6 +21,7 @@ use crate::{
         fake_model::{says, serve, Sent, PORT},
         locator::eye::EYE,
         painted::{FORM, OPENED, SENT, SPINS},
+        tally,
     },
     remote::{RemoteAction, RemoteHub, Reply},
 };
@@ -95,6 +96,9 @@ struct World {
     app: Program,
     /// None where the programs may be asked.
     calls: Option<Recorder>,
+    tally: tally::Shared,
+    /// What its driver had been asked when the first question of a task was on screen.
+    unasked: Option<Vec<&'static str>>,
     _alone: Alone,
 }
 
@@ -145,6 +149,7 @@ impl World {
                 ..Settings::default()
             };
             let calls = Recorder::arm();
+            let tally = tally::begin();
             let (tx, asks) = mpsc::channel();
             let tx = Mutex::new(tx);
             let token = crate::remote::new_token();
@@ -166,6 +171,8 @@ impl World {
                 heard: Vec::new(),
                 app: Program::named("app"),
                 calls: Some(calls),
+                tally,
+                unasked: None,
                 saved,
                 _alone: alone,
             }
@@ -183,6 +190,7 @@ impl World {
             self.app.seen();
             self.steps.clear();
             self.heard.clear();
+            self.unasked = None;
             (self.hands, self.bar) = Default::default();
             match flow(self) {
                 Ok(done) => return done,
@@ -294,6 +302,9 @@ impl World {
         let mut asked = Vec::new();
         for (part, picture) in questions {
             let event = self.event(client)?;
+            if self.unasked.is_none() {
+                self.unasked = Some(self.tally.lock().unwrap().lines.clone());
+            }
             let Some(event) = event.filter(|event| event["type"] == "confirm") else {
                 return Err(format!("no question {part:?}: {:?}", self.heard));
             };
@@ -385,6 +396,7 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        tally::join(None);
         // The next test may run on this thread.
         PORT.set(None);
         EYE.set(None);

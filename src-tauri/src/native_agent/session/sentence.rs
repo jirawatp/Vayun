@@ -63,7 +63,7 @@ impl<F: Fn(String)> Engine<F> {
 
     /// Without a conversation that says how the sentence ends, the request is
     /// taken back. Voice then sends it again as a whole.
-    pub(super) fn begin_early(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
+    pub(super) fn begin_early(&mut self, mut message: Value) {
         let sentence = Sentence {
             mode: self.mode.clone(),
             follow_mode: std::mem::take(&mut self.follow_mode),
@@ -96,20 +96,12 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.say_model(&task);
         task.deferred = Some(Box::new(hold::Deferred::Sentence(Box::new(sentence))));
-        self.warm_up(&task, cancelled);
+        self.make_ready(&task);
         self.task = Some(task);
     }
 
     fn take_back(&self, task: &Task) {
         self.event(task, "stopped", json!({"withdrawn":true}));
-    }
-
-    // Start the driver of an ordinary task. It is asked for no window, and a
-    // failure is told by the step that needs it.
-    fn warm_up(&mut self, task: &Task, cancelled: &Arc<AtomicBool>) {
-        if task.mode == "act" && self.desktop.is_none() && !self.background_planner() {
-            self.desktop = (self.warm)(self.door, cancelled);
-        }
     }
 
     /// A command for a task that waits for the rest of its sentence. `None`

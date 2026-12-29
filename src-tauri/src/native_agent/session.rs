@@ -28,6 +28,7 @@ mod private_drive_tests;
 #[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_plain_tests;
 mod reach;
+mod ready;
 mod recall;
 mod review;
 #[cfg(windows)]
@@ -74,7 +75,7 @@ use super::planner::limits::{HISTORY, MAX_TURNS, REQUEST_BYTES};
 use super::{
     background_drive,
     conversation::Earlier,
-    desktop::Desktop,
+    desktop::{Desktop, Side},
     holds::{Controls, Holder},
     input_monitor,
     planner::{Planner, Recap, Turn},
@@ -92,6 +93,9 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+type RunningApps = fn(&mut Desktop, Side, &Arc<AtomicBool>) -> Result<Vec<String>, &'static str>;
 
 const CAUTION: &str = "Potentially sensitive action. ";
 
@@ -374,7 +378,7 @@ pub(super) struct Engine<F> {
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
     #[cfg(windows)]
-    running_apps: fn(&Arc<AtomicBool>) -> Result<Vec<String>, &'static str>,
+    running_apps: RunningApps,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
     demo_policy: demo_drive::Policy,
@@ -393,7 +397,7 @@ pub(super) struct Engine<F> {
     /// Only while a request begins with a sentence that is over.
     heard: Option<sentence::Heard>,
     desktop: Option<Desktop>,
-    pub(super) warm: fn(Door, &Arc<AtomicBool>) -> Option<Desktop>,
+    pub(super) warm: fn(&mut Option<Desktop>, Door, Side),
     pub(super) controls: Arc<Controls>,
     pub(super) seat: super::conversation::Seat,
     scrubber: std::sync::LazyLock<Scrubber>,
@@ -466,7 +470,7 @@ impl<F: Fn(String)> Engine<F> {
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             #[cfg(windows)]
-            running_apps: super::desktop::apps_at_start,
+            running_apps: Desktop::names_at_start,
             demo_policy: demo_drive::Policy::new(&invocation),
             // No test writes to the folder of whoever runs it.
             run_logs: super::run_log::folder(|name| std::env::var_os(name)).filter(|_| !cfg!(test)),
@@ -1012,6 +1016,10 @@ impl<F: Fn(String)> Engine<F> {
         let reason = self.scrubber.text(reason);
         self.remember(task, &reason);
         self.event(task, "failed", json!({"reason":reason, "detail":""}));
+        // A window that has to go back first keeps its driver until `settle`.
+        if self.task.is_none() && !self.ahead() {
+            self.end_driver();
+        }
     }
 
     fn done(&mut self, task: &mut Task, summary: &str) {
@@ -1210,7 +1218,7 @@ impl<F: Fn(String)> Engine<F> {
                 let task = field(&msg, "task", 256).unwrap_or_default();
                 (self.emit)(json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string());
             } else if self.is_early(&msg) {
-                self.begin_early(msg, cancelled);
+                self.begin_early(msg);
             } else if matches!(kind, "start" | "drive" | "follow_up") {
                 self.begin(msg, cancelled);
             } else if kind == "step" {
@@ -1703,6 +1711,10 @@ impl<F: Fn(String)> Engine<F> {
             false
         };
         if keep {
+            // One that began with a sentence has its driver since the first words.
+            if self.heard.is_none() {
+                self.make_ready(&task);
+            }
             self.task = Some(task);
         }
     }
@@ -1846,7 +1858,9 @@ impl<F: Fn(String)> Engine<F> {
         #[cfg(windows)]
         if feedback.is_none() && image.is_none() && planner.may_look_first() {
             // The names are compared with the request here and dropped. Without them the model proposes its read.
-            if let Ok(running) = (self.running_apps)(cancelled) {
+            let side = self.side();
+            let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
+            if let Ok(running) = (self.running_apps)(desktop, side, cancelled) {
                 planner.look_first(&running);
             }
             if interrupted(cancelled) {

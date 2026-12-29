@@ -14,6 +14,7 @@ use std::{
 pub(crate) struct Tally {
     /// The drivers and their requests, in the order of their start and sending.
     pub(crate) lines: Vec<&'static str>,
+    drivers: Vec<u32>,
     pub(crate) sent: usize,
     pub(crate) got: usize,
     /// How often a wait ended without anything to do, by its place.
@@ -26,7 +27,16 @@ impl Tally {
     }
 
     pub(crate) fn starts(&self) -> usize {
-        self.lines.iter().filter(|line| line.starts_with("start ")).count()
+        self.drivers.len()
+    }
+
+    pub(super) fn last(&self) -> u32 {
+        *self.drivers.last().unwrap()
+    }
+
+    /// Whether all of its drivers are gone, or go within a second.
+    pub(crate) fn all_ended(&self) -> bool {
+        self.drivers.iter().all(|pid| super::joined::ended(*pid))
     }
 }
 
@@ -66,8 +76,9 @@ pub(crate) fn idle(place: &'static str) {
     note(|tally| *tally.idle.entry(place).or_default() += 1);
 }
 
-pub(super) fn start(access: Access) {
+pub(super) fn start(access: Access, pid: u32) {
     note(|tally| {
+        tally.drivers.push(pid);
         tally.lines.push(match access {
             Access::Metadata => "start metadata",
             Access::Background => "start background",

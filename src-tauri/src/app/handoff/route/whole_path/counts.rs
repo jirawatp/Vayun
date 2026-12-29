@@ -9,7 +9,8 @@ fn open(change: impl FnOnce(&mut Settings, &str)) -> Option<(World, Shared)> {
     let app = world.app.app.clone();
     change(&mut world.saved, &app);
     world.calls = None;
-    Some((world, tally::begin()))
+    let tally = world.tally.clone();
+    Some((world, tally))
 }
 
 /// Read the bytes and the turns of a wait with `--nocapture`. They change a little from run to run.
@@ -18,8 +19,13 @@ fn say(name: &str, tally: &Tally) {
 }
 
 /// Drivers, lists of the running apps, windows looked up, pictures, lists of controls and inputs.
-fn costs(name: &str, tally: &Tally, expected: [usize; 6]) {
+fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 6]) {
     say(name, tally);
+    // The one driver is on its way before the first yes. It is asked for nothing until then.
+    assert!(tally.lines[0].starts_with("start ") && tally.lines[1] == "hello");
+    let early = world.unasked.as_ref().unwrap();
+    assert!(early.len() <= 2 && tally.lines.starts_with(early), "{name}: {early:?}");
+    assert!(tally.all_ended(), "{name}: a driver outlives its task");
     let counts = ["title", "capture", "elements", "execute"].map(|line| tally.count(line));
     let [looked, pictures, controls, inputs] = counts;
     let spent = [tally.starts(), tally.count("list"), looked, pictures, controls, inputs];
@@ -59,7 +65,7 @@ fn an_act_task_with_two_inputs() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("act", &tally, [2, 1, 5, 5, 3, 2]);
+    costs("act", &world, &tally, [1, 1, 5, 5, 3, 2]);
 }
 
 #[test]
@@ -99,7 +105,7 @@ fn a_guide() {
         sleep(Duration::from_millis(200));
         Ok(tally::take(&tally))
     });
-    costs("guide", &tally, [2, 1, 1, 1, 1, 0]);
+    costs("guide", &world, &tally, [1, 1, 1, 1, 1, 0]);
 }
 
 #[test]
@@ -123,7 +129,7 @@ fn a_drive_session() {
         world.call(client, "finish", &json!({"summary":"Done"}), &[])?;
         Ok(tally::take(&tally))
     });
-    costs("drive", &tally, [2, 1, 5, 5, 0, 2]);
+    costs("drive", &world, &tally, [1, 1, 5, 5, 0, 2]);
 }
 
 #[test]
@@ -162,7 +168,7 @@ fn a_background_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("background", &tally, [2, 1, 14, 7, 3, 2]);
+    costs("background", &world, &tally, [1, 1, 14, 7, 3, 2]);
 }
 
 #[test]
@@ -198,7 +204,34 @@ fn a_private_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("private", &tally, [1, 0, 5, 5, 3, 2]);
+    costs("private", &world, &tally, [1, 0, 5, 5, 3, 2]);
+}
+
+#[test]
+fn a_driver_that_nobody_used_ends_with_a_no_and_with_a_stop() {
+    let Some((mut world, tally)) = open(|_, _| {}) else {
+        return;
+    };
+    for line in [r#""type":"answer","allow":false"#, r#""type":"stop""#] {
+        let tally = world.again(|world| {
+            tally::take(&tally);
+            world.page(&start("Open my notes"));
+            let question = world.event(&mut None)?.unwrap();
+            let end = Instant::now() + Duration::from_secs(10);
+            while tally.lock().unwrap().got == 0 {
+                assert!(Instant::now() < end, "nobody made a driver ready");
+                sleep(Duration::from_millis(10));
+            }
+            // It waits with the person, however long they read.
+            sleep(Duration::from_millis(300));
+            assert_eq!(tally.lock().unwrap().lines, ["start foreground", "hello"]);
+            let id = &question["id"];
+            world.page(&format!(r#"{{"dir":"command","task":"t","id":{id},{line}}}"#));
+            assert!(world.event(&mut None).is_err(), "the task is over");
+            Ok(tally::take(&tally))
+        });
+        assert!(tally.all_ended() && tally.lines.len() == 2, "{line}: {:?}", tally.lines);
+    }
 }
 
 #[test]

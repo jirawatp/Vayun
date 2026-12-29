@@ -40,6 +40,10 @@ impl Takeover {
         self.other.as_ref().is_some_and(Desktop::connected)
     }
 
+    pub(super) fn other(&mut self) -> Option<&mut Desktop> {
+        self.other.as_mut()
+    }
+
     pub(super) fn retire_driver(&mut self) {
         if let Some(desktop) = &mut self.other {
             desktop.retire();

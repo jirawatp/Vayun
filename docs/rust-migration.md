@@ -1302,7 +1302,8 @@ Plain images are opaque and the detector only recognizes specific English
 and Thai text. It does not guarantee detection on all screens.
 
 The release worker starts the [desktop driver](#standalone-windows-driver)
-from the app's own executable.
+from the app's own executable, once for each task and ahead of its first step
+([`session/ready.rs`](../src-tauri/src/native_agent/session/ready.rs)).
 
 The [Windows worker](../src-tauri/src/native_agent/desktop.rs) connects
 directly to that driver. It uses Win32 checks, the

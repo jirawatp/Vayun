@@ -206,7 +206,8 @@ launch of a new release, new processes started from an already-used file,
 warm operations, and an authorized visible-window MCP check. In the accepted
 build the first scripted task took 2.777 s, including 2.763 s until process
 creation returned. The in-process Drive worker avoids a new bridge process
-for each task. The first approved read still starts the Windows driver.
+for each task. The Windows driver starts with the task, while the first question is on screen, and one driver
+serves the whole task. A [test](../src-tauri/src/app/handoff/route/whole_path/counts.rs) counts its starts and requests.
 Warm foreground actions include the test client's stability and approval
 checks. Some repeated operations and working-set samples increased.
 
