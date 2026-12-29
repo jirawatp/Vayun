@@ -70,8 +70,8 @@ class Tree:
 class Computer:
     refused = Refused
 
-    def __init__(self, **odd):
-        self.odd, self.jobs = odd, []
+    def __init__(self, cpu_percent=10, **odd):
+        self.cpu_percent, self.odd, self.jobs = cpu_percent, odd, []
 
     def headroom(self):
         pass
@@ -312,7 +312,7 @@ class Run(unittest.TestCase):
             (self.folder / name).mkdir()
             (self.folder / name / "vayun.exe").write_text(name, encoding="utf8")
 
-    def run_kit(self, *labels, more=()):
+    def run_kit(self, *labels, more=(), host=Computer):
         async def measure(*args, **more):
             return dict(net_remote=0, leftover=0)
 
@@ -320,7 +320,7 @@ class Run(unittest.TestCase):
         for label, name in zip(labels, ("before", "after")):
             argv += ["--build", f"{label}={self.folder / name}"]
         with (patch.object(kit, "find_spec", return_value=True), patch.object(kit, "Gap"), redirect_stdout(io.StringIO()),
-              patch.object(windows, "Host", Computer), patch.object(workloads, "measure", measure),
+              patch.object(windows, "Host", host), patch.object(workloads, "measure", measure),
               patch.dict(sys.modules, profile_mcp_calls=SimpleNamespace(Pacer=Pacer))):  # The real one needs mcp.
             return kit.main(argv)
 
@@ -341,6 +341,20 @@ class Run(unittest.TestCase):
             self.run_kit("before", "after", more=["--itself"])
         with self.assertRaisesRegex(SystemExit, "another build"):  # A later evening without the switch.
             self.run_kit("before", "after")
+
+    def test_a_run_without_the_cpu_cap_tells_the_computer_and_the_report(self):
+        hosts = []
+
+        def host(*args):
+            hosts.append(Computer(*args))
+            return hosts[-1]
+
+        self.assertEqual(self.run_kit("before", "after", more=["--without-cpu-cap"], host=host), 0)
+        with self.assertRaisesRegex(SystemExit, "another build, kit or computer"):  # Never into the same report.
+            self.run_kit("before", "after", host=host)
+        self.assertEqual([made.cpu_percent for made in hosts], [100, 10])
+        report = json.loads((self.folder / "out/after.json").read_text(encoding="utf8"))
+        self.assertEqual((report["protocol"]["cpu_percent"], report["protocol"]["memory_mib"]), (100, 1920))
 
     def test_a_build_named_after_the_person_is_refused_before_anything_runs(self):
         with self.assertRaisesRegex(SystemExit, "without the name"):
@@ -418,6 +432,33 @@ class Verdict(unittest.TestCase):
         self.assertRegex(first, r"Memory \| private bytes, idle \| worker \| 100 bytes \| 3\.0 MiB \| NO, WORSE")
         self.assertIn("Live models", self.text.getvalue())
         self.assertIn("FAIL", self.text.getvalue())
+
+    def test_the_times_without_the_cap_stand_next_to_the_others(self):
+        def pair(percent, scale):
+            made = report("reference"), report("end", scale)
+            for side in made:
+                side["protocol"]["cpu_percent"] = percent
+            return made
+
+        def summary(*reports):
+            paths = [self.folder / f"{n}.json" for n in range(len(reports))]
+            for path, content in zip(paths, reports):
+                path.write_text(json.dumps(content), encoding="utf8")
+            self.text = io.StringIO()
+            with redirect_stdout(self.text), redirect_stderr(self.text):
+                return kit.main(["summary", *map(str, paths)])
+
+        self.assertEqual(summary(*pair(10, 0.5), *pair(100, 0.9)), 0)
+        capped, free = self.text.getvalue().split("**The times without the CPU cap**")
+        self.assertIn("| yes |", capped)
+        rows = [line.split("|") for line in free.split("\n\n")[1].splitlines()[2:]]
+        self.assertEqual({row[2].strip() for row in rows}, {
+            metric.about for name, metric in rules.METRICS.items() if metric.unit in ("ms", "1/s")})
+        # Worse without the cap is worse, although it is better with it.
+        self.assertEqual(summary(*pair(10, 0.5), *pair(100, 1.5)), 1)
+        self.assertEqual(summary(*pair(10, 0.5), *pair(10, 0.5)), 2)
+        self.assertIn("without the CPU cap", self.text.getvalue())
+        self.assertEqual(summary(*pair(10, 0.5), report("reference")), 2)
 
     def test_numbers_are_written_as_a_person_writes_them(self):
         for value, unit, text in ((1234.5, "ms", "1.23 s"), (12.345, "ms", "12.3 ms"), (2500, "ms CPU", "2.50 s CPU"),

@@ -16,6 +16,7 @@ Phase 1 and 3.3 hours for the six of Phase 2.
   no way to reach the computer. It declines every other question or stops the task.
 - Everything together, the kit included, stays under the
   [limits for Windows tests](../../native/guard/README.md): 10% CPU, 1,920 MiB, 32 processes, below normal priority.
+  Only with `--without-cpu-cap` the 10% does not apply. The other three always do.
 - It looks at the free memory every five seconds, and stops when the PC runs short of it.
 - It never installs, updates or removes anything. It refuses a folder with an uninstaller, and it does not start while
   a Vayun is open, also one that an MCP client started. It ends only processes it started.
@@ -164,6 +165,18 @@ $Run = "qa\phase_bench.py", "run", "--build", "reference=$Reference", "--build",
 Ctrl+C stops the kit and what it started. The workloads that are done are kept. The open one is noted as interrupted,
 with the runs that had failed by then, and has to be run again.
 
+Two more sessions are worth an evening each. They can run on any day, each into a folder of its own:
+
+```powershell
+# How far apart does this PC measure one and the same program? Do this first: it tells whether the PC is quiet enough.
+& $Py -I -B qa\phase_bench.py run --itself --build "reference=$Reference" --out "$Work\noise" --only mcp-drive --only worker
+& $Py -I -B qa\phase_bench.py compare "$Work\noise\reference.json" "$Work\noise\reference-again.json"
+
+# The times as in daily use, without the CPU cap. In a new window: the cap of an earlier run stays with its window.
+$Free = "qa\phase_bench.py", "run", "--without-cpu-cap", "--build", "reference=$Reference", "--build", "end=$End", "--out", "$Work\free"
+& $Py -I -B @Free --only mcp-drive --only desktop-demo
+```
+
 ## 5. Compare
 
 ```powershell
@@ -177,7 +190,15 @@ $LASTEXITCODE
 | 1 | At least one metric is worse than in the original build, or a run of the end build failed. |
 | 2 | A metric shows no gain, evidence is missing, noisy or inconclusive, the two files cannot be compared, or the verdict could not be shown or saved. |
 
-Without `--all` it lists only what did not pass. `no gain` means the same value as before: improve it, or have the owner
+`summary` prints the same as Markdown for a reader: the points the owner asked for, then every metric with its value
+before and after and whether it is better. With four files it adds the times without the CPU cap.
+
+```powershell
+& $Py -I -B qa\phase_bench.py summary "$Report\reference.json" "$Report\end.json" > "$Work\summary.md"
+& $Py -I -B qa\phase_bench.py summary "$Report\reference.json" "$Report\end.json" "$Work\free\reference.json" "$Work\free\end.json"
+```
+
+Without `--all`, `compare` lists only what did not pass. `no gain` means the same value as before: improve it, or have the owner
 decide that it cannot get better, and write that down. For `inconclusive`, measure again with more blocks (`--blocks 10`) into
 a new folder. For `noisy`, first find out what else ran on the PC. Do not choose between two reports: keep both, and say
 in the write-up why the second one was made. Put the two reports and the verdict under `qa/windows-runtime/` with the

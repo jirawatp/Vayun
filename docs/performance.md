@@ -96,7 +96,10 @@ default, and four are the least for a verdict. With 52 to 72 rows per workload a
 **Limits of the numbers.**
 
 - Everything shares the 10% CPU cap of the [Windows test limits](../native/guard/README.md), so times are longer than
-  in daily use. They compare two builds and say little about either alone.
+  in daily use. They compare two builds and say little about either alone. `run --without-cpu-cap` measures the same
+  without that one limit, into reports of its own. `summary` puts its times next to the others.
+- Two runs of the same program differ too. `run --itself` puts one build in both places and shows by how much, for every
+  metric. That is never a verdict, and it does not soften one: the rule stays the same.
 - `cpu_active_percent` and `gpu_active_percent` are taken at a fixed pace. Back to back, a faster build would look busier
   because it finishes more. When a build cannot keep the pace, both are `missing`.
 - Windows adds up CPU time in steps of about 16 ms. A small program can show 0 for its start or its idle window. Only a

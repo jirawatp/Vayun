@@ -83,22 +83,56 @@ class CloseTiming(unittest.IsolatedAsyncioTestCase):
                 self.api.CloseHandle.assert_called_once_with(42)
 
 
-class ProbeSettings(unittest.TestCase):
-    def test_the_demo_probe_passes_on_windows_folders_and_nothing_of_the_person(self):
+class DemoProbe(unittest.TestCase):
+    """What qa/bench_remote_demo.py lends to the other probes."""
+
+    def setUp(self):
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qa"))
         self.addCleanup(sys.path.pop, 0)
-        from bench_remote_demo import environment
+        import bench_remote_demo
+        self.probe = bench_remote_demo
 
+    def test_the_demo_probe_passes_on_windows_folders_and_nothing_of_the_person(self):
         outside = dict(SystemRoot="C:/Windows", PATH="kept", OPENAI_API_KEY="made-up", HTTPS_PROXY="made-up",
                        VAYUN_BRIDGE_DIR="made-up", VAYUN_FAKE="made-up", PYTHONPATH="made-up")
         with patch.dict("os.environ", outside, clear=True):
-            env = environment(Path("profile"))
+            env = self.probe.environment(Path("profile"))
         self.assertNotIn("made-up", env.values())
         self.assertEqual({k.upper() for k in env}, {"SYSTEMROOT", "PATH", "VAYUN_NATIVE_DRIVE", "VAYUN_HOME",
                                                     "VAYUN_MCP_FILE", "WEBVIEW2_USER_DATA_FOLDER"})
         self.assertEqual(env["VAYUN_HOME"], "profile")
 
+    def test_a_probe_without_the_cpu_cap_never_hides_a_cap_that_is_there(self):
+        probe = self.probe
+
+        def window(rate):
+            """The job this console window is in: with this CPU cap, or without a job."""
+            def query(_, kind, data, *rest):
+                if rate is None:
+                    return 0
+                if kind == probe.limits.CPU_RATE_CONTROL_INFORMATION:
+                    data._obj.flags, data._obj.rate = 5, rate
+                else:
+                    data._obj.flags = (probe.limits.JOB_OBJECT_LIMIT_JOB_MEMORY
+                                       | probe.limits.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+                    data._obj.job_memory = 1920 * 1024**2
+                return 1
+            return SimpleNamespace(QueryInformationJobObject=query)
+
+        for rate, asked, given in ((None, (), [10]), (None, (100,), [100]), (1000, (), []), (1000, (100,), None)):
+            with (patch.object(probe.ct, "WinDLL", create=True, return_value=window(rate)),
+                  patch.object(probe.limits, "limit_process_tree") as limit):
+                if given is None:
+                    with self.assertRaisesRegex(probe.ProbeFailure, "new one"):
+                        probe.guard(*asked)
+                    limit.assert_not_called()
+                else:
+                    probe.guard(*asked)
+                    self.assertEqual([call.args[0] for call in limit.call_args_list], given)
+
+
+class ProbeSettings(unittest.TestCase):
     def test_default_cloud_selects_only_openai_without_a_routing_override(self):
         # Stub the Windows-only desktop dependencies even on Windows.
         def environment(folder):

@@ -224,9 +224,9 @@ class Job:
 
 
 class Host:
-    """This computer. The process that makes one is under the 10% and 1,920 MiB caps from then on, for good."""
+    """This computer. The process that makes one is under the CPU cap and the 1,920 MiB from then on, for good."""
 
-    def __init__(self):
+    def __init__(self, cpu_percent=limits.CPU_PERCENT):
         if sys.platform != "win32" or struct.calcsize("P") != 8:
             raise SystemExit("Measuring needs 64-bit Windows. The plan and compare commands run anywhere.")
         from bench_remote_demo import ProbeFailure, guard, headroom
@@ -247,8 +247,8 @@ class Host:
         self.close = bind("CloseHandle", win.BOOL, handle)
         if self._named("vayun.exe"):
             raise SystemExit("Close Vayun and the apps that use it over MCP first. The kit does not touch a running copy")
-        guard()
         try:
+            guard(cpu_percent)
             headroom()
         except ProbeFailure as error:
             raise SystemExit(f"Not started: {error}") from None

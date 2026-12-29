@@ -338,7 +338,8 @@ def compare(reference, end):
     overall = FAIL if FAIL in verdicts else PASS if verdicts == {PASS} else "blocked"
     skipped = {**reference["no_counterpart"], **end["no_counterpart"]}
     return dict(verdict="itself" if itself[0] else overall, rows=rows, no_counterpart=skipped, interrupted=stopped, uncovered=list(UNCOVERED),
-                package=_package(reference, end))
+                package=_package(reference, end), cpu_percent=reference["protocol"].get("cpu_percent"),
+                builds=[report["identity"]["digest"] for report in (reference, end)])
 
 
 def _package(*reports):

@@ -51,7 +51,8 @@ def environment(folder):
                 WEBVIEW2_USER_DATA_FOLDER=str(folder / "webview"))
 
 
-def guard():
+def guard(cpu_percent=limits.CPU_PERCENT):
+    """The limits of a Windows test for this process and all it starts. Only the CPU cap can be another one."""
     # Do not nest another CPU quota under an already capped test runner.
     kernel = ct.WinDLL("kernel32", use_last_error=True)
     cpu, job = limits.CpuRate(), limits.Limits()
@@ -62,8 +63,9 @@ def guard():
               and cpu.flags & hard == hard and 0 < cpu.rate <= 1000
               and job.flags & limits.JOB_OBJECT_LIMIT_JOB_MEMORY and 0 < job.job_memory <= 2 * 1024**3
               and job.flags & limits.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    require(not capped or cpu_percent == limits.CPU_PERCENT, "This window already has the CPU cap. Use a new one")
     if not capped:
-        limits.limit_process_tree()
+        limits.limit_process_tree(cpu_percent)
 
 
 def headroom():
