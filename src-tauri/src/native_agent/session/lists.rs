@@ -251,7 +251,7 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, id, RESTRICTED);
         };
         planner.show_list(list);
-        task.observation = Some((target.to_owned(), Instant::now()));
+        task.saw(target);
         self.did(task, &op.title, target);
         self.simple(task, "thinking");
         self.plan(task, Some(planner::LISTED), None, cancelled)

@@ -625,6 +625,7 @@ whenever the question can hold words of that window. In doubt it asks in Vayun.
 | --- | --- |
 | May this model plan the task | Your client's form, if the switch is on |
 | May it read a window, list the running apps, open an app or bring it forward | Your client's form |
+| The same for an app that your request does not name, once the model has read another window | Vayun |
 | A click, drag or scroll at a place, a key or shortcut | Your client's form |
 | One whole screen, or a click on something in its picture. The question names a program | Vayun |
 | The look of a guide. One yes there covers up to 16 looks | Vayun |
