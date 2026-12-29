@@ -56,10 +56,12 @@ function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler, [switch]$
     foreach ($Marker in $VayunDesktopMarkers) {
         if ($Desktop -and !$Text.Contains($Marker)) { throw "The app does not hold its desktop driver: $Marker" }
     }
+    # Fold the case once. Ignoring it in every search takes several times as long.
+    $Folded = $Text.ToLowerInvariant()
     foreach ($Name in $VayunRetiredReferences) {
-        foreach ($Form in $Name, $Name.Replace('/', '\')) {
+        foreach ($Form in @($Name, $Name.Replace('/', '\') | Select-Object -Unique)) {
             foreach ($Encoding in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
-                if ($Text.IndexOf($Latin.GetString($Encoding.GetBytes($Form)), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                if ($Folded.Contains($Latin.GetString($Encoding.GetBytes($Form.ToLowerInvariant())))) {
                     throw "Application refers to the retired Python or C# runtime: $Name"
                 }
             }
