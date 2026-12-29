@@ -33,6 +33,9 @@ struct Desk {
     /// Frames wait here until they are taken.
     pool: VecDeque<Shot>,
     running: u32,
+    /// The window sends nothing.
+    silent: bool,
+    lost: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +72,8 @@ impl Card {
             size: AREA.size().unwrap(),
             pool: VecDeque::new(),
             running: 0,
+            silent: false,
+            lost: false,
         })))
     }
 
@@ -79,7 +84,7 @@ impl Card {
     /// The window draws something. A running capture gets a frame of it.
     fn draw(&self) {
         let mut desk = self.desk();
-        if desk.running > 0 {
+        if desk.running > 0 && !desk.silent {
             let shot = Shot {
                 shade: desk.shade,
                 size: desk.size,
@@ -114,11 +119,19 @@ impl Graphics for Card {
         Ok(self.desk().size)
     }
     fn device(&self) -> Result<()> {
-        self.desk().made.devices += 1;
+        let mut desk = self.desk();
+        desk.made.devices += 1;
+        desk.lost = false;
         Ok(())
+    }
+    fn alive(&self, (): &()) -> bool {
+        !self.desk().lost
     }
     fn start(&self, (): &(), (): &(), _: [u32; 2]) -> Result<Running> {
         let mut desk = self.desk();
+        if desk.lost {
+            return Err(FAILED);
+        }
         desk.made.captures += 1;
         desk.running += 1;
         let card = self.clone();
@@ -212,5 +225,45 @@ fn ten_pictures_while_the_window_changes_its_size() {
         scene.clock.after(5 * MS, move || other.desk().size[0] += 1);
         assert_eq!(scene.miss(), CHANGED.detail);
     }
-    assert_eq!(card.desk().made.devices, 5);
+    assert_eq!(card.desk().made.devices, 1, "the window's fault, not the device's");
+}
+
+#[test]
+fn a_device_that_may_be_lost_is_made_again() {
+    let (card, mut scene) = stage();
+    let devices = |card: &Card| card.desk().made.devices;
+    scene.take(1280).unwrap();
+    // Lost while the window also changed its size.
+    let other = card.clone();
+    scene.clock.after(5 * MS, move || {
+        let mut desk = other.desk();
+        desk.size[0] += 1;
+        desk.lost = true;
+    });
+    assert_eq!(scene.miss(), CHANGED.detail);
+    card.desk().size = AREA.size().unwrap();
+    scene.take(1280).unwrap();
+    assert_eq!(devices(&card), 2);
+    // Lost between two pictures: this one is missed, the next one is there.
+    card.desk().lost = true;
+    assert_eq!(scene.miss(), FAILED.detail);
+    scene.take(1280).unwrap();
+    assert_eq!(devices(&card), 3);
+}
+
+#[test]
+fn a_window_without_frames_keeps_the_device_once() {
+    let (card, mut scene) = stage();
+    card.desk().silent = true;
+    assert_eq!(scene.miss(), NO_FRAME.detail);
+    card.desk().silent = false;
+    scene.take(1280).unwrap();
+    assert_eq!(card.desk().made.devices, 1);
+    card.desk().silent = true;
+    for _ in 0..2 {
+        assert_eq!(scene.miss(), NO_FRAME.detail);
+    }
+    card.desk().silent = false;
+    scene.take(1280).unwrap();
+    assert_eq!(card.desk().made.devices, 2, "twice in a row can be the device");
 }

@@ -169,14 +169,14 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     Ok(reply)
 }
 
+const ELSEWHERE: Failure = unavailable("The picture does not match the window's place on the screen.");
+
 /// Where on the screen the pixels of a captured window are. The compositor does
 /// not say, so one of the window's two rectangles must have exactly their
 /// size. A place that is only likely would send a click somewhere else.
 fn place(size: [u32; 2], frame: Option<Rect>, bounds: Option<Rect>) -> Result<Rect> {
     let fits = |area: &Rect| area.size() == Some(size);
-    frame.filter(fits).or(bounds.filter(fits)).ok_or(unavailable(
-        "The picture does not match the window's place on the screen.",
-    ))
+    frame.filter(fits).or(bounds.filter(fits)).ok_or(ELSEWHERE)
 }
 
 /// Input on a larger desktop is not supported, so no picture of one is taken.

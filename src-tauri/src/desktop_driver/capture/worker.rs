@@ -53,6 +53,12 @@ pub(super) trait Source {
     fn grab_display(&mut self, _area: Rect, _request: &Request) -> Result<Pixels> {
         Err(BROKEN)
     }
+
+    /// Whether this failure says something about the window only, so that the
+    /// next picture may use the same graphics device.
+    fn sound(&mut self, _failure: &Failure) -> bool {
+        false
+    }
 }
 
 pub(super) enum Subject {
@@ -60,7 +66,7 @@ pub(super) enum Subject {
     Display(Rect),
 }
 
-/// Makes a source on the thread, again after each failure.
+/// Makes a source on the thread, again after each failure that can be its own.
 pub(super) type Make = Box<dyn Fn() -> Result<Box<dyn Source>> + Send>;
 
 pub(super) struct Job {
@@ -162,9 +168,16 @@ fn serve(surface: &dyn Surface, make: &Make, orders: &Receiver<Order>) {
     let mut source = None;
     while let Ok(order) = orders.recv() {
         let Order { job, request, answer } = order;
-        let taken = catch_unwind(AssertUnwindSafe(|| take(surface, make, &mut source, &job, &request)));
-        let taken = taken.unwrap_or(Err(BROKEN));
-        if taken.is_err() {
+        let taken = catch_unwind(AssertUnwindSafe(|| {
+            let taken = take(surface, make, &mut source, &job, &request);
+            let sound = match (&taken, &mut source) {
+                (Err(failure), Some(source)) => !failure.stops() && source.sound(failure),
+                _ => true,
+            };
+            (taken, sound)
+        }));
+        let (taken, sound) = taken.unwrap_or((Err(BROKEN), false));
+        if !sound {
             // A graphics device can be lost for good. The next picture starts
             // with a new one. The answer waits, so that nobody uses the
             // thread while it cleans up.

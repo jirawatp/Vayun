@@ -46,6 +46,10 @@ impl Graphics for Gpu {
         Device::new().map_err(|_| FAILED)
     }
 
+    fn alive(&self, device: &Device) -> bool {
+        device.alive()
+    }
+
     fn start(&self, device: &Device, item: &Self::Item, size: [u32; 2]) -> Result<Capture> {
         Capture::start(device, item, size, None).map_err(|_| FAILED)
     }

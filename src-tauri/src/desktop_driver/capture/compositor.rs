@@ -9,7 +9,7 @@
 use super::{
     image, place, unavailable,
     worker::{Pixels, Source},
-    Geometry, Surface,
+    Geometry, Surface, ELSEWHERE,
 };
 use crate::{
     desktop_driver::{
@@ -30,6 +30,7 @@ const PIXELS: Duration = Duration::from_millis(2000);
 
 pub(super) const FAILED: Failure = unavailable("Windows could not capture this window.");
 const NO_FRAME: Failure = unavailable("The window sent no picture in time.");
+const NO_PIXELS: Failure = unavailable("The graphics card gave no pixels in time.");
 pub(super) const GONE: Failure = unavailable("This screen is gone or has another size now.");
 const CHANGED: Failure = unavailable("The window changed its size during the capture.");
 
@@ -47,6 +48,8 @@ pub(super) trait Graphics {
     fn display(&self, area: Rect) -> Result<(Self::Item, Rect)>;
     fn size(&self, item: &Self::Item) -> Result<[u32; 2]>;
     fn device(&self) -> Result<Self::Device>;
+    /// `false` when the device is lost for good.
+    fn alive(&self, device: &Self::Device) -> bool;
     fn start(&self, device: &Self::Device, item: &Self::Item, size: [u32; 2]) -> Result<Self::Capture>;
     /// The oldest waiting frame.
     fn next(&self, capture: &Self::Capture) -> Result<Option<Self::Frame>>;
@@ -64,6 +67,8 @@ pub(super) trait Graphics {
 /// while the client is not waiting for a picture.
 pub(super) struct Compositor<G: Graphics> {
     device: Option<G::Device>,
+    /// The last capture sent no frame at all.
+    silent: bool,
     surface: Arc<dyn Surface>,
     /// Outlives everything it made.
     graphics: G,
@@ -71,9 +76,9 @@ pub(super) struct Compositor<G: Graphics> {
 
 /// The limit is ours, so its end is a missed picture and not the end of the
 /// client's request.
-fn wait(limited: &Request, time: Duration) -> Result<()> {
+fn wait(limited: &Request, time: Duration, missed: Failure) -> Result<()> {
     limited.wait(time).map_err(|failure| match failure.code {
-        Code::DeadlineExceeded => NO_FRAME,
+        Code::DeadlineExceeded => missed,
         _ => failure,
     })
 }
@@ -96,12 +101,24 @@ impl<G: Graphics> Source for Compositor<G> {
             (all == area && all.size() == Some(size)).then_some(all).ok_or(GONE)
         })
     }
+
+    fn sound(&mut self, failure: &Failure) -> bool {
+        // One window may have nothing to show. Twice in a row it may as well
+        // be the device, which does not always know that it is lost.
+        if *failure == NO_FRAME && std::mem::replace(&mut self.silent, true) {
+            return false;
+        }
+        let window = [NO_FRAME, GONE, CHANGED, ELSEWHERE].contains(failure);
+        let device = self.device.as_ref();
+        window && device.is_none_or(|device| self.graphics.alive(device))
+    }
 }
 
 impl<G: Graphics> Compositor<G> {
     pub(super) fn new(graphics: G, surface: Arc<dyn Surface>) -> Self {
         Self {
             device: None,
+            silent: false,
             surface,
             graphics,
         }
@@ -126,9 +143,10 @@ impl<G: Graphics> Compositor<G> {
         let frame = loop {
             match graphics.next(&capture)? {
                 Some(frame) => break frame,
-                None => wait(&first, Duration::from_millis(5))?,
+                None => wait(&first, Duration::from_millis(5), NO_FRAME)?,
             }
         };
+        self.silent = false;
         if graphics.content(&frame)? != Some(size) {
             return Err(CHANGED);
         }
@@ -137,7 +155,7 @@ impl<G: Graphics> Compositor<G> {
         graphics.copy(device, &mut memory, &frame)?;
         let mut rgb: Vec<Pixel> = image::room(size)?;
         while !graphics.rows(device, &mut memory, &mut |row| image::append(row, &mut rgb))? {
-            wait(&pixels, Duration::from_millis(2))?;
+            wait(&pixels, Duration::from_millis(2), NO_PIXELS)?;
         }
         Ok(Pixels { area, rgb })
     }

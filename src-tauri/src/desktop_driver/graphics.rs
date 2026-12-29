@@ -126,6 +126,13 @@ impl Device {
         Ok(Self { context, native })
     }
 
+    /// `false` once Windows took the graphics card away. No call on this
+    /// device works any more then.
+    pub(super) fn alive(&self) -> bool {
+        // SAFETY: a plain call on an owned object.
+        unsafe { self.native.GetDeviceRemovedReason() }.is_ok()
+    }
+
     /// The same device as the capture API wants to see it.
     fn winrt(&self) -> Result<IDirect3DDevice> {
         let device: IDXGIDevice = self.native.cast()?;
@@ -398,6 +405,7 @@ mod tests {
     fn a_part_of_a_texture_is_read_back_row_by_row() {
         let _apartment = Apartment::enter().unwrap();
         let device = Device::new().unwrap();
+        assert!(device.alive());
         let source = texture(&device, [70, 50]);
         // An odd width gives rows with padding at the end.
         let mut readback = Readback::new(&device, [13, 9]).unwrap();

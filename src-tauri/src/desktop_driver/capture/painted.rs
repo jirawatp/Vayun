@@ -11,7 +11,7 @@ use crate::desktop_driver::{
     request::Request,
     screen::Rect,
     testbed::{pixel, wine, PICTURE},
-    wire::Result,
+    wire::{Failure, Result},
 };
 use std::sync::Arc;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetPropW};
@@ -38,6 +38,10 @@ impl Source for Painted {
             area,
             rgb: (0..height).flat_map(row).collect(),
         })
+    }
+
+    fn sound(&mut self, failure: &Failure) -> bool {
+        self.real.sound(failure)
     }
 
     /// A plain screen with the window in front on it, if that is a painted one.
