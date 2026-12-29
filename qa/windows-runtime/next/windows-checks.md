@@ -287,9 +287,10 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 
 ### B12 งานตรวจไดรเวอร์บนเครื่องของ GitHub
 
-ขออนุญาต: ต้อง เพราะเริ่มได้เมื่อมี PR หรือไฟล์นี้อยู่ใน `main` ทางที่กระทบน้อยสุดคือ draft PR เข้า `vayun/preview`
+ขออนุญาต: เน็ต (branch ต้องอยู่บน GitHub แล้ว) ไม่ต้องเปิด PR
 
-- **ทำ** ให้ workflow `windows-desktop` รันหนึ่งครั้ง ที่นั่นใช้เมาส์และจอจริงได้โดยไม่แตะเครื่องคุณ
+- **ทำ** ดูงาน `windows-desktop` ในรอบที่ B14 สั่ง ที่นั่นใช้เมาส์และจอจริงได้โดยไม่แตะเครื่องคุณ
+  สั่งไฟล์ `windows-desktop.yml` ตรง ๆ ได้เมื่อไฟล์นี้อยู่ใน `main` แล้วเท่านั้น
 - **ต้องได้** เขียวภายใน 60 นาที เทสที่ขึ้น `skipped` ได้มีสองข้อในรายการ `MaySkip` เท่านั้น ให้ดูกลุ่มนี้ก่อน
   - `a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected`
   - `joined::takeover`, `joined::beside`, `joined::screen`
@@ -312,6 +313,7 @@ data:text/html,<title>Counter</title><script>n=0</script><button style="font-siz
 ขออนุญาต: เน็ต (branch ต้องอยู่บน GitHub แล้ว)
 
 - **ทำ** สั่ง `gh workflow run tests.yml --ref <ชื่อ branch>` วิธีนี้ไม่ต้องเปิด PR และรันทุกงานใน `tests.yml`
+  รวมงานตรวจไดรเวอร์ `windows-desktop` (B12) ด้วย
   PR ที่ยังเป็น draft จะข้ามงานเหล่านี้
 - **ต้องได้** `core`, `core-windows`, `core-macos` และ `package-windows` เขียว สี่งานนี้ยังไม่เคยรันบน GitHub
 - **ถ้าไม่ได้** `core` ตก: PR จะรวมเข้า `main` ไม่ได้ `core-windows` ตก: เทียบชื่อเทสกับ B2

@@ -177,6 +177,12 @@ jobs:
       - run: cargo test --locked --lib --quiet
         working-directory: src-tauri
 
+  # The Windows driver on a real desktop. A pull request that changes the driver starts that workflow itself. GitHub starts
+  # a workflow by hand only when the default branch has its file, so a manual run of this one brings the branch's own.
+  windows-desktop:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/windows-desktop.yml
+
   # How the Windows package is built and checked, with small fixtures: the build scripts, the closed inventory, the
   # notices and the refusal of Python and .NET files. No app, installer or helper is built or started. Not in the
   # required set yet.

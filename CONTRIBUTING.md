@@ -111,8 +111,9 @@ also run on Linux. The job runs the tests of the standard build a second time in
 `build-exe.ps1` has to work there too.
 
 `windows-desktop` is a workflow of its own. It runs the Windows driver's tests with real windows, input and pictures on
-the desktop of a hosted runner ([what it covers](qa/windows-runtime/rust-driver.md#the-hosted-check)). Those tests skip
-themselves on your computer. Do not set the variable that switches them on.
+the desktop of a hosted runner ([what it covers](qa/windows-runtime/rust-driver.md#the-hosted-check)). A pull request that
+changes the driver starts it, and so does a manual run of `tests.yml`. Those tests skip themselves on your computer. Do not
+set the variable that switches them on.
 
 A pull request runs only the jobs that read a file it changes; a push to `main` runs all of them. The list is in
 `scripts/ci_jobs.py`. When a job starts to read another file or folder, add it there. A file the list does not name

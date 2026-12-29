@@ -189,7 +189,7 @@ one library that the app needs for its glass effect. A stub took its place.
 the same tests on a Windows runner of GitHub, with real input and with
 pictures from the compositor. It replaces the Windows part of
 `background-mode.yml`. A pull request that changes the driver or its client
-starts it. It needs no secret. [Which old case is where](driver-cases.md).
+starts it, and so does a manual run of `tests.yml`. It needs no secret. [Which old case is where](driver-cases.md).
 
 The tests ask `testbed::real_input` first. It says yes in Wine, and on
 Windows only with `VAYUN_TESTS_USE_THIS_DESKTOP=hosted-runner` on a runner
