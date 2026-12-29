@@ -7,15 +7,17 @@ use socket2::{Domain, Socket, Type};
 use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 const LIMIT: u64 = 256 * 1024;
 // The SDK permits 8 MiB of content. Leave room for the surrounding step reply.
 const DRIVE_REPLY: u64 = 8 * 1024 * 1024 + 64 * 1024;
+/// Its name for the folder of its files.
+pub(super) const APP: &str = "com.jirawatp.vayun";
 pub(super) const UNAVAILABLE: &str = "Vayun is not running, or MCP is off in Settings";
 const REFUSED: &str = "Vayun refused the connection. Restart it or re-enable MCP in Settings.";
 
@@ -99,7 +101,7 @@ fn explicit_path(file: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf
 
 // Only the override is process-scoped. Windows resolves the default roaming
 // folder on demand, like the desktop app. Never open the file for discovery.
-pub(super) static OVERRIDE: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+static OVERRIDE: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
     explicit_path(
         std::env::var_os("VAYUN_MCP_FILE").map(PathBuf::from),
         std::env::var_os(crate::dev_home::VARIABLE).map(PathBuf::from),
@@ -121,15 +123,40 @@ fn read_endpoint(mut file: impl Read, data: &mut [u8; 4097]) -> io::Result<&[u8]
     Err(io::ErrorKind::InvalidData.into())
 }
 
-fn endpoint(data: &mut [u8; 4097]) -> Option<Endpoint<'_>> {
-    let default;
-    let path = match OVERRIDE.as_ref() {
-        Some(path) => path,
-        None => {
-            default = dirs::data_dir()?.join("com.jirawatp.vayun/mcp.json");
-            &default
+/// The folder of the app that answered last. Its settings are there too.
+static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[cfg(windows)]
+pub(super) fn app_folder() -> Option<PathBuf> {
+    FOLDER.lock().ok()?.clone()
+}
+
+/// Where that folder is unless somebody moved it. The shell knows for sure, but it brings the libraries of the screen.
+fn usual_folder() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return Some(super::scrub::profile_directory()?.join("AppData/Roaming").join(APP));
+    #[cfg(not(windows))]
+    None
+}
+
+/// Tries the usual folder first. Only a login that works proves it, so after any problem the system has its say.
+fn find<T>(
+    usual: Option<PathBuf>,
+    known: impl FnOnce() -> Option<PathBuf>,
+    mut login: impl FnMut(&Path) -> Result<T, &'static str>,
+) -> Result<(T, PathBuf), &'static str> {
+    let mut problem = UNAVAILABLE;
+    if let Some(folder) = &usual {
+        match login(&folder.join("mcp.json")) {
+            Ok(link) => return Ok((link, folder.clone())),
+            Err(reason) => problem = reason,
         }
-    };
+    }
+    let folder = known().filter(|folder| usual.as_ref() != Some(folder)).ok_or(problem)?;
+    Ok((login(&folder.join("mcp.json"))?, folder))
+}
+
+fn endpoint<'a>(path: &Path, data: &'a mut [u8; 4097]) -> Option<Endpoint<'a>> {
     let file = timed!(ENDPOINT_OPEN, std::fs::File::open(path)).ok()?;
     let data = timed!(ENDPOINT_READ, read_endpoint(&file, data)).ok()?;
     let ep: Endpoint = timed!(ENDPOINT_JSON, serde_json::from_slice(data)).ok()?;
@@ -251,11 +278,26 @@ impl Link {
 
     fn open<'a, W: Write>(
         generation: u64,
+        mut socket: Option<Socket>,
+        deadline: Instant,
+    ) -> Result<(Self, BufReader<Reader<'a, W>>), &'static str> {
+        let mut login = |path: &Path| Self::login(generation, path, socket.take(), deadline);
+        if let Some(path) = OVERRIDE.as_ref() {
+            return login(path);
+        }
+        let (link, folder) = find(usual_folder(), || Some(dirs::data_dir()?.join(APP)), login)?;
+        *FOLDER.lock().map_err(|_| UNAVAILABLE)? = Some(folder);
+        Ok(link)
+    }
+
+    fn login<'a, W: Write>(
+        generation: u64,
+        path: &Path,
         socket: Option<Socket>,
         deadline: Instant,
     ) -> Result<(Self, BufReader<Reader<'a, W>>), &'static str> {
         let mut data = [0; 4097];
-        let ep = endpoint(&mut data).ok_or(UNAVAILABLE)?;
+        let ep = endpoint(path, &mut data).ok_or(UNAVAILABLE)?;
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
         let socket = socket.or_else(prepare).ok_or(UNAVAILABLE)?;
         timed!(TCP, socket.connect_timeout(&addr.into(), remaining(deadline)?)).map_err(|_| UNAVAILABLE)?;
@@ -609,6 +651,46 @@ mod tests {
             assert_eq!(read_endpoint(parts, &mut buf).unwrap(), &data[..size]);
         }
         assert!(read_endpoint(&data[..], &mut buf).is_err());
+    }
+
+    #[test]
+    fn the_system_is_asked_for_the_folder_only_when_the_usual_one_does_not_answer() {
+        let path = |name: &str| Some(PathBuf::from(name));
+        for (usual, known, answers, tried, found) in [
+            (path("usual"), None, "usual", vec!["usual"], Ok("usual")),
+            (path("usual"), path("usual"), "", vec!["usual"], Err("usual")),
+            (path("usual"), path("moved"), "moved", vec!["usual", "moved"], Ok("moved")),
+            (path("usual"), path("moved"), "", vec!["usual", "moved"], Err("moved")),
+            (None, path("moved"), "moved", vec!["moved"], Ok("moved")),
+            (None, None, "", vec![], Err(UNAVAILABLE)),
+        ] {
+            let mut seen = Vec::new();
+            let known = || {
+                assert_ne!(answers, "usual");
+                known
+            };
+            let result = find(usual, known, |file| {
+                assert!(file.ends_with("mcp.json"));
+                let folder = file.parent().unwrap().to_str().unwrap();
+                seen.push(folder.to_owned());
+                let problem = if folder == "usual" { "usual" } else { "moved" };
+                (folder == answers).then_some(()).ok_or(problem)
+            });
+            assert_eq!(result.map(|((), folder)| folder), found.map(PathBuf::from));
+            assert_eq!(seen, tried);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_usual_folder_is_the_one_of_the_system() {
+        let system = dirs::data_dir().unwrap();
+        // Not where somebody moved it.
+        if system.starts_with(dirs::home_dir().unwrap()) && usual_folder().is_some() {
+            assert!(usual_folder() == Some(system.join(APP)));
+        }
+        // The settings are looked for in the same place.
+        assert!(dirs::config_dir() == Some(system));
     }
 
     #[test]

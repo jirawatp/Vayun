@@ -42,6 +42,8 @@ pub mod key_hold;
 pub mod keys;
 pub mod language;
 pub mod layout;
+#[cfg(windows)]
+mod libraries;
 pub mod login_env;
 mod login_item;
 mod mascot_sheet;

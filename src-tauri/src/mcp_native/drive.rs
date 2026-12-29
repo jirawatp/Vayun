@@ -186,15 +186,23 @@ impl Drive {
 // Never silently bypass the user's selected adviser. Recheck before each plan
 // transition. A missing settings file means the default (inference disabled).
 fn settings_path() -> Option<std::path::PathBuf> {
-    let custom = |key: &str| {
-        std::env::var_os(key)
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
-    };
-    custom("VAYUN_HOME")
-        .map(|p| p.join("settings.json"))
-        .or_else(|| custom("VAYUN_MCP_FILE").map(|p| p.with_file_name("settings.json")))
-        .or_else(|| dirs::config_dir().map(|dir| dir.join("com.jirawatp.vayun/settings.json")))
+    use std::path::PathBuf;
+    // The environment is fixed at process start.
+    static CUSTOM: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+        let custom = |key: &str| std::env::var_os(key).filter(|s| !s.is_empty()).map(PathBuf::from);
+        custom("VAYUN_HOME")
+            .map(|p| p.join("settings.json"))
+            .or_else(|| custom("VAYUN_MCP_FILE").map(|p| p.with_file_name("settings.json")))
+    });
+    if let Some(path) = CUSTOM.as_ref() {
+        return Some(path.clone());
+    }
+    // Windows has them beside the file that led to the app.
+    #[cfg(windows)]
+    if let Some(folder) = super::transport::app_folder() {
+        return Some(folder.join("settings.json"));
+    }
+    dirs::config_dir().map(|dir| dir.join(super::transport::APP).join("settings.json"))
 }
 
 fn settings_bytes() -> Option<Vec<u8>> {
@@ -202,9 +210,8 @@ fn settings_bytes() -> Option<Vec<u8>> {
     if let Some(saved) = super::whole_client::saved() {
         return Some(saved);
     }
-    // The environment is fixed at process start. Never cache the file or its contents.
-    static PATH: std::sync::LazyLock<Option<std::path::PathBuf>> = std::sync::LazyLock::new(settings_path);
-    let file = match std::fs::File::open(PATH.as_ref()?) {
+    // Never cache the file or its contents.
+    let file = match std::fs::File::open(settings_path()?) {
         Ok(file) => file,
         Err(e) => return (e.kind() == io::ErrorKind::NotFound).then(|| b"{}".to_vec()),
     };
