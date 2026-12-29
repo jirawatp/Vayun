@@ -400,6 +400,12 @@ impl<F: Fn(String)> Engine<F> {
         self.refuse(task, id, reason)
     }
 
+    /// While it lives, a step goes no further once the person speaks.
+    pub(super) fn ears(&self) -> input_monitor::Listening {
+        let controls = self.controls.clone();
+        input_monitor::listen(move || !controls.free())
+    }
+
     /// The step certainly sent no input: it was refused before the driver could
     /// act, or it was a read. Drop the observation and keep the task. A model
     /// is told and may look again a few times, each with its own question.

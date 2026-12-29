@@ -584,12 +584,14 @@ mod tests {
         }
         // The bar lets the first click pass, and the person begins to speak.
         let (voice, signal, spoke) = (check.voice(), Signal::default(), std::cell::Cell::new(false));
-        let app = signal.clone();
+        let (app, tried) = (signal.clone(), Rc::new(std::cell::Cell::new(0)));
+        let tries = tried.clone();
         let emit = move |line: String| {
             if !line.contains(r#""active":true"#) {
                 return;
             }
             assert!(app.take(&json!({"type":"pointer_ready","task":"one"})));
+            tries.set(tries.get() + 1);
             if spoke.replace(true) {
                 return;
             }
@@ -604,10 +606,34 @@ mod tests {
         let begun = Instant::now();
         check.send(check.answer());
         assert!(begun.elapsed() >= std::time::Duration::from_millis(900));
+        assert_eq!(tried.get(), 3, "the first of the two clicks was held back");
         assert!(check.engine.task.is_none());
         let events = check.events.borrow();
         assert_eq!(events.last().unwrap()["type"], "done");
         assert_eq!(events.last().unwrap()["steps"], 2);
+    }
+
+    #[test]
+    fn a_word_said_after_the_yes_keeps_the_one_click_back() {
+        use crate::native_agent::aside::{Aside, Signal};
+        for speaks in [false, true] {
+            let mut check = Check::click_waiting(3);
+            let (voice, signal) = (check.voice(), Signal::default());
+            let app = signal.clone();
+            let emit = move |line: String| {
+                if line.contains(r#""active":true"#) {
+                    assert!(app.take(&json!({"type":"pointer_ready","task":"one"})));
+                    assert!(!speaks || voice.soft_hold());
+                }
+            };
+            check.engine.aside = Some(Aside::new(signal, Rc::new(emit)));
+            check.send(check.answer());
+            assert!(check.engine.task.is_none());
+            let events = check.events.borrow();
+            let last = events.last().unwrap();
+            assert_eq!(last["type"], if speaks { "failed" } else { "done" }, "{last}");
+            assert!(!speaks || last["reason"] == input_monitor::SPOKEN, "{last}");
+        }
     }
 
     #[test]

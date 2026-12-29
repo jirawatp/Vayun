@@ -229,7 +229,7 @@ impl Verified {
         #[cfg(test)]
         let Source::Live(mut live) = source
         else {
-            return Ok(());
+            return input_monitor::still_quiet();
         };
         // During the last capture, reject any new input, changed foreground,
         // covered target, stale pixels or reuse of either approved capture.

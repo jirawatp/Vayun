@@ -2654,10 +2654,7 @@ impl<F: Fn(String)> Engine<F> {
         if let Route::Model(planner) = &mut task.route {
             planner.begin_step(&op.data);
         }
-        let ears = (!read && !self.fake).then(|| {
-            let controls = self.controls.clone();
-            input_monitor::listen(move || !controls.free())
-        });
+        let ears = (!read && !self.fake).then(|| self.ears());
         let result = if let Err(reason) = input_monitor::quiet() {
             Err(reason)
         } else if self.background_planner() {

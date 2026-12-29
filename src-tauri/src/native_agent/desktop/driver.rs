@@ -1242,6 +1242,10 @@ impl Driver {
         let command = json!({"kind":"global_input", "primitiveId":"global",
             "target":target, "foreground":false});
         let params = json!({"operation":operation, "step":1, "command":command});
+        if let Err(reason) = super::super::input_monitor::still_quiet() {
+            self.finish(&operation, cancel)?;
+            return Err(reason);
+        }
         if let Err(reason) = super::super::input_monitor::dispatch_sent(pointer) {
             self.retired = true;
             return Err(reason);

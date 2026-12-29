@@ -10,7 +10,9 @@ mod grace;
 #[cfg(any(windows, test))]
 mod settle;
 pub(super) mod takeover;
-pub(super) use ears::{listen, quiet, SPOKEN};
+pub(super) use ears::{listen, quiet, Listening, SPOKEN};
+#[cfg(windows)]
+pub(super) use ears::still_quiet;
 pub(super) use free::pausing;
 #[cfg(any(windows, test))]
 pub(super) use settle::{hands_may_move, settle};
@@ -98,7 +100,7 @@ fn pressed() -> Option<bool> {
 #[cfg(test)]
 pub(super) use tests::act;
 #[cfg(all(test, windows, feature = "native-runtime"))]
-pub(super) use tests::{move_after, wait};
+pub(super) use tests::{hand_moves, move_after, wait};
 #[cfg(test)]
 use tests::{cursor, last_input, pressed};
 
@@ -475,6 +477,12 @@ mod tests {
     pub(in crate::native_agent) fn move_after(ms: u32) {
         CLOCK.set(CLOCK.get().wrapping_add(ms));
         INPUT.set(Some(CLOCK.get()));
+    }
+
+    /// From now on the hand moves for so long, while the worker waits for it.
+    pub(in crate::native_agent) fn hand_moves(ms: u32) {
+        INPUT.set(Some(CLOCK.get()));
+        MOVES.set((ms > 0).then_some(CLOCK.get().wrapping_add(ms)));
     }
 
     pub(super) fn pressed() -> Option<bool> {

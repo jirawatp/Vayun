@@ -285,6 +285,25 @@ fn hands_pause_the_task_while_it_takes_over() {
     assert_eq!(count(&case, "read"), 1, "nothing was read in front");
 }
 
+/// What the person still types would land in the window that comes forward.
+#[test]
+fn the_window_comes_forward_only_once_the_hand_rests() {
+    for (hand, forward) in [(900, 1), (60_000, 0)] {
+        let (mut case, ask) = asked_to_take_over(&[BAR], LOCAL, vec![finish()], vec![Ok(LATER)]);
+        let log = case.events.clone();
+        case.engine.emit = Box::new(move |line| {
+            if line.contains(r#""type":"step""#) {
+                input_monitor::hand_moves(hand);
+            }
+            log.borrow_mut().push(serde_json::from_str(&line).unwrap());
+        });
+        let last = agreed(&mut case, ask, 1);
+        input_monitor::hand_moves(0);
+        assert_eq!(count(&case, "take over"), forward, "{hand} {last}");
+        assert_eq!(last["type"], if forward == 1 { "confirm" } else { "paused" }, "{last}");
+    }
+}
+
 /// Whoever uses the mouse or keyboard goes first. The times are tested with
 /// the monitor.
 #[test]
@@ -449,6 +468,31 @@ fn a_click_in_front_uses_the_numbers_of_the_last_list_in_front() {
     let sent = case.engine.scripted.take().unwrap().sent;
     assert!(sent[1].wire.contains("There is one exception"), "{}", sent[1].wire);
     assert!(sent[2].wire.contains("is in front now") && !sent[2].wire.contains("There is one exception"));
+}
+
+/// The picture of the window in front brings its numbers too, and the planner offers them there.
+#[test]
+fn a_model_with_pictures_may_name_a_control_in_front_by_its_number() {
+    for (args, model) in WORKERS {
+        if model != SEES && !args.contains(&PICTURES) {
+            continue;
+        }
+        for only in [None, Some("Notes")] {
+            let answers = vec![read_notes(), forward(WHY), click(1), finish()];
+            let acts = vec![Ok(FORM), Ok(FORM), Ok("Clicked"), Ok(LATER)];
+            let mut case = worker(args, model, only, answers, acts);
+            case.engine.numbers = true;
+            let script = case.engine.desktop.as_mut().unwrap().script.as_mut().unwrap();
+            script.beside = vec![FORM, FORM, LATER].into();
+            let ask = begin(&mut case);
+            let ask = agreed(&mut case, ask, 4);
+            assert_eq!(ask["allow"], ALLOW, "{args:?} {ask}");
+            assert!(question(&ask).contains("button \"Save\" [20,20,80,30]"), "{ask}");
+            let all = agree(&mut case, vec![ask]);
+            assert_eq!(all.last().unwrap()["type"], "done", "{args:?} {all:?}");
+            assert_eq!((count(&case, "click"), count(&case, "give back")), (1, 1), "{args:?}");
+        }
+    }
 }
 
 /// Each time that the task changes the front is in its timing log, also the one at its end.

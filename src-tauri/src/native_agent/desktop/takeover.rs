@@ -94,6 +94,9 @@ impl Desktop {
     /// other one. `app` is the name that the question showed, which must be the
     /// one it was read by. Nothing is clicked or typed.
     pub(in crate::native_agent) fn step_forward(&mut self, app: &str, cancelled: &Arc<AtomicBool>) -> Result<Front> {
+        // What the person still types would land in the window that comes forward.
+        #[cfg(any(windows, test))]
+        super::super::input_monitor::settle(cancelled)?;
         #[cfg(test)]
         if let Some(script) = &mut self.script {
             return script.forward();

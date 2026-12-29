@@ -26,11 +26,21 @@ impl Drop for Listening {
     }
 }
 
-/// Refuses while the person speaks. Asked last, after each wait for the hand.
+/// Refuses while the person speaks. Asked after each wait for the hand.
 pub(in crate::native_agent) fn quiet() -> Result<(), &'static str> {
     let speaks = EARS.with_borrow(|ears| ears.as_ref().is_some_and(|speaks| speaks()));
     if speaks {
         return Err(SPOKEN);
     }
     Ok(())
+}
+
+/// The same directly before a step sends its first input: comparing the window once more takes a moment too. Not before
+/// a later part of a long text, because "No input was sent" would then be untrue.
+#[cfg(windows)]
+pub(in crate::native_agent) fn still_quiet() -> Result<(), &'static str> {
+    if super::may_have_sent() {
+        return Ok(());
+    }
+    quiet()
 }

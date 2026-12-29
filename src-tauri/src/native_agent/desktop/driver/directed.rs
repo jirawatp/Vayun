@@ -696,6 +696,7 @@ impl Driver {
             check_cancel(cancel)?;
             input_monitor::before_dispatch()
         };
+        input_monitor::still_quiet()?;
         let result = (|| {
             input_monitor::dispatching();
             let person = approved.beside.then_some(&approved.window);
@@ -751,7 +752,8 @@ impl Driver {
             .and_then(|_| approved.untouched())
             .and_then(|_| Press::new(&approved.window, &recipients.start.receiver, &Live))
             .map_err(|_| approved.changed(DENIED))
-            .and_then(|press| Ok((gesture.select(&facts, &target)?, press)));
+            .and_then(|press| Ok((gesture.select(&facts, &target)?, press)))
+            .and_then(|ready| input_monitor::still_quiet().map(|()| ready));
         let (offer, press) = match ready {
             Ok(ready) => ready,
             Err(reason) => {

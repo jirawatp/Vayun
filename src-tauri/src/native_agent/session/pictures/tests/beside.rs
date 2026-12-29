@@ -115,6 +115,20 @@ fn a_follow_up_is_free_only_if_its_mode_was_background_mode() {
     }
 }
 
+/// The person was asked for one edit. It ran, and only the look after it failed.
+#[test]
+fn a_failed_look_after_an_edit_does_not_allow_a_second_one() {
+    let write = |text| json!({"action":{"version":1,"kind":"type","app":"Notes","element":2,"text":text}});
+    let answers = vec![read_notes(), write("note"), write("Save"), finish()];
+    let acts = vec![Ok(FORM), Ok("Sent"), Err(WHY), Ok(FORM), Ok("Sent"), Ok(LATER)];
+    let mut case = case(&[EDITOR_BAR], LOCAL, None, answers, acts);
+    let first = start(&mut case, Some(true));
+    let all = agree(&mut case, first);
+    assert_eq!(all.last().unwrap()["type"], "failed", "{all:?}");
+    let sent = case.calls().iter().filter(|call| *call == "type").count();
+    assert_eq!(sent, 1, "{:?}", case.calls());
+}
+
 /// Refused before its first event, the window is read again and the model asks
 /// for the step again, with a new question. An edit counts only if it began.
 #[test]

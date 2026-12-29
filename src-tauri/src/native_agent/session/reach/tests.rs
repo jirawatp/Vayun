@@ -151,6 +151,24 @@ fn a_read_of_a_window_behind_asks_once_more_and_then_reads_it() {
     ));
 }
 
+/// What the person still types would land in the window that comes forward.
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn an_app_comes_forward_only_once_the_hand_rests() {
+    let read = vec!["read"];
+    for (hand, calls) in [(900, vec!["read", "front Notes", "read"]), (60_000, read)] {
+        let mut case = Case::drive("act", vec![Ok(Reach::Front)], vec![Err(BEHIND), Ok("Notes text")]);
+        let (first, _) = asked(&case.step("a", READ_NOTES));
+        let (second, _) = asked(&case.answer(&first, true));
+        input_monitor::hand_moves(hand);
+        let events = case.answer(&second, true);
+        input_monitor::hand_moves(0);
+        assert_eq!(case.calls(), calls, "{hand} {events:?}");
+        let paused = events.iter().any(|event| event["type"] == "paused");
+        assert_eq!(paused, calls.len() == 1, "{hand} {events:?}");
+    }
+}
+
 #[test]
 fn a_refusal_or_a_second_failure_changes_nothing_more() {
     let mut case = Case::drive("act", vec![], vec![Err(BEHIND)]);

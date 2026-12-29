@@ -1296,6 +1296,7 @@ impl Desktop {
         super::input_monitor::before_dispatch()?;
         let result = match dispatch {
             Dispatch::Move(point) => {
+                super::input_monitor::still_quiet()?;
                 super::input_monitor::dispatch_sent(true)?;
                 guard.with_point(Some(point)).move_pointer(cancel)
             }
