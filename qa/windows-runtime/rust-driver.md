@@ -22,7 +22,7 @@ with [Vayun's patch 0002](../../scripts/computer-use-patches/). It is
 Apache-2.0. Every ported file says so at the top and is listed in
 [`adapted-code.json`](../../scripts/adapted-code.json). The region stream
 is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
-has about 13,000 lines without its tests. The C# folder has 41,335.
+has about 14,000 lines without its tests. The C# folder has 41,335.
 
 The build without `native-runtime` still uses the C# driver.
 
@@ -200,13 +200,14 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target with `native-runtime` | Passed |
 | Clippy, Windows GNU target without it, and Linux | Passed |
-| Application library under Wine | 1,535 passed, 24 ignored |
-| Application library on Linux | 1,162 passed, 7 ignored |
-| The end-to-end tests above, six more runs in two loops at once | All passed |
-| Script tests | 361 run, 7 skipped, none failed |
+| Application library under Wine | 2,224 passed, 26 ignored |
+| Application library on Linux | 1,421 passed, 7 ignored |
+| Script tests | 426 run, 7 skipped, none failed |
 
-Every test name of [round 17](migration-17.md) remains with the same
-result under Wine; 314 names are new since then, not all of them for the driver.
+The numbers are of the build that has the driver, the lists of controls, the
+local tools and visible pixels only together. The tests share one display, so a
+full run takes several minutes and a loaded PC can need a second try for tests
+that ran out of time.
 
 ## What needs real Windows
 
