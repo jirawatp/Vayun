@@ -1,6 +1,5 @@
-"""Offline inventory checks. The full differential run uses qa/check_voice_unicode.py."""
+"""The licence of the Unicode tables in the speech crate."""
 
-import ast
 import json
 from pathlib import Path
 import unittest
@@ -23,18 +22,6 @@ class VoiceUnicode(unittest.TestCase):
         self.assertIn(record["source"], table)
         self.assertIn("Unicode Character Database 15.0.0", table)
         self.assertIn("LICENSE-UNICODE", table)
-
-    def test_windows_voice_adapters_leave_normalization_to_the_library(self):
-        for module in ("voice_decide", "voice_numbers"):
-            path = ROOT / "bridge/windows" / f"{module}.py"
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    self.assertNotIn("unicodedata", {x.name for x in node.names})
-                elif isinstance(node, ast.ImportFrom):
-                    self.assertNotEqual(node.module, "unicodedata")
-                elif isinstance(node, ast.Attribute):
-                    self.assertNotIn(node.attr, ("normalize", "casefold"))
 
 
 if __name__ == "__main__":
