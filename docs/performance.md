@@ -14,7 +14,7 @@ decision.
 | Phase | Original version | End version |
 |---|---|---|
 | 1 · Python | [`70aabdfa`](https://github.com/jirawatp/Vayun/commit/70aabdfafb1513f54b5112568661c4c000f26b0c), immediately before the first Rust Handoff port | Fully functional build with no Python runtime, extensions or fallback. Pending. |
-| 2 · C# | Version immediately before the first C# removal. Its commit and executable hash are not recorded here yet. | Fully functional build with the Windows helpers migrated to Rust. Pending. |
+| 2 · C# | [`1914c1e5`](https://github.com/jirawatp/Vayun/commit/1914c1e5168b2acd054f0b2a4dd48a9870348100), immediately before the first C# removal | Fully functional build with the Windows helpers migrated to Rust. Pending. |
 | 3 · TypeScript and WebView | Version immediately before replacing the UI | Fully functional native Rust UI and runtime |
 
 Freeze the actual source revision, executable and dependency identities,
@@ -65,8 +65,8 @@ starts are at least 31 seconds apart.
 | `worker` | the scripted Agent and Drive on the worker's own pipe | the packaged `python.exe -m openskydive_bridge`, which became `vayun.exe --native-bridge` |
 | `driver-pipe` | empty transactions with the packaged driver | no counterpart, so for Phase 2 only |
 
-The end build's other test commands (`qa/bench_ui_demo.py`, `bench_local_visual.py`, `bench_region_reader.py` and
-`bench_windows_vision.py`) need a test binary that no installation of `70aabdfa` has. They stay diagnostics.
+Other test commands, such as `qa/bench_ui_demo.py` and `bench_local_visual.py`, need a test binary of the core that no
+installation of `70aabdfa` has. They measure one build and stay diagnostics.
 
 **The verdicts.** Every end run is paired with every original run of the same workload, and the kit looks at all those
 differences. It takes the range that holds the real difference with at least 95% confidence. The range comes from
@@ -127,12 +127,9 @@ not qualify a window for input.
 ## Windows desktop startup
 
 See the [packaged Settings and frame tests](../qa/local-frames/README.md)
-for the cost of asking whether the optional local model is available,
-and a separate comparison of three validated window packets. Settings
-can report missing optional dependencies on the standard Windows x64
-package in Rust. A custom runtime, optional backend or ambiguous package
-layout falls back to the full Python probe. The one-minute cache, CLI
-doctor and explicit model ping are unchanged.
+for a separate comparison of three validated window packets, and for what asking about the optional
+local model cost while the app still had a Python runtime. Settings now only
+names the switches that are on, without a probe.
 
 Windows creates the bar and native edge strips before advertising MCP.
 It also creates the mascot at startup when it is enabled. A disabled
@@ -162,7 +159,7 @@ The [keyless comparison](../qa/cold-cloud/README.md#cloud-handoff-on-windows)
 uses the same release launcher, a new isolated profile per trial and one
 MCP session for five requests. The desktop must reject every request
 before a provider call or desktop operation. After the first request
-the previous backend retained one Python process. The Rust preview
+the earlier Python backend retained one process. The Rust one
 retained none in the samples. In matched runs the first rejection fell
 from 21.98 to 2.36 seconds and peak private memory from 218.10 to 183.82
 MiB. Desktop readiness and MCP shutdown took longer in that pair.
@@ -211,15 +208,14 @@ build the first scripted task took 2.777 s, including 2.763 s until process
 creation returned. The in-process Drive worker avoids a new bridge process
 for each task. The first approved read still starts the Windows driver.
 Warm foreground actions include the test client's stability and approval
-checks. Some repeated operations and working-set samples increased. Keep
-the worker opt-in while the full compatibility and performance gates are open.
+checks. Some repeated operations and working-set samples increased.
 
 ## Agent and Desktop Driver on Windows
 
 The [Agent and driver measurements](../qa/native-agent/README.md) cover
 three separate paths. A four-step scripted task and a simulated Drive read
-exercise the bridge protocol. A separate read-only probe opens the shipped
-Windows driver and times empty transactions. Each path has one fresh process
+exercise the protocol of the worker. A separate read-only probe opened the C# driver
+of that time and timed empty transactions. Each path has one fresh process
 per implementation. Warm samples reuse that process. The measurements include
 neither a model request nor the cost of capturing or interacting with a window.
 
@@ -227,14 +223,13 @@ neither a model request nor the cost of capturing or interacting with a window.
 
 The source build runs Rust for `vayun --mcp`, including Drive, Handoff and
 Decision requests. The [cutover measurements](../qa/cutover/README.md) compare
-the desktop command with the earlier Python-backed executable. Optimizing
-the remaining latency and memory counters is a separate step. The
-[Windows update and idle checks](../qa/cutover/idle.md) cover the subsequent
-installation and the next change to desktop bridge startup.
+the desktop command with the earlier Python-backed executable, and the
+[update and idle checks](../qa/cutover/idle.md) the installation after it. Optimizing
+the remaining latency and memory counters is a separate step.
 
 On Windows, use `bridge\.venv\Scripts\python.exe scripts/test_windows.py release-sample`
 to check an existing release executable with one trial each for Drive and
-Handoff. Stage the [Windows runtime](building.md), licenses and capture helper
+Handoff. Build the [Windows installer](building.md#windows-setup-exe) once, which stages its files,
 before using `handoff`, `drive` or `decision` to rebuild and run through that
 workload. The `launcher` suite builds the smaller standalone program. Each
 paced run waits at least 30 seconds after initialization before launching
@@ -426,7 +421,7 @@ parity for features added in the [next experiment](#rust-decision-experiment).
 
 ## Rust Decision experiment
 
-The opt-in Windows Drive server now handles local status classification, remote status
+The Windows Drive server handles local status classification, remote status
 checks and visual choices. See the [scope of the migration](rust-migration.md#decision-model-and-visual-actions)
 and [data shared by a plan](privacy.md#decision-model-for-mcp-plans).
 
@@ -1169,8 +1164,8 @@ operation through a more powerful route to get around a refusal.
 For tasks restricted to visible desktop interaction, exclude API, MCP, DOM and accessibility
 inspection unless that operation is expressly permitted.
 
-On Windows the existing [capture path](../bridge/openskydive_bridge/area_stream.py) can use
-Windows.Graphics.Capture for a region. It can include covering windows. Measure frame age,
+On Windows the [region stream](../src-tauri/src/desktop_driver/stream/) uses
+Windows.Graphics.Capture. It can include covering windows. Measure frame age,
 scale and occlusion in an isolated test desktop before enabling a capture experiment.
 An old observation or a cached approval must never authorize input. Keep reusable parsing
 work separate from current window identity, focus, driver session and the target under the

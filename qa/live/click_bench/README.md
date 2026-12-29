@@ -34,9 +34,7 @@ your mouse.** Nobody has run it on a real Windows machine yet, so there are no n
 The first click starts the page's clock. At the end the page writes its result into the window's title. Vayun sees a
 changed window and ends the run, which is right. The page's result counts, not the task's own number.
 
-[`screen_stream_win_check.py`](screen_stream_win_check.py) reads the C# helper of an older package. It
-cannot read the stream of today's `vayun.exe`, whose tests are in
-[`desktop_driver/stream`](../../../src-tauri/src/desktop_driver/stream/).
+The tests of the stream itself are in [`desktop_driver/stream`](../../../src-tauri/src/desktop_driver/stream/).
 
 ## URL parameters
 

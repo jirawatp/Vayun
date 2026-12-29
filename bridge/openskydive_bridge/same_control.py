@@ -40,7 +40,6 @@ from .pixels import Box, Look, compare_look as compare, look
 from .pixel_types import Seen, _kind, _norm, quoted, seen
 from .region_guard import Grid, differing, grid, lines_in, new_text, outside, over, placed_lines_in, wordy
 
-# Keep the same worker-facing interface as the staged Windows guard.
 __all__ = ["Seen", "Control", "ICON", "buttons_corner", "touches", "quoted", "seen",
            "_norm", "control", "differs", "Grid", "differing", "grid", "lines_in",
            "new_text", "outside", "over", "placed_lines_in", "wordy"]

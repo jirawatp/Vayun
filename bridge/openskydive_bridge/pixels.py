@@ -20,7 +20,6 @@ PNG, without compression noise, so a small difference per channel already counts
 selection colour (white to #e8f0fe differs by 23) is seen.
 """
 
-# The Windows bundle supplies the same interface using native/vision.
 from .appearance import Box, Look, compare as compare_look, look
 from .color_block import Block, Why, agreed, changed, find, grow, matches, only
 from .pixel_types import (CHANNEL_THRESHOLD, MIN_PIXELS, MIN_SIDE, RADIUS, Change,

@@ -2,6 +2,10 @@
 
 To compare the original and the end build of a phase, follow [phase-bench.md](phase-bench.md).
 
+The other pages are records of their day. Some scripts that they name drove the packaged Python worker, the C# driver or
+the two DLLs for that worker. Those are not in the checkout any more, and neither is the Python side (`--reference`,
+`--python`) of the benchmarks that remain. `f737a83` is the last commit that has all of it.
+
 See [the desktop driver in Rust](rust-driver.md), [visible pixels only](visible-pixels.md),
 [foreground Drive with a saved early speech setting](quiet-drive.md),
 [hourly voice spending](voice-budget.md),

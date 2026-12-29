@@ -3,9 +3,9 @@
 # The local model (`locate`, `watch_and_click`)
 
 The Windows app and the other systems use different programs for this. The sections before
-[Compatibility runtime](#compatibility-runtime) are about the Windows app: a Rust implementation on the CPU. `locate`
-is on when you put the reviewed model files on this PC. `watch_and_click` with both its modes has a switch of its own.
-That section and the rest are about the Python bridge that the macOS and Linux apps use.
+[The Python bridge on macOS and Linux](#the-python-bridge-on-macos-and-linux) are about the Windows app: a Rust
+implementation on the CPU. `locate` is on when you put the reviewed model files on this PC. `watch_and_click` with
+both its modes has a switch of its own. That section and most of the rest are about the bridge.
 
 ## Which task models see the window in the Windows app
 
@@ -32,7 +32,7 @@ clicks look at pictures alone and never ask an app for its controls, so they wor
 
 ## Read-only search in the native Windows build
 
-In the Windows app (built with `native-runtime`), a typed request such as
+In the Windows app, a typed request such as
 `/locate Notes | Save as` asks for a **possible position only** in one
 foreground window. Use the exact application display name, a single
 separator with spaces and one short description. The user approves
@@ -195,7 +195,7 @@ run or Demo, with the classic agent, under a task policy and to MCP clients. The
 same way, with the files and a backend and no switch. It never offered `watch_and_click` with a model on the CPU,
 which is why that has one here.
 
-## Compatibility runtime
+## The Python bridge on macOS and Linux
 
 The agent (v2, the default) can find a described target ("the third star") in an
 app's window with a vision model that runs on this machine: GUI-Actor-2B
@@ -268,7 +268,7 @@ Neither is installed by default. Pick one:
 | Machine | Backend | Install |
 | --- | --- | --- |
 | Apple silicon | MLX | `uv pip install --python bridge/.venv -e "bridge[local-mlx]"` |
-| Linux or Windows with an NVIDIA card | PyTorch on CUDA | install the CUDA build of `torch` and `torchvision` for the machine, together (pytorch.org gives the command), then `uv pip install --python bridge/.venv -e "bridge[local-torch]"` |
+| Linux with an NVIDIA card | PyTorch on CUDA | install the CUDA build of `torch` and `torchvision` for the machine, together (pytorch.org gives the command), then `uv pip install --python bridge/.venv -e "bridge[local-torch]"` |
 | Any other (CPU only) | PyTorch on the CPU, only when `VAYUN_LOCATE_DEVICE=cpu` is set: about 1.9 s a frame on a 24-thread Xeon, so it is not offered unasked | the CPU build of `torch` and `torchvision`, then the same `local-torch` extra |
 
 With both installed, MLX is used; `VAYUN_LOCATE_BACKEND=torch` picks PyTorch.
@@ -276,7 +276,7 @@ With both installed, MLX is used; `VAYUN_LOCATE_BACKEND=torch` picks PyTorch.
 What it takes on disk, besides the model's files (step 2), measured in a fresh Python 3.12 environment
 on an Apple silicon Mac: `local-mlx` about 780 MB (69 packages: mlx and mlx-metal, mlx-vlm,
 transformers, datasets, scipy and what they need); `local-torch` about 770 MB with the macOS build of
-torch. A CUDA build of torch on Linux or Windows is several GB more (not measured here).
+torch. A CUDA build of torch on Linux is several GB more (not measured here).
 
 **The macOS app for Apple silicon** (`scripts/build-dmg.sh`, the DMG on the Releases page) includes the MLX
 backend in its runtime, and the screen stream helper that `watch_and_click`'s area mode reads frames from
@@ -434,7 +434,7 @@ more to download), and is offered when all of these hold:
   `VAYUN_LOCATE=off` turns both off.
 - The model is not on the CPU: with `VAYUN_LOCATE_DEVICE=cpu` it is not offered (a picture is
   about 2 s old before the model answers).
-- The window's text can be read: the driver's text recognition on macOS and Windows. On Linux the driver
+- The window's text can be read: the driver's text recognition on macOS. On Linux the driver
   has none; the bridge reads it itself with RapidOCR, when the `local-ocr` extra is installed:
   `uv pip install --python bridge/.venv -e "bridge[local-ocr]"` (RapidOCR with ONNX Runtime on the CPU and
   OpenCV; its models come inside the package, so nothing is downloaded when it runs).
@@ -445,9 +445,8 @@ more to download), and is offered when all of these hold:
 
 Its area mode (`region`) also needs:
 
-- the app in front to be readable (macOS; Windows: the foreground window's process; Linux under X11:
-  the active window's `_NET_WM_PID`);
-- the pointer and the input by kind to be readable (macOS; Windows: the pointer and the left button;
+- the app in front to be readable (macOS; Linux under X11: the active window's `_NET_WM_PID`);
+- the pointer and the input by kind to be readable (macOS;
   Linux under X11: the pointer and the left button, and keys, the wheel and the other buttons by XInput2);
 - an overlay that shows the question's picture. This app's overlay says so with every task (`ui:
   ["confirm_picture"]`); a task started without it (`qa/live/bridge_task.py`, an older overlay) gets
@@ -597,9 +596,7 @@ the window and the point from the click's own code:
   reads the display at the window's place (Windows.Graphics.Capture) into shared memory on this computer. Nothing
   leaves it, and Windows draws its capture border around that display while it runs. Without it, or for a
   window the driver shows scaled down, each click read the driver's picture (0.2–0.6 s), which mostly
-  stopped the area mode as too slow. It gave no "screen unchanged" signal, so a still page was read from the
-  driver too. That program was written in C#. It is no longer built or shipped, and the bridge in a Windows checkout has
-  none. The Windows app has a new one in Rust, a second mode of `vayun.exe`, for its own
+  stopped the area mode as too slow. The Windows app of today has one in Rust, a second mode of `vayun.exe`, for its
   [repeated clicks](#repeated-clicks-in-the-native-windows-build). It has run under Wine only.
 - **Linux: only with RapidOCR**, under X11 only (no Wayland). Run on one Linux desktop with a GPU (an NVIDIA
   GB10 under Xvfb and openbox, not a desktop someone sits at): see "The area mode's checks on Linux" below.
@@ -621,7 +618,7 @@ the window and the point from the click's own code:
 | Platform | Control mode | Area mode |
 | --- | --- | --- |
 | macOS | On | On |
-| Windows | With two opt-ins, in Rust: see [Repeated clicks in the native Windows build](#repeated-clicks-in-the-native-windows-build). Not run on a real machine yet | The same. The earlier Python version ran it on one machine (Windows Server 2025, NVIDIA A100) |
+| Windows | With the model's files and a switch, in Rust: see [Repeated clicks in the native Windows build](#repeated-clicks-in-the-native-windows-build). Not run on a real machine yet | The same. The earlier Python version ran it on one machine (Windows Server 2025, NVIDIA A100) |
 | Linux (X11) | On with the `local-ocr` extra | Offered with the `local-ocr` extra, the app in front and the input by kind; run on one GPU machine under Xvfb, with the screen stream |
 
 ### The screen stream (macOS)
@@ -670,7 +667,7 @@ requirement names only the identifier); going back asks again. Neither move has 
 
 Without it the bridge's log says "the screen stream helper is not built … run scripts/build-screen-stream.sh",
 and the area mode uses the driver for every look as above; the same happens if it cannot start (no
-permission). On macOS and Windows the control mode does not use it. On Linux neither mode runs without the stream (below).
+permission). On macOS the control mode does not use it. On Linux neither mode runs without the stream (below).
 
 ### The area mode's checks on Linux
 
@@ -722,8 +719,8 @@ Instead of clicking without that check, `watch_and_click` does not run, and noth
 
 Each ends with `unsafe` and says why, except a stream that stops in the control mode: there the next click's check
 of the window's place fails first when it can (`unsafe`), else its cover read finds no answer (`cover_unknown`).
-Either way nothing more is clicked. The reasons name no path of this computer. macOS and Windows are
-unchanged (without the stream, the driver every cycle). Without RapidOCR (the `local-ocr` extra), Linux does not
+Either way nothing more is clicked. The reasons name no path of this computer. On macOS
+the driver is read every cycle without the stream. Without RapidOCR (the `local-ocr` extra), Linux does not
 offer `watch_and_click` at all.
 
 In the control mode Vayun's own bar, question and mascot count as over the control (in the area mode the bar
@@ -787,9 +784,7 @@ reason is not tried again until the bridge restarts. The load time is written to
   gives the point as numbers only.
 - **Linux has no text recognition** in the driver: the check under the point says "unchecked" there unless
   the `local-ocr` extra is installed (RapidOCR, see `watch_and_click` above).
-- **Windows**: where symbolic links cannot be made and the Hugging Face cache is on another drive, staging the
-  files fails ("not available"). Windows text recognition for the check is not yet verified on real hardware,
-  nor PyTorch on MPS.
+- **Not yet verified on real hardware**: Windows text recognition for the check, and PyTorch on MPS.
 - **Window titles**: a title that contains `onScreen=false` or `Coordinate mapping: stale` makes the picture
   wrongly unusable (cautious: never wrongly usable).
 - **`watch_and_click`**: its own limits are in [its section](#known-limits-of-watch_and_click).

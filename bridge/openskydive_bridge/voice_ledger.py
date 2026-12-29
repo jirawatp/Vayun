@@ -1,4 +1,4 @@
-"""Hourly cloud voice spending for source checkouts and non-Windows packages."""
+"""Hourly cloud voice spending."""
 from __future__ import annotations
 
 import json

@@ -35,17 +35,13 @@ In the Windows app the line is always `warn`. It names which of the
 Add `--ping` to send the chosen model one short request as well. The request uses a few tokens on your model
 account, so the check sends it only when asked.
 
-On packaged Windows the app checks the installed provider catalogue before
-a full runtime check. A missing or mismatched file prevents the model
-request. The app uses the selected task provider and its key directly.
-It does not follow redirects. A custom server on another computer may use
-plain HTTP. A `model_address` line then warns that the key, requests and
-pictures cross the network unencrypted. A successful reply says nothing about the
-separate Decision Model key or Cloud Handoff. The Windows app has no
-Python to load. Its `agent_runtime` line covers the files the installer
-put there: the provider list, the two Rust libraries and the two pinned
-speech libraries. It tests no desktop input. Folders that an older
-version left behind do not change the result.
+On Windows the `agent_runtime` line covers the files the installer put there: the provider list and the two
+pinned speech libraries. It tests no desktop input. Folders that an older version left behind do not change the
+result. A missing or mismatched file also prevents the model request of `--ping`.
+
+That request uses the selected task provider and its key directly. It does not follow redirects. A custom server
+on another computer may use plain HTTP. A `model_address` line then warns that the key, requests and pictures cross
+the network unencrypted. A successful reply says nothing about the separate Decision Model key or Cloud Handoff.
 
 If a proxy is set, the Windows app adds a `proxy` line. Hosted models, cloud voice
 and speech downloads then pass that proxy, and so does the request of `--ping`. The
