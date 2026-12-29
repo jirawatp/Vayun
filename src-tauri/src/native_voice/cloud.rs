@@ -273,6 +273,7 @@ impl Local {
 
 impl Studio for Local {
     type Socket = transport::WinHttpSocket;
+    type Library = vayun_speech::sherpa::Runtime;
 
     fn provider(&self) -> Provider {
         self.provider
@@ -299,12 +300,16 @@ impl Studio for Local {
         key.map(drop).ok_or(missing)
     }
 
-    fn listener(&self) -> Option<Box<dyn Listener>> {
-        Some(Box::new(windows::silero(&self.dir)?))
+    fn library(&self) -> Option<Self::Library> {
+        windows::library(&self.dir)
     }
 
-    fn ear(&self) -> Option<Box<dyn Ear>> {
-        Some(Box::new(windows::commands(&self.dir)?))
+    fn listener(&self, library: &Self::Library) -> Option<Box<dyn Listener>> {
+        Some(Box::new(windows::silero(&self.dir, library)?))
+    }
+
+    fn ear(&self, library: &Self::Library) -> Option<Box<dyn Ear>> {
+        Some(Box::new(windows::commands(&self.dir, library)?))
     }
 
     fn spent(&self) -> Option<(f64, f64)> {

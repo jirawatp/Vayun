@@ -120,7 +120,11 @@ pub(crate) fn open(
     emit: impl Fn(String) + Send + 'static,
     on_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<(Box<dyn AgentBackend>, VoiceFeed)> {
-    let load = move || -> Option<Ears> { Some((Box::new(windows::silero(&dir)?), Box::new(windows::commands(&dir)?))) };
+    let load = move || -> Option<Ears> {
+        let library = windows::library(&dir)?;
+        let listener = windows::silero(&dir, &library)?;
+        Some((Box::new(listener), Box::new(windows::commands(&dir, &library)?)))
+    };
     let (backend, feed) = launch(task, Box::new(load), MIC_SILENT, emit, on_exit)?;
     Ok((Box::new(backend), feed))
 }

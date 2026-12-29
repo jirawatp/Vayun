@@ -7,7 +7,7 @@ use crate::native_voice::FRAME;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
-use std::sync::mpsc;
+use std::sync::{mpsc, Weak};
 use std::time::Instant;
 use vayun_voice_session::EarFault;
 
@@ -162,6 +162,7 @@ struct Marked {
     resets: Arc<AtomicUsize>,
     hangs: Arc<AtomicBool>,
     hung: Arc<AtomicBool>,
+    _library: Arc<()>,
 }
 
 impl Listener for Marked {
@@ -208,19 +209,22 @@ impl Listener for Marked {
 
 /// Hears one word in each marked frame.
 #[derive(Default)]
-struct Words(Vec<&'static str>);
+struct Words {
+    heard: Vec<&'static str>,
+    _library: Arc<()>,
+}
 
 impl Ear for Words {
     fn begin(&mut self) -> Result<(), EarFault> {
-        self.0.clear();
+        self.heard.clear();
         Ok(())
     }
 
     fn accept(&mut self, pcm: &[u8]) -> Result<String, EarFault> {
         for frame in pcm.chunks(FRAME) {
             match frame[0] {
-                STOP => self.0.push("stop"),
-                NOTES_WORDS => self.0.push("open the notes"),
+                STOP => self.heard.push("stop"),
+                NOTES_WORDS => self.heard.push("open the notes"),
                 GARBLED => return Err(EarFault),
                 _ => {}
             }
@@ -229,7 +233,7 @@ impl Ear for Words {
     }
 
     fn finish(&mut self) -> Result<String, EarFault> {
-        Ok(self.0.join(" "))
+        Ok(self.heard.join(" "))
     }
 }
 
@@ -254,6 +258,8 @@ struct Stage {
     screens: Arc<Mutex<VecDeque<Option<Vec<u8>>>>>,
     broken: Arc<AtomicBool>,
     resets: Arc<AtomicUsize>,
+    /// Each speech library that was loaded, for as long as something uses it.
+    libraries: Arc<Mutex<Vec<Weak<()>>>>,
     missing: Option<&'static str>,
     no_detector: bool,
     qwen: bool,
@@ -286,6 +292,7 @@ impl Stage {
 
 impl Studio for Stage {
     type Socket = Socket;
+    type Library = Arc<()>;
 
     fn provider(&self) -> Provider {
         if self.qwen {
@@ -304,19 +311,29 @@ impl Studio for Stage {
         self.missing.map_or(Ok(()), Err)
     }
 
-    fn listener(&self) -> Option<Box<dyn Listener>> {
+    fn library(&self) -> Option<Arc<()>> {
+        let library = Arc::default();
+        self.libraries.lock().unwrap().push(Arc::downgrade(&library));
+        Some(library)
+    }
+
+    fn listener(&self, library: &Arc<()>) -> Option<Box<dyn Listener>> {
         let marked = Marked {
             broken: self.broken.clone(),
             resets: self.resets.clone(),
             hangs: self.hangs.clone(),
             hung: self.hung.clone(),
+            _library: library.clone(),
             ..Marked::default()
         };
         (!self.no_detector).then(|| Box::new(marked) as Box<dyn Listener>)
     }
 
-    fn ear(&self) -> Option<Box<dyn Ear>> {
-        Some(Box::new(Words::default()))
+    fn ear(&self, library: &Arc<()>) -> Option<Box<dyn Ear>> {
+        Some(Box::new(Words {
+            heard: Vec::new(),
+            _library: library.clone(),
+        }))
     }
 
     fn screen(&self, stop: &dyn Fn() -> bool) -> Option<Vec<u8>> {
@@ -1144,6 +1161,30 @@ fn a_reply_that_never_comes_opens_a_new_connection_without_a_new_microphone() {
     assert_eq!(rig.connects(), 2);
     rig.sent("response.create", 2);
     assert_eq!(rig.seen.iter().filter(|e| e["type"] == "voice_ready").count(), 1);
+}
+
+#[test]
+fn one_speech_library_serves_a_whole_conversation_and_goes_with_it() {
+    let mut rig = Rig::talking();
+    let used = |rig: &Rig| {
+        let libraries = rig.stage.libraries.lock().unwrap();
+        let used: Vec<_> = libraries.iter().map(Weak::strong_count).collect();
+        used
+    };
+    assert_eq!(used(&rig), [2], "the detector and the recognizer");
+    rig.say();
+    rig.sent("response.create", 1);
+    rig.stage.server.lock().unwrap().gone = true;
+    rig.until(|e| e["type"] == "live_voice" && e["connected"] == false);
+    rig.stage.server.lock().unwrap().gone = false;
+    rig.connected();
+    assert_eq!(used(&rig), [2], "a new connection loads nothing");
+    rig.send(json!({"dir": "command", "type": "set_live_voice", "on": false}));
+    rig.off();
+    eventually("the library stays loaded", || used(&rig) == [0]);
+    rig.send(on());
+    rig.connected();
+    assert_eq!(used(&rig), [0, 2], "checked and loaded again");
 }
 
 #[test]

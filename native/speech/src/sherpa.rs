@@ -7,6 +7,7 @@ use std::ffi::{c_char, CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::rc::Rc;
 
 const RATE: i32 = 16_000;
 const ABI_VERSION: &str = "2.0.4";
@@ -31,12 +32,15 @@ fn library(dll: &Path) -> Option<Library> {
     Some(lib)
 }
 
-#[cfg(test)]
-fn version(dll: &Path) -> Option<String> {
-    let lib = library(dll)?;
-    VadApi::load(&lib)?;
-    AsrApi::load(&lib)?;
-    Some(ABI_VERSION.to_owned())
+/// The checked speech library, for every detector and recognizer of one voice session. Reading and hashing its files is
+/// most of what a detector costs, so it happens once. The last of them that is dropped unloads it.
+#[derive(Clone)]
+pub struct Runtime(Rc<Library>);
+
+impl Runtime {
+    pub fn open(dll: &Path) -> Option<Self> {
+        library(dll).map(|lib| Self(Rc::new(lib)))
+    }
 }
 
 fn model_file(path: &Path) -> Option<CString> {
@@ -151,14 +155,13 @@ pub struct Vad {
     api: VadApi,
     handle: *const Detector,
     _model: CString,
-    _library: Library,
+    _runtime: Runtime,
 }
 
 impl Vad {
-    pub fn new(dll: &Path, model: &Path) -> Option<Self> {
+    pub fn new(runtime: &Runtime, model: &Path) -> Option<Self> {
         let model = model_file(model)?;
-        let lib = library(dll)?;
-        let api = VadApi::load(&lib)?;
+        let api = VadApi::load(&runtime.0)?;
         let config = vad_config(&model);
         // SAFETY: Config and model path are live throughout creation.
         let handle = unsafe { (api.create)(&config, 10.0) };
@@ -169,7 +172,7 @@ impl Vad {
             api,
             handle,
             _model: model,
-            _library: lib,
+            _runtime: runtime.clone(),
         })
     }
 
@@ -353,7 +356,7 @@ struct AsrApi {
 impl AsrApi {
     fn load(lib: &Library) -> Option<Self> {
         // SAFETY: The entry points and signatures match the pinned
-        // streaming recognizer ABI. Spotter owns the library.
+        // streaming recognizer ABI. Spotter keeps the library loaded.
         unsafe {
             Some(Self {
                 create: lib.symbol(b"SherpaOnnxCreateOnlineRecognizer\0")?,
@@ -391,14 +394,13 @@ pub struct Spotter {
     text: String,
     samples: Vec<f32>,
     _paths: Paths,
-    _library: Library,
+    _runtime: Runtime,
 }
 
 impl Spotter {
-    pub fn new(dll: &Path, directory: &Path) -> Option<Self> {
+    pub fn new(runtime: &Runtime, directory: &Path) -> Option<Self> {
         let paths = Paths::read(directory)?;
-        let lib = library(dll)?;
-        let api = AsrApi::load(&lib)?;
+        let api = AsrApi::load(&runtime.0)?;
         // SAFETY: The config borrows paths from the owned CString buffers.
         let handle = unsafe { (api.create)(&paths.config()) };
         if handle.is_null() {
@@ -411,7 +413,7 @@ impl Spotter {
             text: String::new(),
             samples: Vec::new(),
             _paths: paths,
-            _library: lib,
+            _runtime: runtime.clone(),
         })
     }
 
@@ -643,13 +645,17 @@ mod tests {
         let path = |key: &str| {
             PathBuf::from(std::env::var_os(key).expect("explicit model test path required"))
         };
-        let dll = path("VAYUN_TEST_SPEECH_DLL");
-        assert_eq!(version(&dll).as_deref(), Some("2.0.4"));
-        let mut vad = Vad::new(&dll, &path("VAYUN_TEST_VAD_MODEL")).unwrap();
+        let runtime = Runtime::open(&path("VAYUN_TEST_SPEECH_DLL")).unwrap();
+        let mut vad = Vad::new(&runtime, &path("VAYUN_TEST_VAD_MODEL")).unwrap();
         for _ in 0..50 {
             assert_eq!(vad.voiced(&[0; 320]), Some(false));
         }
-        let mut speech = Spotter::new(&dll, &path("VAYUN_TEST_VOICE_MODEL")).unwrap();
+        let mut speech = Spotter::new(&runtime, &path("VAYUN_TEST_VOICE_MODEL")).unwrap();
+        // One library for both, for as long as one of them lives.
+        let held = Rc::downgrade(&runtime.0);
+        drop(runtime);
+        assert_eq!(held.strong_count(), 2);
+        drop(vad);
         assert_eq!(speech.finish(), Some(""));
         speech.begin().unwrap();
         speech.begin().unwrap();
@@ -657,6 +663,8 @@ mod tests {
         assert_eq!(speech.accept(&[0; 320]), Some(""));
         assert_eq!(speech.finish(), Some(""));
         assert_eq!(speech.finish(), Some(""));
+        drop(speech);
+        assert_eq!(held.strong_count(), 0, "unloaded with its last user");
     }
 }
 
