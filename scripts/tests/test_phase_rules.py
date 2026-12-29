@@ -81,8 +81,12 @@ class Judge(unittest.TestCase):
         self.assertEqual(rules.judge([1] * 3, [1] * 3, least=1), (rules.MISSING, None))
 
     def test_only_counts_with_a_floor_have_one(self):
-        self.assertEqual({name.split("_")[0] for name in rules.LEAST}, {"processes", "gpu", "growth"})
+        self.assertEqual({name.split("_")[0] for name in rules.LEAST},
+                         {"processes", "gpu", "growth", "stale", "labels"})
         self.assertLessEqual(set(rules.LEAST), set(rules.METRICS))
+        for name, work in rules.WORKLOADS.items():
+            # Only a workload with a connection has a least number of them.
+            self.assertEqual(set(work.least), {"net_connections"} & set(work.metrics), name)
 
     def test_there_is_no_tolerance_for_a_small_but_certain_loss(self):
         self.assertEqual(self.verdict([1000, 1001, 1002, 1003], [1004, 1005, 1006, 1007]), rules.FAIL)
@@ -287,6 +291,86 @@ class Compare(unittest.TestCase):
         with patch.object(rules, "range", small, create=True):
             with self.assertRaises(rules.NotComparable):
                 self.compare()
+
+
+class Itself(unittest.TestCase):
+    """One build in both places."""
+
+    def setUp(self):
+        self.pair = report("reference"), report("end")
+        for side in self.pair:
+            side.update(itself=True)
+            side["identity"].update(digest="one", bytes=1000)
+
+    def test_it_never_becomes_a_verdict_however_good_it_looks(self):
+        for run in self.pair[1]["workloads"]["worker"]["runs"]:
+            run["metrics"]["handles_idle"] = 1.0
+        result = rules.compare(*self.pair)
+        self.assertEqual(result["verdict"], "itself")
+        apart = {item["metric"] for item in rules.noise(result) if item["apart"]}
+        self.assertEqual(apart, {"handles_idle"})
+
+    def test_the_noise_is_the_far_end_of_the_range(self):
+        for at, side in enumerate(self.pair):
+            for run in side["workloads"]["worker"]["runs"]:
+                run["metrics"].update(threads_idle=7, handles_idle=100 + (-3 if run["block"] % 2 else 5) * (at or -1))
+        noise = {(item["workload"], item["metric"]): item for item in rules.noise(rules.compare(*self.pair))}
+        self.assertEqual(noise["worker", "threads_idle"], dict(workload="worker", metric="threads_idle", statistic="value",
+                                                               value=7, off=0, apart=False))
+        self.assertEqual(noise["worker", "handles_idle"]["off"], 10)
+
+    def test_it_is_refused_for_two_builds_and_two_equal_builds_without_it(self):
+        self.pair[1]["identity"]["digest"] = "other"
+        with self.assertRaises(rules.NotComparable):
+            rules.compare(*self.pair)
+        self.pair[1]["identity"]["digest"] = "one"
+        self.pair[1]["itself"] = False
+        with self.assertRaises(rules.NotComparable):
+            rules.compare(*self.pair)
+
+
+class Summary(unittest.TestCase):
+    def lines(self, **metrics):
+        reference, end = report("reference"), report("end", 0.5)
+        for side in (reference, end):
+            for run in side["workloads"]["mcp-drive"]["runs"]:
+                run["metrics"].update({name: values[side is end] for name, values in metrics.items()})
+        return {(line["metric"], line["workload"]): line for line in rules.summary(rules.compare(reference, end))}
+
+    def test_every_metric_answers_one_point_of_the_owner(self):
+        listed = [name for names in rules.TOPICS.values() for name in names]
+        self.assertEqual(len(set(listed)), len(listed))
+        self.assertEqual(set(rules.METRICS) | set(rules.OTHER_ROWS), set(listed) | {"all"})
+
+    def test_each_metric_of_each_workload_is_one_line_with_a_plain_answer(self):
+        lines = self.lines(handles_idle=(100, 130), threads_idle=(7, 7), processes_idle=(1, 1), net_connections=(1, 1),
+                           gpu_memory_idle=(5, None))
+        counted = sum(len(work.metrics) + 3 for work in rules.WORKLOADS.values()) + 1
+        self.assertEqual(len(lines), counted)
+        answers = {name: lines[name, "mcp-drive"]["answer"] for name in (
+            "act_ms", "handles_idle", "threads_idle", "processes_idle", "net_connections", "gpu_memory_idle", "leftover")}
+        self.assertEqual(answers, dict(act_ms="yes", handles_idle="NO, WORSE", threads_idle="no, the same",
+                                       processes_idle="cannot get better", net_connections="cannot get better",
+                                       gpu_memory_idle="not measured", leftover="zero"))
+        self.assertEqual(lines["disk_bytes", "installation"]["reference"], [1000])
+
+    def test_a_metric_is_as_good_as_its_worse_statistic(self):
+        lines = self.lines(act_ms=([100.0] * 20, [50.0] * 18 + [900.0] * 2))
+        self.assertEqual((lines["act_ms", "mcp-drive"]["answer"], len(lines["act_ms", "mcp-drive"]["end"])), ("NO, WORSE", 2))
+
+    def test_a_workload_that_did_not_run_is_a_line_too(self):
+        reference, end = report("reference"), report("end", 0.5)
+        for side in (reference, end):
+            del side["workloads"]["worker"]
+        line = [line for line in rules.summary(rules.compare(reference, end)) if line["workload"] == "worker"]
+        self.assertEqual([(item["topic"], item["answer"]) for item in line], [("Not run", "not measured")])
+
+    def test_the_files_of_both_packages_stand_side_by_side(self):
+        reference, end = report("reference"), report("end", 0.5)
+        reference["package"] = dict(largest=[["vayun.exe", 90], ["python.exe", 40]], others=[2, 5])
+        end["package"] = dict(largest=[["vayun.exe", 70], ["new.dll", 60]], others=[0, 0])
+        self.assertEqual(rules.compare(reference, end)["package"], dict(
+            files=[["vayun.exe", 90, 70], ["new.dll", None, 60], ["python.exe", 40, None]], others=[[2, 5], [0, 0]]))
 
 
 class Private(unittest.TestCase):

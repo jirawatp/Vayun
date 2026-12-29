@@ -192,6 +192,8 @@ jobs:
             if ($LASTEXITCODE) { throw "$File failed." }
           }
       - run: cargo test --locked --manifest-path native/phase-check/Cargo.toml --target-dir build/phase-check
+      # The test window of qa/phase_bench.py. Its tests open no window.
+      - run: cargo test --locked --manifest-path qa/bench-window/Cargo.toml --target-dir build/bench-window
 
   bridge:
     needs: changes

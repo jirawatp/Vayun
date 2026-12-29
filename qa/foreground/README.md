@@ -102,21 +102,18 @@ agree on ordering. Process creation time is measured independently.
 
 ### Manual acceptance
 
-Use a reviewed release with the feature and staged driver. Build
-[the standalone Rust target](../foreground-target/main.rs) with
-`cargo build --locked --manifest-path qa/foreground-target/Cargo.toml --target-dir build/fixture-target`.
-Run [check_windows_foreground.py](../check_windows_foreground.py) with
-the bridge's Python on an interactive Windows desktop only after the
-operator has requested the test. Confirm the exact plan at the console.
-Focus the new test window and leave the pointer and keyboard alone.
-Esc closes the fixture. Stop if focus changes. Never automatically repeat
-a partially delivered input.
+The client of this run, `qa/check_windows_foreground.py`, is only in the
+history now: it expected questions and captions that the app no longer has.
+It worked on [the standalone Rust target](../foreground-target/main.rs), on an
+interactive Windows desktop, after the operator had requested the test and
+confirmed the exact plan at the console. A partially delivered input was never
+repeated.
 
-This local client starts an isolated desktop and the real release
+The client started an isolated desktop and the real release
 `--mcp --tools drive` server with an ephemeral profile, no provider keys
-and a PID restriction. Discovery and task status precede `begin`.
-The test checks one private elicitation per operation and verifies the
-target's HWND, PID, random title, focus and geometry. It validates the
+and a PID restriction. Discovery and task status preceded `begin`.
+It checked one private elicitation per operation and verified the
+target's HWND, PID, random title, focus and geometry. It validated the
 PNG and nine pixels on each color marker at each read. The fixture
 counts mouse entry, one matching down/up pair and exact character
 delivery after that click. No Enter or clipboard operation is requested.
