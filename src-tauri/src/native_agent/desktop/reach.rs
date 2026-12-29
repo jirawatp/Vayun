@@ -23,6 +23,7 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) names: Vec<String>,
     pub(in crate::native_agent) calls: Vec<String>,
     /// What Windows would hand to a control of a covered window.
+    #[cfg(windows)]
     pub(in crate::native_agent) control: Option<&'static str>,
     /// The rows of the last list. Numbers count in it alone.
     pub(in crate::native_agent) listed: &'static str,
@@ -251,7 +252,7 @@ mod system {
             }
             check_cancel(cancelled)?;
             super::super::Driver::running_applications(
-                &super::super::driver_program(&self.bridge)?,
+                &super::super::driver_program()?,
                 crate::running_apps::TIMEOUT,
                 cancelled,
             )

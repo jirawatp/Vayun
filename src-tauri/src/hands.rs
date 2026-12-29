@@ -1,6 +1,6 @@
 //! While an area agreement is in force ("hands busy"), the agent clicks at screen positions inside the area, and
 //! the bar must not take those clicks. The core makes the bar let mouse events through, holds Esc as the stop
-//! key and collapses the overlay to the pill; only once all of that holds does it tell the bridge it may click.
+//! key and collapses the overlay to the pill; only once all of that holds does it tell the worker it may click.
 //! Everything that ends the agreement, or could leave the bar unclickable behind a button the person must press,
 //! puts the bar back first.
 //!
@@ -13,8 +13,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::agent::{Agent, ExitHook, Sink};
-use crate::backend::Invocation;
+use crate::agent::{Agent, ExitHook};
 use crate::key_hold;
 
 /// How long past the agreement's own end the bar stays click-through without hearing `free`.
@@ -31,13 +30,13 @@ pub trait Host {
     fn hold_esc(&mut self) -> Result<(), String>;
     /// Lets go of the agreement's hold on Esc; Esc stays held if a running task still wants it.
     fn release_esc(&mut self) -> Result<(), String>;
-    /// Hands a bridge-format line to the overlay.
+    /// Hands a worker-format line to the overlay.
     fn show(&mut self, line: &str) -> Result<(), String>;
     /// Makes the bar let mouse events through (`true`) or take them again (`false`).
     fn click_through(&mut self, on: bool) -> Result<(), String>;
     /// The same for one step's clicks, with nothing but the bar changed.
     fn step_through(&mut self, on: bool) -> Result<(), String>;
-    /// Sends a command line to the bridge.
+    /// Sends a command line to the worker.
     fn send(&mut self, line: &str);
     fn log(&mut self, message: &str);
     /// Milliseconds on a clock that only moves forward (not the wall clock, which can be set back).
@@ -49,33 +48,32 @@ pub trait Host {
 /// Runs an action on the area agreement where window changes may happen: the main thread, in the app.
 pub type OnMain = Arc<dyn Fn(Box<dyn FnOnce(&mut Hands, &mut dyn Host) + Send>) + Send + Sync>;
 
-/// What the agent runs when the bridge exits or closes its output: the bar is put back.
+/// What the agent runs when the worker exits or closes its output: the bar is put back.
 pub fn exit_hook(on_main: OnMain) -> ExitHook {
-    Arc::new(move || on_main(Box::new(|hands, host| hands.bridge_gone(host))))
+    Arc::new(move || on_main(Box::new(|hands, host| hands.worker_gone(host))))
 }
 
-/// False for a command line the overlay's web page must not send to the bridge: only the core answers for the bar.
+/// False for a command line the overlay's web page must not send to the worker: only the core answers for the bar.
 pub fn webview_may_send(line: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(line) else { return true };
     !matches!(field(&value, "type"), Some("hands_ready" | "pointer_ready"))
 }
 
-/// The agent, set up to put the bar back each time its bridge exits or closes its output.
-pub fn new_agent(invocation: impl Fn() -> Invocation + Send + Sync + 'static, sink: Sink, on_main: OnMain) -> Agent {
-    let agent = Agent::new(invocation, sink);
+/// Sets the agent up to put the bar back each time its worker exits or closes its output.
+pub fn watch(agent: Agent, on_main: OnMain) -> Agent {
     agent.on_exit(exit_hook(on_main));
     agent
 }
 
-/// A command line from the overlay's page that may go on to the bridge, with the waiting request of another agent
+/// A command line from the overlay's page that may go on to the worker, with the waiting request of another agent
 /// whose task it starts.
 pub struct FromWebview<R> {
     pub line: String,
     pub remote: Option<(String, R)>,
 }
 
-/// Takes a command line from the overlay's page on its way to the bridge. `None` for a line the page may not send.
-/// Otherwise the agreement hears the line on the main thread, queued ahead of anything the bridge answers; a task it
+/// Takes a command line from the overlay's page on its way to the worker. `None` for a line the page may not send.
+/// Otherwise the agreement hears the line on the main thread, queued ahead of anything the worker answers; a task it
 /// starts while another agent's request waits (`take_remote`) is marked as started remotely and gets no agreement.
 pub fn from_webview<R>(line: String, take_remote: impl FnOnce() -> Option<R>, on_main: &OnMain) -> Option<FromWebview<R>> {
     if !webview_may_send(&line) {
@@ -114,7 +112,7 @@ struct Busy {
     deadline_ms: u64,
 }
 
-/// What became of a line from the bridge.
+/// What became of a line from the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Received {
     /// Shown to the overlay as it is, after anything it ended was put back.
@@ -125,7 +123,7 @@ pub enum Received {
 
 #[derive(Debug, Default)]
 pub struct Hands {
-    /// The task the bridge was last given and has not ended or been told to stop.
+    /// The task the worker was last given and has not ended or been told to stop.
     running: Option<String>,
     /// The running task, when another agent started it over the remote door: it gets no area agreement.
     remote: Option<String>,
@@ -145,7 +143,7 @@ pub fn ready_command(task: &str, agreement: &str, ok: bool) -> String {
     json!({ "dir": "command", "type": "hands_ready", "task": task, "agreement": agreement, "ok": ok }).to_string()
 }
 
-/// The command that tells the bridge a step's clicks pass the bar.
+/// The command that tells the worker a step's clicks pass the bar.
 pub fn pointer_ready_command(task: &str) -> String {
     json!({ "dir": "command", "type": "pointer_ready", "task": task }).to_string()
 }
@@ -160,7 +158,7 @@ const ENDINGS: [&str; 3] = ["done", "failed", "stopped"];
 /// Commands that start new work, or stop the old: the agreement they follow is over.
 const NEW_WORK: [&str; 4] = ["start", "follow_up", "drive", "stop"];
 
-/// True for the bridge lines `Hands::received` acts on, which must reach it before the overlay sees them.
+/// True for the worker lines `Hands::received` acts on, which must reach it before the overlay sees them.
 pub fn concerns(line: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(line) else { return false };
     field(&value, "dir") == Some("event")
@@ -181,7 +179,7 @@ impl Hands {
         self.busy.as_ref().map(|busy| busy.deadline_ms)
     }
 
-    /// Call with every command line handed to the bridge, before it is sent.
+    /// Call with every command line handed to the worker, before it is sent.
     pub fn sent(&mut self, line: &str, host: &mut dyn Host) {
         let Ok(value) = serde_json::from_str::<Value>(line) else { return };
         let Some(kind) = field(&value, "type") else { return };
@@ -189,7 +187,7 @@ impl Hands {
         let same_task = self.running.is_some() && self.running.as_deref() == field(&value, "task");
         if kind == "follow_up" && (steers || same_task) {
             // A new instruction for the task that runs: the agreement is over, but it is the same task. One started
-            // by another agent stays so, and a question stays on screen until the bridge says it was withdrawn.
+            // by another agent stays so, and a question stays on screen until the worker says it was withdrawn.
             // Words typed while the task ran start nothing, also when it has ended meanwhile. A step under way goes
             // on, so its clicks still pass the bar.
             self.end_agreement(host);
@@ -199,7 +197,7 @@ impl Hands {
             self.restore(host);
             self.confirm = None;
             self.remote = None;
-            // After a stop nothing runs: a busy the bridge sent before it heard the stop is refused.
+            // After a stop nothing runs: a busy the worker sent before it heard the stop is refused.
             self.running = if kind == "stop" { None } else { field(&value, "task").map(str::to_string) };
         } else if kind == "answer" {
             let asked = (field(&value, "task"), field(&value, "id"));
@@ -216,7 +214,7 @@ impl Hands {
         }
     }
 
-    /// Esc has been let go for a step of `task` that presses keys: the bridge hears `keys_ready`, except while the
+    /// Esc has been let go for a step of `task` that presses keys: the worker hears `keys_ready`, except while the
     /// agreement holds Esc as the stop key.
     pub fn keys_let_go(&self, task: &str, host: &mut dyn Host) {
         if self.busy.is_none() {
@@ -224,7 +222,7 @@ impl Hands {
         }
     }
 
-    /// Esc was pressed. While the bar lets clicks through, one press stops: the bar is put back and the bridge told
+    /// Esc was pressed. While the bar lets clicks through, one press stops: the bar is put back and the worker told
     /// to stop here, without waiting for the overlay's page. Otherwise `press_twice` decides. True when the overlay
     /// should hear `stop`.
     pub fn esc_pressed(&mut self, press_twice: impl FnOnce() -> bool, host: &mut dyn Host) -> bool {
@@ -242,8 +240,8 @@ impl Hands {
         self.restore(host);
     }
 
-    /// The bridge process exited or its output closed: nothing it agreed to holds any more.
-    pub fn bridge_gone(&mut self, host: &mut dyn Host) {
+    /// The worker process exited or its output closed: nothing it agreed to holds any more.
+    pub fn worker_gone(&mut self, host: &mut dyn Host) {
         self.restore(host);
         self.running = None;
         self.remote = None;
@@ -262,8 +260,8 @@ impl Hands {
         }
     }
 
-    /// Call with every line the bridge writes, before the overlay sees it. `now_ms` is the wall clock, the one the
-    /// bridge's `until_ms` is on.
+    /// Call with every line the worker writes, before the overlay sees it. `now_ms` is the wall clock, the one the
+    /// worker's `until_ms` is on.
     pub fn received(&mut self, line: &str, now_ms: u64, host: &mut dyn Host) -> Received {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return Received::Forward;
@@ -290,7 +288,7 @@ impl Hands {
                 self.confirm = Some((task.to_string(), id.to_string()));
             }
         }
-        // A new instruction taken: the bridge answered the open question no, and it is gone from the overlay.
+        // A new instruction taken: the worker answered the open question no, and it is gone from the overlay.
         let taken = kind == "steer" && field(&value, "state") == Some("taken");
         if taken && self.confirm.as_ref().is_some_and(|(t, _)| t == task) {
             self.confirm = None;
@@ -398,7 +396,7 @@ impl Hands {
             self.undo_esc(host);
             return false;
         }
-        // How long it may hold, from the bridge's wall-clock end; from here on only the forward clock counts.
+        // How long it may hold, from the worker's wall-clock end; from here on only the forward clock counts.
         let left = until_ms.map_or(CAP_MS, |until| until.saturating_sub(now_ms).saturating_add(GRACE_MS).min(CAP_MS));
         let deadline_ms = host.clock_ms().saturating_add(left);
         self.busy = Some(Busy { task: task.into(), agreement: agreement.into(), deadline_ms });
@@ -447,6 +445,7 @@ fn busy_line(task: &str, agreement: &str) -> String {
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
+    use crate::backend::Invocation;
 
     #[derive(Default)]
     struct FakeHost {
@@ -522,7 +521,7 @@ mod tests {
         }
     }
 
-    /// The wall clock the bridge's lines are on.
+    /// The wall clock the worker's lines are on.
     const NOW: u64 = 1_000_000;
     /// The host's forward-only clock at the same moment.
     const CLOCK: u64 = 7_000;
@@ -706,9 +705,9 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_going_away_restores() {
+    fn the_worker_going_away_restores() {
         let (mut hands, mut host) = in_force();
-        hands.bridge_gone(&mut host);
+        hands.worker_gone(&mut host);
         assert_restored(&hands, &host);
         // And the task it ran is over: a later busy for it is refused.
         hands.received(&busy("t1", "a2", NOW + 30_000), NOW, &mut host);
@@ -771,7 +770,7 @@ mod tests {
 
     #[test]
     fn the_hard_cap_holds_on_the_forward_clock_whatever_the_wall_clock_does() {
-        // The core's wall clock reads an hour behind the bridge's: the agreement still ends within the cap on the
+        // The core's wall clock reads an hour behind the worker's: the agreement still ends within the cap on the
         // forward clock, not an hour and more later. Once it holds, only the forward clock is read.
         let (mut hands, mut host) = running();
         hands.received(&busy("t1", "a1", NOW + 3_600_000 + 30_000), NOW, &mut host);
@@ -799,7 +798,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_while_busy_puts_the_bar_back_then_tells_the_bridge_to_stop_with_one_press() {
+    fn esc_while_busy_puts_the_bar_back_then_tells_the_worker_to_stop_with_one_press() {
         let (mut hands, mut host) = in_force();
         let mut asked = false;
         assert!(hands.esc_pressed(|| { asked = true; false }, &mut host));
@@ -833,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_instruction_for_the_running_task_keeps_its_question_until_the_bridge_withdraws_it() {
+    fn a_new_instruction_for_the_running_task_keeps_its_question_until_the_worker_withdraws_it() {
         let (mut hands, mut host) = running();
         hands.received(&event("confirm"), NOW, &mut host);
         hands.sent(STEER, &mut host);
@@ -843,7 +842,7 @@ mod tests {
         hands.received(r#"{"dir":"event","type":"steer","task":"t1","state":"not_taken"}"#, NOW, &mut host);
         hands.received(&busy("t1", "a1", NOW + 30_000), NOW, &mut host);
         assert_eq!(host.sent, [ready(false), ready(false)]);
-        // Taken: the bridge answered the question no, and it is gone.
+        // Taken: the worker answered the question no, and it is gone.
         hands.received(r#"{"dir":"event","type":"steer","task":"t1","state":"taken"}"#, NOW, &mut host);
         hands.received(&busy("t1", "a1", NOW + 30_000), NOW, &mut host);
         assert!(hands.is_busy());
@@ -928,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_puts_the_bar_back_when_its_bridge_exits() {
+    fn the_agent_puts_the_bar_back_when_its_worker_exits() {
         let state = Arc::new(std::sync::Mutex::new(in_force()));
         let (on_main, runs) = run_here(&state);
         let (tx, exits) = std::sync::mpsc::channel();
@@ -937,24 +936,25 @@ mod tests {
             on_main(act);
             tx.lock().unwrap().send(()).unwrap();
         });
-        // A bridge that reads one command and exits. It was /bin/sh alone, which Windows does not have: there the
-        // spawn failed, the bridge never ran, and the test waited for an exit that could not come.
-        #[cfg(unix)]
-        let (program, args): (&str, Vec<String>) = ("/bin/sh", vec!["-c".into(), "read line; exit 0".into()]);
-        #[cfg(windows)]
-        let (program, args): (&str, Vec<String>) = ("", vec!["--native-agent".into(), "--restricted".into()]);
-        let invocation = move || Invocation {
-            program: program.into(),
-            args: args.clone(),
+        let agent = watch(Agent::new(Arc::new(|_| {})), counting);
+        // A worker that reads one command and exits.
+        #[cfg(not(windows))]
+        let agent = agent.with_bridge(|| Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "read line; exit 0".into()],
             cwd: std::env::temp_dir(),
             env: vec![],
-        };
-        let agent = new_agent(invocation, Arc::new(|_| {}), counting);
+        });
+        #[cfg(not(windows))]
         agent.send(r#"{"dir":"command","type":"set_mode","mode":"act"}"#);
-        // Native workers exit on an invalid wire frame. Exercise the real
-        // threaded exit hook without a shell or a subprocess.
+        // A worker of this process exits on an invalid wire frame.
         #[cfg(windows)]
-        assert_eq!(agent.tell_if_running("{").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        let agent = agent.with_drive(|_| Some(Invocation::offline(&["--native-agent", "--restricted"])));
+        #[cfg(windows)]
+        {
+            agent.send_remote(r#"{"dir":"command","type":"drive","task":"t","mode":"act","text":"Offline"}"#);
+            assert_eq!(agent.tell_if_running("{").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        }
         exits.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
         let guard = state.lock().unwrap();
@@ -972,7 +972,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_from_the_overlays_page_reaches_the_agreement_before_the_bridge() {
+    fn a_line_from_the_overlays_page_reaches_the_agreement_before_the_worker() {
         let state = Arc::new(std::sync::Mutex::new(in_force()));
         let (on_main, runs) = run_here(&state);
         let stop = r#"{"dir":"command","type":"stop","task":"t1"}"#;
@@ -1091,8 +1091,8 @@ mod tests {
         hands.sent(&stop_command("t1"), &mut host);
         assert!(!host.through, "stop");
         let (mut hands, mut host) = pointing();
-        hands.bridge_gone(&mut host);
-        assert!(!host.through, "bridge gone");
+        hands.worker_gone(&mut host);
+        assert!(!host.through, "worker gone");
     }
 
     #[test]

@@ -28,15 +28,13 @@ pub(crate) mod hosted;
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
 pub(crate) use desktop::synthetic_observation;
-#[cfg(test)]
-pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 // A reference table. The engine asks for every read and input instead.
-#[cfg(any(windows, test))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 mod gate;
-// Only the native build has a voice that holds a task.
+// One record for every system, so that its rules cannot differ. The half for a
+// conversation has a user on Windows alone.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod holds;
 mod input_monitor;
@@ -235,6 +233,7 @@ pub(crate) fn invocation(
 
 // No environment or directory can turn this sentinel into an execution
 // path. Engine::begin rejects it before accessing a model or a device.
+#[cfg(any(test, windows))]
 pub(crate) fn unavailable() -> Invocation {
     Invocation {
         program: Default::default(),
@@ -686,7 +685,7 @@ impl Backend {
     }
 
     /// For a voice worker of this task worker, never for a remote client.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(any(test, windows))]
     pub(crate) fn control(&self) -> holds::TaskControl {
         holds::TaskControl::new(self.token.clone())
     }

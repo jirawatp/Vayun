@@ -289,7 +289,7 @@ fn wheel(pages: f64, sign: i32) -> Vec<i32> {
     let mut left = pages;
     let mut steps = Vec::new();
     while left > 0.0 {
-        // Half to even, as the C# driver rounds.
+        // Half to even.
         let size = (left.min(1.0) * 360.0).round_ties_even() as i32;
         steps.push(sign * size.max(1));
         left -= 1.0;

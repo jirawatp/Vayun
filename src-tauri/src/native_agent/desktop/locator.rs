@@ -67,7 +67,7 @@ impl Live {
         }
         active(cancel, deadline)?;
         let window = Foreground::get()?;
-        let exe = driver_program(&desktop.bridge)?;
+        let exe = driver_program()?;
         active(cancel, deadline)?;
         window.check()?;
         let mut driver = start(&exe, cancel)?;

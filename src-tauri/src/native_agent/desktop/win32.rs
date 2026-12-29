@@ -2,13 +2,11 @@
 //! owns capture, pointer gestures and foreground keyboard input. The
 //! opt-in background editor never activates a window or sends global keys.
 mod background;
-#[cfg(windows)]
 mod screen;
 #[cfg(test)]
 pub(super) use background::press_for_test;
 pub(super) use background::{BackgroundWindow, Editor, Live, Press, Receiver, Windows};
 
-#[cfg(windows)]
 pub(super) use screen::{front, Over, OverGuard};
 
 use super::{
@@ -353,7 +351,6 @@ impl Foreground {
     }
 
     /// The window as the compositor draws it: left, top, right, bottom.
-    #[cfg(windows)]
     pub(super) fn drawn(&self) -> [i32; 4] {
         self.frame
     }
@@ -391,12 +388,8 @@ impl Foreground {
 
     /// Of the screen this window is on. 96 is 100 percent.
     pub(super) fn dpi(&self) -> u32 {
-        #[cfg(windows)]
         // SAFETY: a borrowed window identifier. For one that is gone the answer is 0.
-        return unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd as HWND) };
-        // Only the build that ships gives a model pictures, and only those have points.
-        #[cfg(not(windows))]
-        96
+        unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd as HWND) }
     }
 
     /// For a circle drawn over the window, not for input: the same window is in
@@ -696,7 +689,7 @@ impl Motion {
     }
 
     /// The mouse button the driver may hold. A scroll holds none. Key states
-    /// name the physical button, and the Rust driver presses the one that
+    /// name the physical button, and the driver presses the one that
     /// reaches the app as the main one.
     fn held(&self, swapped: bool) -> Option<i32> {
         (self.start != self.end).then_some(if swapped { 2 } else { 1 })
@@ -705,8 +698,8 @@ impl Motion {
     pub(super) fn check_progress(&mut self, done: bool) -> Result<()> {
         let hwnd = self.hwnd as HWND;
         let mut pid = 0;
-        // SAFETY: a plain number. The driver in C# always presses the left one.
-        let swapped = cfg!(windows) && unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        // SAFETY: a plain number.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
         let ours = self.held(swapped);
         // SAFETY: the original HWND may cease to exist. Fail closed on
         // identity, geometry or focus loss, even if the pointer stayed put.
@@ -772,7 +765,6 @@ impl Guard {
     /// The guard for the next click of a run that `arm` began. There is no
     /// quiet time: the last input must be the run's own click before it, whose
     /// counter is `tick`. `window` was looked at just now.
-    #[cfg(windows)]
     pub(super) fn next_click(window: Foreground, tick: u32, point: [i32; 2], before: Instant) -> Result<Self> {
         let guard = Self {
             window,

@@ -54,8 +54,7 @@ pub(super) fn select_with(
     live: bool,
     flag: &'static str,
 ) -> Option<Invocation> {
-    if !cfg!(windows)
-        || fake
+    if fake
         || live
         || settings.mode != OverlayMode::Background
         || !settings.background_input
@@ -94,7 +93,7 @@ pub(super) fn select_with(
     reply::bind(launch, settings.language)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{language::Language, model_ref::ModelRef};

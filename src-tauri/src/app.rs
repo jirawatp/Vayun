@@ -17,6 +17,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::agent::{bridge_dir, Agent};
+#[cfg(any(test, windows))]
 use crate::backend::Invocation;
 use crate::bar_spot::SpotFile;
 use crate::esc_esc::EscEsc;
@@ -54,6 +55,10 @@ const ESCAPE: &str = "Escape";
 mod drive_bench;
 #[cfg(all(test, windows))]
 mod quiet_drive_tests;
+mod admission;
+#[cfg(not(windows))]
+mod bridge;
+#[cfg(any(test, windows))]
 mod handoff;
 #[cfg(windows)]
 pub(crate) use handoff::classic_bar;
@@ -106,7 +111,7 @@ enum Queued {
 
 struct Core {
     agent: Arc<Agent>,
-    /// Commands for the bridge, handed to one worker thread so the UI never waits and order is kept.
+    /// Commands for the worker, handed to one thread so the UI never waits and order is kept.
     commands: Mutex<mpsc::Sender<Queued>>,
     /// Whether a task runs, so Esc should be held as a global shortcut.
     escape_on: AtomicBool,
@@ -128,7 +133,7 @@ struct Core {
     remote: Mutex<Option<RemoteHub>>,
     /// The client whose run_task or begin is waiting for the overlay to start it.
     /// Another agent's request to start a task, while the overlay has yet to take it up.
-    pending_remote: remote::Waiting<handoff::Pending<Reply>>,
+    pending_remote: remote::Waiting<admission::Pending<Reply>>,
     /// Other agents' requests for the bar's page, held until the page listens for them.
     bar_inbox: Mutex<BarInbox>,
     /// A settings change fences the final status update and socket delivery.
@@ -185,76 +190,15 @@ fn demo_from_env() -> bool {
     std::env::var("VAYUN_FAKE").is_ok_and(|v| v == "1")
 }
 
-fn background_input(settings: &Settings, env_fake: bool) -> bool {
-    settings.background_input && !env_fake && !settings.model.is_demo()
-}
-
-/// Give the task and the tool availability probe the same policy, including an explicit off value.
-pub(crate) fn background_input_env(windows: bool, enabled: bool) -> Option<(String, String)> {
-    let value = if enabled { "1" } else { "0" };
-    windows.then(|| ("VAYUN_BACKGROUND_INPUT".into(), value.into()))
-}
-
-/// In MCP mode the Rust server can answer discovery and status on its own.
-/// Speech and explicit preloading still need the bridge before the first task.
-fn defer_bridge(settings: &Settings, env_fake: bool) -> bool {
-    !settings.early_start && mcp_without_voice(settings, env_fake)
-}
-
-fn mcp_without_voice(settings: &Settings, env_fake: bool) -> bool {
-    settings.mcp_enabled
-        && !env_fake
-        && !settings.model.is_demo()
-        && settings.brain().is_none()
-        && !settings.mic_on
-        && settings.voice_on != Some(true)
-}
-
-/// How to start the bridge for `settings`, before any key is added. Choosing the Demo model
-/// starts the scripted agent (`--fake`), as `scripts/start.sh --demo` does: no model, no
-/// network and no clicks, so no key is looked up for it.
-fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, windows: bool) -> Invocation {
-    let fake = env_fake || settings.model.is_demo();
-    let mut invocation = Invocation::bridge(dir, fake, windows);
-    invocation.env.extend(settings.model.env());
-    if !settings.confirm_risky {
-        invocation.args.push("--no-confirm".into());
-    }
-    if settings.confirm_all {
-        invocation.args.push("--confirm-all".into());
-    }
-    if let Some(app) = settings.shared_app() {
-        invocation.args.extend(["--private-app".into(), app.into()]);
-    }
-    let pause = if settings.pause_on_input { "1" } else { "0" };
-    invocation.env.push(("VAYUN_PAUSE_ON_INPUT".into(), pause.into()));
-    let early = if settings.early_start { "1" } else { "0" };
-    invocation.env.push(("VAYUN_EARLY_START".into(), early.into()));
-    invocation
-        .env
-        .extend(background_input_env(windows, background_input(settings, env_fake)));
-    invocation.env.push(crate::brain::choice_env(settings));
-    // Drive has its own desktop connection. Load the built-in agent on demand for
-    // MCP starts, except when a voice session needs its short first response.
-    let defer = defer_bridge(settings, env_fake);
-    invocation.env.push(("VAYUN_DEFER_AGENT".into(), if defer { "1" } else { "0" }.into()));
-    invocation.env.push(("PYTHONUNBUFFERED".into(), "1".into()));
-    invocation
-}
-
-// Unknown values retain the legacy route. An explicit 0 is the opt-out.
+// Every value but 1 turns the desktop driver off.
+#[cfg(any(test, windows))]
 fn native_drive_enabled(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_none_or(|s| s == "1")
 }
 
-/// The Rust MCP planner owns Decision and Vision. Neither needs the Python
-/// agent. Select a worker only when admitting a new task, never during one.
-fn foreground_drive(settings: &Settings, demo: bool, policy: bool) -> bool {
-    defer_bridge(settings, demo) && !settings.private_mode && !settings.background_input && !policy
-}
-
-// The fixed-policy simulator always asks. Keep that contract for explicit
-// opt-in and comparisons with the original Confirm All worker.
+// The fixed-policy simulator always asks. Keep that contract for an explicit
+// opt-in.
+#[cfg(any(test, windows))]
 pub(crate) fn scripted_drive(
     settings: &Settings,
     fake: bool,
@@ -268,7 +212,8 @@ pub(crate) fn scripted_drive(
 }
 
 // Only the normal Settings route may follow changes during a task. A
-// forced 1 stays strict, and 0 or an unknown flag retains the rollback.
+// forced 1 stays strict, and 0 or an unknown flag turns it off.
+#[cfg(any(test, windows))]
 pub(crate) fn demo_drive_profile(
     settings: &Settings,
     fake: bool,
@@ -290,6 +235,7 @@ pub(crate) fn demo_drive_profile(
     Some(launch)
 }
 
+#[cfg(any(test, windows))]
 fn demo_drive_base(
     settings: &Settings,
     fake: bool,
@@ -319,9 +265,10 @@ fn demo_drive_base(
     })
 }
 
-/// WebView dictation supplies text to the bar. Only the control routes below
-/// and the bar's own planners may use this profile. It is never saved or passed
-/// to an interpreter. Preserve the existing route for a live voice session.
+/// WebView dictation supplies text to the bar. Only the bar's own planners may
+/// use this profile. It is never saved. Preserve the existing route for a live
+/// voice session.
+#[cfg(any(test, windows))]
 fn local_dictation(settings: &Settings) -> bool {
     cfg!(windows)
         && settings.mic_on
@@ -334,6 +281,7 @@ fn local_dictation(settings: &Settings) -> bool {
         && !settings.background_input
 }
 
+#[cfg(any(test, windows))]
 pub(crate) fn foreground_profile(mut settings: Settings, live: impl FnOnce() -> bool) -> Settings {
     if local_dictation(&settings) && !live() {
         // An invocation is restricted when the *worker* needs a microphone.
@@ -341,227 +289,6 @@ pub(crate) fn foreground_profile(mut settings: Settings, live: impl FnOnce() -> 
         settings.mic_on = false;
     }
     settings
-}
-
-fn defer_dictation(agent: &Agent, settings: &Settings, fake: bool) -> bool {
-    if !local_dictation(settings)
-        || std::env::var_os("VAYUN_NATIVE_AGENT").is_some()
-        || std::env::var_os("VAYUN_TASK_POLICY").is_some()
-        || !native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
-        || agent.duplex.requested_or_active()
-    {
-        return false;
-    }
-    let worker = Settings { mic_on: false, ..settings.clone() };
-    if fake || settings.model.is_demo() {
-        handoff::defer_overlay(&worker, fake, || false)
-    } else {
-        foreground_drive(&worker, false, false) || handoff::defer_text_preview(settings, fake)
-    }
-}
-
-#[cfg(any(test, not(windows)))]
-fn private_drive_app(settings: &Settings, demo: bool, policy: bool) -> Option<&str> {
-    if !defer_bridge(settings, demo) || settings.background_input || policy
-        || !settings.pause_on_input || settings.voice_approvals
-    {
-        return None;
-    }
-    settings.shared_app()
-}
-
-// The legacy simulator disables background input unconditionally and
-// never creates the live voice session that consumes early_start. Those
-// saved preferences are meaningful again as soon as the user leaves Demo.
-// Never change the persisted settings, an actual command or a live task.
-pub(crate) fn inactive_demo_profile(
-    settings: &Settings,
-    fake: bool,
-    policy: bool,
-    live: impl FnOnce() -> bool,
-) -> Option<Settings> {
-    if !cfg!(windows)
-        || policy
-        || !(fake || settings.model.is_demo())
-        || !(settings.background_input || settings.early_start)
-        || settings.private_mode
-        || settings.brain().is_some()
-        || settings.voice_on == Some(true)
-        || settings.voice_approvals
-        || settings.mic_on
-        || live()
-    {
-        return None;
-    }
-    Some(Settings { background_input: false, early_start: false, ..settings.clone() })
-}
-
-// Early start applies to a live spoken instruction. It is not needed to
-// drive a foreground task submitted over MCP while voice is entirely off.
-// This does not change the profile used by Handoff, Private mode or the bar.
-fn dormant_early_start(settings: &Settings, demo: bool, policy: bool) -> bool {
-    cfg!(windows)
-        && settings.early_start
-        && !settings.voice_approvals
-        && !settings.private_mode
-        && !settings.background_input
-        && !policy
-        && mcp_without_voice(settings, demo)
-}
-
-fn defer_dormant_drive(agent: &Agent, settings: &Settings, fake: bool) -> bool {
-    // The selector is registered only if the Windows build, Drive switch
-    // and native Agent override permit it. A rollback keeps its old startup.
-    settings.early_start
-        && agent.has_drive_selector()
-        && dormant_early_start(settings, fake, std::env::var_os("VAYUN_TASK_POLICY").is_some())
-        && !agent.duplex.requested_or_active()
-}
-
-// Background input is a saved Windows preference. A background task
-// command is separate and never opts into these MCP workers.
-#[cfg(any(test, not(windows)))]
-fn background_reads(
-    settings: &Settings,
-    demo: bool,
-    policy: bool,
-    silent_mcp: bool,
-    opt_in: Option<&std::ffi::OsStr>,
-) -> bool {
-    cfg!(windows)
-        && opt_in.is_some_and(|v| v == "1")
-        && silent_mcp
-        && defer_bridge(settings, demo)
-        && settings.background_input
-        && !settings.private_mode
-        && !policy
-        && settings.pause_on_input
-        && !settings.voice_approvals
-}
-
-#[cfg(not(windows))]
-fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
-    let core = app.state::<Core>();
-    let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
-    let demo = demo_from_env();
-    let policy = std::env::var_os("VAYUN_TASK_POLICY").is_some();
-    if demo || settings.model.is_demo() {
-        let simulator = inactive_demo_profile(&settings, demo, policy, || core.agent.duplex.requested_or_active());
-        return demo_drive_profile(
-            simulator.as_ref().unwrap_or(&settings),
-            demo,
-            policy,
-            std::env::var_os("VAYUN_NATIVE_DEMO_DRIVE").as_deref(),
-        );
-    }
-    if let Some(name) = private_drive_app(&settings, demo, policy) {
-        let dir = bridge_dir(app.path().resource_dir().ok());
-        return Some(crate::native_agent::private_drive::launch(&dir, name));
-    }
-    let background = std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ");
-    if background_reads(&settings, demo, policy, silent_mcp, background.as_deref()) {
-        let dir = bridge_dir(app.path().resource_dir().ok());
-        return Some(crate::native_agent::background_drive::launch(&dir));
-    }
-    let silent = silent_mcp && (!settings.early_start || !core.agent.duplex.requested_or_active());
-    foreground_launch(&settings, demo, policy, silent, || bridge_dir(app.path().resource_dir().ok()))
-}
-
-#[cfg(any(test, not(windows)))]
-fn foreground_launch(
-    settings: &Settings,
-    demo: bool,
-    policy: bool,
-    silent_mcp: bool,
-    directory: impl FnOnce() -> PathBuf,
-) -> Option<Invocation> {
-    if !(foreground_drive(settings, demo, policy) || (silent_mcp && dormant_early_start(settings, demo, policy))) {
-        return None;
-    }
-    let dir = directory();
-    // A Drive worker has no model service. It only needs the packaged driver.
-    let mut invocation = crate::native_agent::invocation(&dir, settings, false, false);
-    invocation.env.clear();
-    Some(invocation)
-}
-
-fn bridge_invocation(app: &AppHandle) -> Invocation {
-    // Only an admitted task can choose a worker in this build. In
-    // particular, a declined selector must never look up provider keys
-    // or launch the developers' Python checkout.
-    if cfg!(windows) {
-        return crate::native_agent::unavailable();
-    }
-    let settings = app.state::<Core>().store.load();
-    let dir = bridge_dir(app.path().resource_dir().ok());
-    if std::env::var("VAYUN_NATIVE_AGENT").as_deref() == Ok("1") {
-        return crate::native_agent::invocation(
-            &dir,
-            &settings,
-            demo_from_env(),
-            std::env::var_os("VAYUN_TASK_POLICY").is_some(),
-        );
-    }
-    let mut invocation = invocation_for(&settings, &dir, demo_from_env(), cfg!(windows));
-    invocation.env.push(("VAYUN_BAR".into(), "1".into()));
-    if invocation.args.iter().any(|arg| arg == "--fake") || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
-        return invocation;
-    }
-    let task_key = key_variable(&settings.model.provider);
-    // A separate voice provider only needs a Keychain lookup on an explicit preview launch.
-    let preview = std::env::var("VAYUN_GPT_LIVE").as_deref() == Ok("1") && task_key != Some("OPENAI_API_KEY");
-    for name in task_key.into_iter().chain(preview.then_some("OPENAI_API_KEY")) {
-        if let Some(value) = keys::find_key(name, &login_env::lookup, &SystemVault) {
-            invocation.env.push((name.into(), value));
-        }
-    }
-    invocation.env.extend(settings.address_env(&login_env::lookup));
-    invocation.env.extend(crate::brain::credentials(&settings, &key_lookup(&login_env::lookup, &SystemVault)));
-    invocation.env.extend(voice_setup::credentials(&settings, &login_env::lookup, &SystemVault));
-    invocation
-}
-
-/// Prepare a bridge off the main thread when the current mode needs a warm start.
-/// If a task is active, Agent::restart postpones bridge replacement until the next task.
-fn start_bridge(app: &AppHandle) {
-    if cfg!(windows) {
-        return;
-    }
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let core = app.state::<Core>();
-        let settings = core.store.load();
-        prepare_bridge(&core.agent, &settings, demo_from_env());
-    });
-}
-
-fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
-    // Check before Agent::start constructs an invocation and looks up credentials.
-    // Agent::send reads current settings and starts the bridge on first use.
-    if !defer_bridge(settings, env_fake)
-        && !defer_dormant_drive(agent, settings, env_fake)
-        && !handoff::defer_overlay(settings, env_fake, || agent.duplex.requested_or_active())
-        && !defer_dictation(agent, settings, env_fake)
-        && !inactive_demo_profile(
-            settings,
-            env_fake,
-            std::env::var_os("VAYUN_TASK_POLICY").is_some(),
-            || agent.duplex.requested_or_active(),
-        ).is_some_and(|profile| handoff::defer_overlay(&profile, env_fake, || false))
-    {
-        agent.start(|invocation| has_what_it_needs(settings, invocation));
-    }
-}
-
-/// Whether the bridge gets the key, or the server's address, its agent needs. One started without it would keep
-/// failing after the key can be read, such as once the keychain is unlocked.
-fn has_what_it_needs(settings: &Settings, invocation: &Invocation) -> bool {
-    let given = |needed: &str| invocation.env.iter().any(|(name, _)| name == needed);
-    match settings.brain() {
-        _ if settings.model.is_demo() => true,
-        Some(brain) => brain.needs().iter().all(|needed| given(needed)),
-        None => required_variable(&settings.model.provider).is_none_or(given),
-    }
 }
 
 /// Finds a variable as a model's key is found: the environment, the login shell, then the keychain.
@@ -640,7 +367,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
     }
     let (line, asked) = remote::without_request(line);
-    let reply = match handoff::claim(&line, asked.as_deref(), &core.pending_remote, Instant::now(), |reply| {
+    let reply = match admission::claim(&line, asked.as_deref(), &core.pending_remote, Instant::now(), |reply| {
         reply.send(&remote::rejected(remote::NOT_TAKEN));
     }) {
         remote::Asker::Person => None,
@@ -678,7 +405,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
                 serde_json::json!({"dir":"event","type":"failed","task":value["task"],
                     "reason":reason,"detail":"nothing changed"}).to_string()
             } else {
-                handoff::stopped(&value)
+                admission::stopped(&value)
             };
             let _ = app.emit_to(BAR, "agent-event", ended);
             return;
@@ -700,7 +427,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
                 if current {
                     pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
                 }
-                let stopped = handoff::stopped(&serde_json::json!({"task": task}));
+                let stopped = admission::stopped(&serde_json::json!({"task": task}));
                 let _ = app.emit_to(BAR, "agent-event", stopped);
                 return;
             }
@@ -749,7 +476,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
             pending.reply.send(&serde_json::json!({ "type": "accepted", "task": task }).to_string());
         } else {
             pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
-            let _ = app.emit_to(BAR, "agent-event", handoff::stopped(&serde_json::json!({"task": task})));
+            let _ = app.emit_to(BAR, "agent-event", admission::stopped(&serde_json::json!({"task": task})));
         }
     }
 }
@@ -766,7 +493,7 @@ fn remote_declined(core: tauri::State<'_, Core>, request: String) {
 /// cloud voice while Private mode is chosen.
 fn voice_line_allowed(line: &str, private_mode: bool) -> bool {
     use serde_json::Value;
-    // The bridge reads one line at a time. Even a single valid object must fit on one line.
+    // A worker reads one line at a time. Even a single valid object must fit on one line.
     if line.contains(['\r', '\n']) {
         return false;
     }
@@ -784,9 +511,9 @@ fn voice_line_allowed(line: &str, private_mode: bool) -> bool {
     }
 }
 
-/// A request line with the person's app notes for the bridge; without them when the notes file cannot be read.
+/// A request line with the person's app notes for the worker; without them when the notes file cannot be read.
 fn with_app_notes(core: &Core, line: String) -> String {
-    match notes::line_for_bridge(&line, &core.notes, || core.focus.lock().unwrap().previous_name()) {
+    match notes::line_for_worker(&line, &core.notes, || core.focus.lock().unwrap().previous_name()) {
         Ok(with_notes) => with_notes,
         Err(error) => {
             diagnostic!("Vayun: {error}");
@@ -1117,15 +844,15 @@ fn on_main_with_hands(app: &AppHandle, act: impl FnOnce(&mut Hands, &mut HandsHo
     }
 }
 
-/// Handles the bridge's lines about Esc. True when the line is for the core alone.
+/// Handles the worker's lines about Esc. True when the line is for the core alone.
 fn handle_key_line(app: &AppHandle, line: &str) -> bool {
     let core = app.state::<Core>();
     match key_hold::read(line) {
         KeyLine::Hold(task) => {
             core.agent_keys.store(true, Ordering::SeqCst);
             let handle = app.clone();
-            // Shortcuts are changed on the main thread; the bridge is told only once Esc is free. While an area
-            // agreement holds, Esc stays the stop key and the bridge is not told it is free.
+            // Shortcuts are changed on the main thread; the worker is told only once Esc is free. While an area
+            // agreement holds, Esc stays the stop key and the worker is not told it is free.
             let _ = app.run_on_main_thread(move || {
                 sync_escape(&handle);
                 with_hands(&handle, |hands, host| hands.keys_let_go(&task, host));
@@ -1289,7 +1016,7 @@ fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) ->
         SETTINGS => {
             // Never show a promise that this build does not keep.
             if settings.pixels_only && !before.pixels_only && !crate::settings::KEEPS_TO_PIXELS {
-                return Err("“Visible pixels only” needs the Windows app without Python.".into());
+                return Err("“Visible pixels only” works in the Windows app only.".into());
             }
             if settings.decision_vision && settings.decision_provider == "builtin" {
                 return Err("Select a vision-capable model before allowing window images.".into());
@@ -1395,15 +1122,16 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     }
     if before.private_mode != settings.private_mode {
         core.agent.duplex.stop();
-        // A running task keeps its bridge until it ends: that bridge is told now, and turns cloud voice off.
+        // A running task keeps its worker until it ends: that worker is told now, and turns cloud voice off.
         let line = serde_json::json!({ "dir": "command", "type": "private_mode", "on": settings.private_mode });
         let _ = core.agent.tell_if_running(&line.to_string());
     }
-    // A busy bridge stays in place. Keep the normal restart for the next task even if the pipe failed.
+    // A busy worker stays in place. Keep the normal restart for the next task even if the pipe failed.
     let input_update = update_input_settings(&before, &settings, |line| core.agent.tell_if_running(line));
-    if before.restarts_bridge(&settings) {
+    if before.restarts_worker(&settings) {
         core.agent.restart();
-        start_bridge(&app);
+        #[cfg(not(windows))]
+        bridge::start(&app);
     }
     apply_look(&app, &before, &settings);
     if before.mcp_enabled != settings.mcp_enabled {
@@ -1555,7 +1283,8 @@ async fn recheck_keys(app: AppHandle) -> Result<(), String> {
     if changed {
         app.state::<Core>().agent.cancel_cloud();
         app.state::<Core>().agent.restart();
-        start_bridge(&app);
+        #[cfg(not(windows))]
+        bridge::start(&app);
     }
     Ok(())
 }
@@ -1568,7 +1297,8 @@ async fn brain_status() -> BTreeMap<&'static str, crate::brain::Status> {
 }
 
 #[tauri::command]
-fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key: String) -> Result<(), String> {
+fn store_key(app: AppHandle, variable: String, key: String) -> Result<(), String> {
+    let core = app.state::<Core>();
     // A new credential must never carry over a previous plan's consent.
     let settings = core.store.load();
     let used = key_variable(&settings.model.provider) == Some(variable.as_str())
@@ -1582,7 +1312,8 @@ fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key
         core.agent.cancel_realtime_voice();
     }
     core.agent.restart();
-    start_bridge(&app);
+    #[cfg(not(windows))]
+    bridge::start(&app);
     Ok(())
 }
 
@@ -1715,7 +1446,7 @@ async fn voice_models(app: AppHandle, source: Option<VoiceSource>) -> Result<voi
         .map_err(|error| error.to_string())?
 }
 
-/// Fetches the missing speech models, telling every window how far it is, and `null` when it ends. The bridge looks for
+/// Fetches the missing speech models, telling every window how far it is, and `null` when it ends. A worker looks for
 /// them once, when it starts, so it starts again after.
 #[tauri::command]
 async fn download_voice_models(app: AppHandle, source: Option<VoiceSource>) -> Result<(), String> {
@@ -1732,12 +1463,13 @@ async fn download_voice_models(app: AppHandle, source: Option<VoiceSource>) -> R
     let _ = app.emit("voice-models", ());
     ended.map_err(|error| error.to_string())??;
     app.state::<Core>().agent.restart();
-    start_bridge(&app);
+    #[cfg(not(windows))]
+    bridge::start(&app);
     Ok(())
 }
 
 /// How long Settings shows the last answer instead of asking again: opening the Models pane twice in a row does
-/// not start the bridge's Python twice, and a backend installed meanwhile shows within a minute.
+/// not start the check twice, and a backend installed meanwhile shows within a minute.
 const LOCAL_MODEL_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The last answer and when it came. Held across the check, so calls that arrive meanwhile wait for its answer
@@ -1747,30 +1479,21 @@ static LOCAL_MODEL_LAST: tauri::async_runtime::Mutex<Option<LocalModelAnswer>> =
 
 struct LocalModelAnswer {
     when: std::time::Instant,
-    background: bool,
     answer: serde_json::Value,
 }
 
-impl LocalModelAnswer {
-    fn fresh_for(&self, background: bool) -> bool {
-        self.background == background && self.when.elapsed() < LOCAL_MODEL_FRESH
-    }
-}
-
-/// Only Settings receives this answer. The standard Windows bundle can
-/// report missing local dependencies directly. A full probe may still take
-/// seconds, so check off the async threads and keep the result for a minute.
+/// Only Settings receives this answer. The probe may take seconds,
+/// so check off the async threads and keep the result for a minute.
 #[tauri::command]
 async fn local_model_status(app: AppHandle) -> serde_json::Value {
     let mut last = LOCAL_MODEL_LAST.lock().await;
     let settings = app.state::<Core>().store.load();
-    let background = cfg!(windows) && background_input(&settings, demo_from_env());
-    if let Some(found) = last.as_ref().filter(|found| found.fresh_for(background)) {
+    if let Some(found) = last.as_ref().filter(|found| found.when.elapsed() < LOCAL_MODEL_FRESH) {
         return found.answer.clone();
     }
     let dir = bridge_dir(app.path().resource_dir().ok());
     let line = tauri::async_runtime::spawn_blocking(move || {
-        crate::doctor::settings_local_model(&dir, &settings.model, background)
+        crate::doctor::settings_local_model(&dir, &settings.model)
     })
     .await;
     match line {
@@ -1778,7 +1501,6 @@ async fn local_model_status(app: AppHandle) -> serde_json::Value {
             let answer = serde_json::json!({ "status": line.status.name(), "text": line.text, "fix": line.fix });
             *last = Some(LocalModelAnswer {
                 when: std::time::Instant::now(),
-                background,
                 answer: answer.clone(),
             });
             answer
@@ -1805,11 +1527,20 @@ fn set_start_at_login(app: AppHandle, on: bool) -> Result<(), String> {
     done.map_err(|error| error.to_string())
 }
 
-/// Async: listing starts the helper, which takes a moment.
+/// Async: listing starts the desktop driver, which takes a moment.
 #[tauri::command]
 async fn list_running_apps(app: AppHandle) -> Result<Vec<String>, String> {
-    let dir = bridge_dir(app.path().resource_dir().ok());
-    tauri::async_runtime::spawn_blocking(move || running_apps::list(&dir))
+    #[cfg(windows)]
+    let list = {
+        drop(app); // The driver is this very program.
+        running_apps::list
+    };
+    #[cfg(not(windows))]
+    let list = {
+        let dir = bridge_dir(app.path().resource_dir().ok());
+        move || running_apps::list(&dir)
+    };
+    tauri::async_runtime::spawn_blocking(list)
         .await
         .map_err(|_| "Could not query running applications.".to_owned())?
 }
@@ -2761,7 +2492,7 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
                 return reply.send(&reason);
             }
         }
-        // Switching MCP off must not race a command entering the bridge queue or a start
+        // Switching MCP off must not race a command entering the worker's queue or a start
         // claiming the new server's pending slot. Release before any socket or UI operation.
         let server = core.remote.lock().unwrap();
         let Some(hub) = server.as_ref() else { return };
@@ -2811,18 +2542,18 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
             if let (Some(wire), RemoteAction::Step { id, .. }) = (wire, &mut action) {
                 *id = wire;
             }
-            if let Some(line) = action.bridge_line() {
+            if let Some(line) = action.worker_line() {
                 let _ = core.commands.lock().unwrap().send(Queued::DriveStep { line, epoch });
             }
             return;
         }
-        if let Some(line) = action.bridge_line() {
+        if let Some(line) = action.worker_line() {
             let _ = core.commands.lock().unwrap().send(Queued::Command(line));
             return;
         }
         let mut request_id = None;
         if action.starts_task() {
-            let start = handoff::Pending { reply, request: action.clone(), generation, scope_revision };
+            let start = admission::Pending { reply, request: action.clone(), generation, scope_revision };
             match core.pending_remote.hold(start, Instant::now()) {
                 Ok(id) => request_id = Some(id),
                 Err(pending) => {
@@ -2910,7 +2641,7 @@ fn shortcut_fired(app: &AppHandle, action: &str) {
     match action {
         "escape" => {
             // While the bar lets clicks through, Esc is the stop key the pill names: one press puts the bar back and
-            // stops the bridge from here; the overlay hears it too, to show the stop.
+            // stops the worker from here; the overlay hears it too, to show the stop.
             let handle = app.clone();
             on_main_with_hands(app, move |hands, host| {
                 let press_twice = || handle.state::<Core>().esc.lock().unwrap().press(Instant::now());
@@ -2942,13 +2673,11 @@ fn check_setup_if_asked(context: &tauri::Context) {
     let (config, _) = crate::dev_home::folders(home.as_deref(), platform.clone(), platform);
     let settings = FileStore::new(config.join("settings.json")).load();
     let resources = tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default());
-    let background = background_input(&settings, demo_from_env());
     std::process::exit(crate::doctor::check(
         &bridge_dir(resources.ok()),
         &settings.model,
         settings.address_env(&login_env::lookup),
         asked,
-        background,
     ));
 }
 
@@ -3048,7 +2777,7 @@ fn shortcut_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 pub fn run() {
-    // A stdio client never needs a WebView, the desktop resources or the Python bridge.
+    // A stdio client never needs a WebView, the desktop resources or a worker.
     let line: Vec<_> = std::env::args_os().skip(1).collect();
     if line.first().is_some_and(|arg| arg == "--native-bridge") {
         std::process::exit(crate::native_agent::offline_stdio(&line[1..]));
@@ -3072,7 +2801,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let sink_handle = handle.clone();
             let sink = Arc::new(move |line: String| {
-                let Some(frame) = remote::BridgeFrame::parse(&line) else { return };
+                let Some(frame) = remote::WorkerFrame::parse(&line) else { return };
                 if frame.kind == "live_voice" {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
                         if value["type"] == "live_voice" && value["on"] == true {
@@ -3126,33 +2855,30 @@ pub fn run() {
                     }
                 });
             });
-            let invocation_handle = handle.clone();
-            let invocation = move || bridge_invocation(&invocation_handle);
-            let agent = hands::new_agent(invocation, sink, hands_on_main(&handle));
-            let agent = if cfg!(windows)
-                && std::env::var_os("VAYUN_NATIVE_AGENT").is_none()
+            let agent = hands::watch(Agent::new(sink), hands_on_main(&handle));
+            #[cfg(not(windows))]
+            let agent = {
+                let owner = handle.clone();
+                agent.with_bridge(move || bridge::invocation(&owner))
+            };
+            #[cfg(windows)]
+            let agent = if std::env::var_os("VAYUN_NATIVE_AGENT").is_none()
                 && native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
+                && std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1")
             {
-                // The build without the bridge gets its selectors from attach.
-                #[cfg(not(windows))]
-                let drive_handle = handle.clone();
-                #[cfg(not(windows))]
-                let agent = agent.with_drive(move |silent_mcp| drive_invocation(&drive_handle, silent_mcp));
-                if std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1") {
-                    let owner = handle.clone();
-                    agent.with_capture_source(Arc::new(move |task, step| {
-                        let core = owner.state::<Core>();
-                        let pending = core.pending_steps.lock().unwrap();
-                        let request = pending.get(step)?;
-                        request.origin.capture_lease(task, request.id(step))
-                    }))
-                } else {
-                    agent
-                }
+                let owner = handle.clone();
+                agent.with_capture_source(Arc::new(move |task, step| {
+                    let core = owner.state::<Core>();
+                    let pending = core.pending_steps.lock().unwrap();
+                    let request = pending.get(step)?;
+                    request.origin.capture_lease(task, request.id(step))
+                }))
             } else {
                 agent
             };
-            let agent = Arc::new(handoff::attach(agent, &handle));
+            #[cfg(windows)]
+            let agent = handoff::attach(agent, &handle);
+            let agent = Arc::new(agent);
             let (commands, queue) = mpsc::channel::<Queued>();
             let worker = agent.clone();
             let owner = handle.clone();
@@ -3164,7 +2890,7 @@ pub fn run() {
                             let current = || drive_epoch.is_none_or(|value| {
                                 core.pending_steps.lock().unwrap().epoch() == value
                             });
-                            let started = handoff::current(&core, generation) && current() && match scope_revision {
+                            let started = admission::current(&core, generation) && current() && match scope_revision {
                                 Some(revision) => core.handoff_scope.admit(revision, || worker.send_remote(&line)),
                                 None => {
                                     worker.send_remote(&line);
@@ -3179,7 +2905,7 @@ pub fn run() {
                                 }
                             } else {
                                 let cmd = serde_json::from_str(&line).unwrap_or_default();
-                                let stopped = handoff::stopped(&cmd);
+                                let stopped = admission::stopped(&cmd);
                                 if drive_epoch.is_some() || scope_revision.is_some() {
                                     let server = core.remote.lock().unwrap();
                                     if cmd["task"].as_str().is_some_and(|id| core.pending_steps.lock().unwrap().active(id)) {
@@ -3225,7 +2951,8 @@ pub fn run() {
             let watcher = handle.clone();
             std::thread::spawn(move || watch_updates(watcher, nudges));
             place_mascot(&handle);
-            start_bridge(&handle);
+            #[cfg(not(windows))]
+            bridge::start(&handle);
             if !demo_from_env() {
                 // The check starts the helper and may ask the login shell for the key: off the main thread.
                 let checking = handle.clone();
@@ -3392,7 +3119,7 @@ mod tests {
         assert_eq!(settings_from_page(SETTINGS, active.clone(), &old).unwrap(), active);
         assert_eq!(settings_from_page(WELCOME, old.clone(), &active).unwrap(), active);
         assert_eq!(serde_json::to_value(&active).unwrap()["decisionVision"], true);
-        assert!(!old.restarts_bridge(&active));
+        assert!(!old.restarts_worker(&active));
         assert!(!same_adviser(&active, &old));
         assert!(!same_adviser(&active, &Settings { decision_model: "other".into(), ..active.clone() }));
         let invalid = Settings { decision_vision: true, ..Settings::default() };
@@ -3427,7 +3154,7 @@ mod tests {
             decision_address: "https://example.test/api/v1".into(), ..before.clone() };
         let saved = settings_from_page(SETTINGS, changed.clone(), &before).unwrap();
         assert_eq!(saved, changed);
-        assert!(!before.restarts_bridge(&saved));
+        assert!(!before.restarts_worker(&saved));
         assert_eq!(before.model, saved.model);
         assert!(!same_adviser(&before, &saved));
         assert!(!same_adviser(&saved, &Settings { private_mode: true, ..saved.clone() }));
@@ -3469,7 +3196,7 @@ mod tests {
             Settings { confirm_risky: false, ..before.clone() },
             Settings { pause_on_input: false, ..before.clone() },
         ] {
-            assert!(before.restarts_bridge(&after));
+            assert!(before.restarts_worker(&after));
             for (from, to) in [(&before, &after), (&after, &before)] {
                 let result = update_input_settings(from, to, |_| Err(std::io::ErrorKind::BrokenPipe.into()));
                 assert!(result.is_err());
@@ -3527,7 +3254,6 @@ mod tests {
         let demo = Settings { mcp_enabled: true, ..Settings::default() };
         let real = Settings { mcp_enabled: true, ..configured_model() };
         let enabled = Some(std::ffi::OsStr::new("1"));
-        assert!(!foreground_drive(&demo, false, false));
         assert!(scripted_drive(&real, false, false, enabled).is_none());
         assert!(scripted_drive(&demo, false, true, enabled).is_none());
         assert!(scripted_drive(&real, false, false, None).is_none());
@@ -3575,12 +3301,9 @@ mod tests {
     #[test]
     fn scripted_drive_mcp_admission_cannot_start_a_process_or_lease_a_frame() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let agent = Agent::new(
-            || panic!("Demo Drive must not start Python"),
-            Arc::new(move |line| {
-                let _ = tx.send(serde_json::from_str::<serde_json::Value>(&line).unwrap());
-            }),
-        )
+        let agent = Agent::new(Arc::new(move |line| {
+            let _ = tx.send(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+        }))
         .with_capture_source(Arc::new(|_, _| panic!("no live frames in Demo")))
         .with_drive(|_| {
             let demo = Settings { mcp_enabled: true, ..Settings::default() };
@@ -3610,26 +3333,12 @@ mod tests {
         };
         let active = foreground_profile(mic.clone(), || true);
         assert_eq!(active, mic);
-        assert!(!foreground_drive(&active, false, false));
         let worker = foreground_profile(mic.clone(), || false);
         assert!(mic.mic_on);
         assert_eq!(worker, Settings { mic_on: false, ..mic.clone() });
-        assert!(foreground_drive(&worker, false, false));
-        assert!(!foreground_drive(&worker, false, true));
         let launch = crate::native_agent::invocation(std::path::Path::new("absent"), &worker, false, false);
         assert_eq!(launch.args, ["--native-agent"]);
-        let agent = Agent::new(|| panic!("unexpected interpreter discovery"), Arc::new(|_| {}));
-        prepare_bridge(&agent, &mic, false);
-        agent.restart();
-        prepare_bridge(&agent, &mic, false);
         let demo = Settings { model: crate::model_ref::ModelRef::demo(), ..mic.clone() };
-        prepare_bridge(&agent, &demo, false);
-        agent.duplex.request();
-        assert!(!defer_dictation(&agent, &mic, false));
-        let listening = foreground_profile(mic.clone(), || agent.duplex.requested_or_active());
-        assert_eq!(listening, mic);
-        assert!(agent.duplex.stop());
-        assert!(defer_dictation(&agent, &mic, false));
         let start = serde_json::json!({"dir":"command","type":"start","mode":"act","task":"t","text":"Demo"});
         for live in [false, true] {
             let profile = foreground_profile(demo.clone(), || live);
@@ -3646,87 +3355,6 @@ mod tests {
             Settings { background_input: true, ..mic.clone() },
         ] {
             assert_eq!(foreground_profile(excluded.clone(), || panic!("not a candidate")), excluded);
-            assert!(!foreground_drive(&excluded, false, false));
-        }
-    }
-
-    #[test]
-    fn background_observation_requires_explicit_and_silent_windows_drive() {
-        let base = Settings {
-            mcp_enabled: true, background_input: true, pause_on_input: true, voice_approvals: false,
-            ..configured_model()
-        };
-        let enabled = Some("1".as_ref());
-        assert_eq!(background_reads(&base, false, false, true, enabled), cfg!(windows));
-        for off in [None, Some("true".as_ref()), Some("0".as_ref())] {
-            assert!(!background_reads(&base, false, false, true, off));
-        }
-        assert!(!background_reads(&base, false, false, false, enabled));
-        assert!(!background_reads(&base, true, false, true, enabled));
-        assert!(!background_reads(&base, false, true, true, enabled));
-        for excluded in [
-            Settings { private_mode:true, ..base.clone() },
-            Settings { mcp_enabled:false, ..base.clone() },
-            Settings { pause_on_input:false, ..base.clone() },
-            Settings { voice_approvals:true, ..base.clone() },
-            Settings { background_input:false, ..base.clone() },
-            Settings { early_start:true, ..base.clone() },
-            Settings { mic_on:true, ..base.clone() },
-            Settings { voice_on:Some(true), ..base.clone() },
-        ] {
-            assert!(!background_reads(&excluded, false, false, true, enabled));
-        }
-    }
-
-    #[test]
-    fn private_drive_is_an_independent_one_app_route_without_model_credentials() {
-        let base = Settings {
-            mcp_enabled: true, private_mode: true, private_app: Some("Notes".into()),
-            pause_on_input: true, voice_approvals:false, ..configured_model()
-        };
-        assert!(!foreground_drive(&base, false, false));
-        assert_eq!(private_drive_app(&base, false, false), Some("Notes"));
-        assert_eq!(private_drive_app(&base, true, false), None);
-        assert_eq!(private_drive_app(&base, false, true), None);
-        for excluded in [
-            Settings { private_mode:false, ..base.clone() },
-            Settings { mcp_enabled:false, ..base.clone() },
-            Settings { pause_on_input:false, ..base.clone() },
-            Settings { voice_approvals:true, ..base.clone() },
-            Settings { background_input:true, ..base.clone() },
-            Settings { early_start:true, ..base.clone() },
-            Settings { mic_on:true, ..base.clone() },
-            Settings { voice_on:Some(true), ..base.clone() },
-        ] {
-            assert_eq!(private_drive_app(&excluded, false, false), None);
-        }
-        let launch = crate::native_agent::private_drive::launch(std::path::Path::new("absent"),"Notes");
-        assert!(launch.env.is_empty() && launch.program.as_os_str().is_empty());
-        assert!(crate::native_agent::selected(&launch));
-    }
-
-    #[test]
-    fn foreground_drive_handles_decisions_and_vision_without_an_interpreter() {
-        let base = Settings { mcp_enabled: true, ..configured_model() };
-        assert!(foreground_drive(&base, false, false));
-        assert!(!foreground_drive(&base, false, true));
-        assert!(!foreground_drive(&base, true, false));
-        for (local_decision_model, decision_vision) in [(true, false), (true, true), (false, true)] {
-            let enabled = Settings { local_decision_model, decision_vision, ..base.clone() };
-            assert!(foreground_drive(&enabled, false, false));
-            let launch = crate::native_agent::invocation(std::path::Path::new("bridge"), &enabled, false, false);
-            assert!(crate::native_agent::selected(&launch));
-            assert!(!launch.args.iter().any(|s| s == "--restricted"));
-        }
-        for excluded in [
-            Settings { private_mode: true, ..base.clone() },
-            Settings { background_input: true, ..base.clone() },
-            Settings { early_start: true, ..base.clone() },
-            Settings { mic_on: true, ..base.clone() },
-            Settings { voice_on: Some(true), ..base.clone() },
-            Settings { mcp_enabled: false, ..base.clone() },
-        ] {
-            assert!(!foreground_drive(&excluded, false, false));
         }
     }
 
@@ -3738,103 +3366,14 @@ mod tests {
     }
 
     #[test]
-    fn first_launch_starts_the_bridge_with_fake_and_no_key_variable() {
-        let settings = Settings::default();
-        let invocation = invocation_for(&settings, std::path::Path::new("/bridge"), false, false);
-        assert!(invocation.args.iter().any(|arg| arg == "--fake"), "{:?}", invocation.args);
-        assert!(invocation
-            .env
-            .contains(&("VAYUN_PROVIDER".to_string(), "demo".to_string())));
-        assert_eq!(key_variable(&settings.model.provider), None);
-    }
-
-    #[test]
-    fn the_bridge_is_not_told_at_launch_whether_to_work_in_the_background() {
-        // Each task says so with its mode (the overlay's Background mode), not the bridge's environment.
-        let invocation = invocation_for(&Settings::default(), std::path::Path::new("/bridge"), false, false);
-        assert!(!invocation.env.iter().any(|(name, _)| name == "VAYUN_WORK_IN_BACKGROUND"));
-    }
-
-    #[test]
-    fn changing_background_input_invalidates_the_local_tool_status() {
-        let old = LocalModelAnswer {
-            when: std::time::Instant::now(),
-            background: false,
-            answer: serde_json::Value::Null,
-        };
-        assert!(old.fresh_for(false));
-        assert!(!old.fresh_for(true));
-    }
-
-    #[test]
-    fn background_input_is_opt_in_for_real_windows_tasks_only() {
-        let background = |settings: &Settings, fake, windows| {
-            invocation_for(settings, std::path::Path::new("/bridge"), fake, windows)
-                .env
-                .into_iter()
-                .find(|(name, _)| name == "VAYUN_BACKGROUND_INPUT")
-                .map(|(_, value)| value)
-        };
-        let picked = Settings { background_input: true, ..configured_model() };
-        assert_eq!(background(&Settings::default(), false, true).as_deref(), Some("0"));
-        assert_eq!(background(&picked, false, true).as_deref(), Some("1"));
-        assert_eq!(background(&picked, true, true).as_deref(), Some("0"));
-        assert_eq!(background(&picked, false, false), None);
-    }
-
-    #[test]
-    fn a_spoken_task_starts_early_only_when_settings_turn_it_on() {
-        let early = |settings: &Settings| {
-            invocation_for(settings, std::path::Path::new("/bridge"), false, false)
-                .env
-                .into_iter()
-                .filter(|(name, _)| name == "VAYUN_EARLY_START")
-                .map(|(_, value)| value)
-                .collect::<Vec<_>>()
-        };
-        // Always set, so a value the app was started with never overrides the switch.
-        assert_eq!(early(&Settings::default()), ["0"]);
-        let picked: Settings = serde_json::from_str(r#"{"earlyStart":true}"#).unwrap();
-        assert_eq!(early(&picked), ["1"]);
-    }
-
-    #[test]
-    fn a_bridge_is_started_early_only_with_the_key_its_agent_needs() {
-        use crate::settings::TaskModel;
-        let ready = |settings: &Settings, key: Option<&str>| {
-            let mut invocation = invocation_for(settings, std::path::Path::new("/bridge"), false, false);
-            invocation
-                .env
-                .extend(key.map(|name| (name.to_string(), "test-key".to_string())));
-            has_what_it_needs(settings, &invocation)
-        };
-        let openrouter = configured_model();
-        assert!(ready(&openrouter, Some("OPENROUTER_API_KEY")));
-        assert!(!ready(&openrouter, None));
-        assert!(!ready(&openrouter, Some("OPENAI_API_KEY")));
-        let local: Settings = serde_json::from_str(r#"{"model":{"provider":"ollama","model":"qwen"}}"#).unwrap();
-        assert!(ready(&local, None));
-        // A server of the person's own needs its address; its key is optional.
-        let custom: Settings = serde_json::from_str(r#"{"model":{"provider":"custom","model":"m"}}"#).unwrap();
-        assert!(ready(&custom, Some("VAYUN_API_BASE")));
-        assert!(!ready(&custom, Some("VAYUN_API_KEY")));
-        // A brain replaces the configured provider: its own key counts, and the configured model's does not.
-        let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
-        assert!(ready(&streaming, Some("GEMINI_API_KEY")));
-        assert!(!ready(&streaming, Some("OPENROUTER_API_KEY")));
-        assert!(!ready(&Settings { task_model: TaskModel::QwenOmni, ..configured_model() }, Some("DASHSCOPE_API_KEY")));
-        assert!(ready(&Settings { model: crate::model_ref::ModelRef::demo(), ..streaming }, None));
-    }
-
-    #[test]
     fn a_gemini_key_kept_in_the_keychain_is_enough_for_streaming() {
         use crate::settings::TaskModel;
         let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
         let vault = OneKey("GEMINI_API_KEY");
         let lookup = key_lookup(&|_| None, &vault);
         assert_eq!(crate::brain::check(&Settings::default(), &streaming, false, &lookup), Ok(()));
-        let given = crate::brain::credentials(&streaming, &lookup);
-        assert!(given.contains(&("GEMINI_API_KEY".into(), "test-key".into())), "{given:?}");
+        #[cfg(not(windows))]
+        assert!(crate::brain::credentials(&streaming, &lookup).contains(&("GEMINI_API_KEY".into(), "test-key".into())));
     }
 
     /// A keychain that has one key and stores nothing.
@@ -3925,88 +3464,17 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_runs_the_brain_only_when_settings_pick_it_outside_private_mode() {
-        use crate::settings::TaskModel;
-        let brain = |settings: &Settings| {
-            invocation_for(settings, std::path::Path::new("/bridge"), false, false)
-                .env
-                .into_iter()
-                .filter(|(name, _)| name == "VAYUN_BRAIN")
-                .map(|(_, value)| value)
-                .collect::<Vec<_>>()
-        };
-        // Always set, so a value the app was started with never turns it on.
-        assert_eq!(brain(&Settings::default()), [""]);
-        let picked = Settings { task_model: TaskModel::QwenOmni, ..configured_model() };
-        assert_eq!(brain(&picked), ["qwen-omni"]);
-        assert_eq!(brain(&Settings { private_mode: true, ..picked }), [""]);
-        let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
-        assert_eq!(brain(&streaming), ["gemini-live"]);
-        assert_eq!(brain(&Settings { private_mode: true, ..streaming }), [""]);
-    }
-
-    #[test]
-    fn idle_mcp_skips_bridge_setup_until_the_first_real_command() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let calls = Arc::new(AtomicUsize::new(0));
-        let count = calls.clone();
-        let home = tempfile::tempdir().unwrap();
-        let agent = Agent::new(
-            move || {
-                count.fetch_add(1, Ordering::SeqCst);
-                Invocation::bridge(home.path(), false, cfg!(windows))
-            },
-            Arc::new(|_| {}),
-        );
-        let mcp = Settings { mcp_enabled: true, ..configured_model() };
-        prepare_bridge(&agent, &mcp, false);
-        agent.restart();
-        prepare_bridge(&agent, &mcp, false);
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "idle startup or settings reload asked for an invocation");
-        // A first task must still try to start the bridge. This directory has no interpreter.
-        agent.send(r#"{"dir":"command","type":"drive","task":"first","text":"Dry run","mode":"act"}"#);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(!agent.is_busy());
-    }
-
-    #[test]
-    fn idle_mcp_closing_the_overlay_acknowledges_voice_off_without_launching_python() {
+    fn idle_mcp_closing_the_overlay_acknowledges_voice_off_without_starting_a_worker() {
         let (tx, rx) = mpsc::channel();
-        let agent = Agent::new(|| panic!("voice off started Python"), Arc::new(move |line| tx.send(line).unwrap()));
+        let agent = Agent::new(Arc::new(move |line| tx.send(line).unwrap()));
+        #[cfg(not(windows))]
+        let agent = agent.with_bridge(|| panic!("voice off started the bridge"));
         agent.send(r#"{"dir":"command","type":"set_live_voice","on":false,"why":"overlay_closed"}"#);
         let event: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(event, serde_json::json!({
             "dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":""
         }));
         assert!(!agent.is_busy());
-    }
-
-    #[test]
-    fn mcp_starts_without_the_builtin_agent_unless_voice_is_active() {
-        let deferred = |settings: &Settings| {
-            invocation_for(settings, std::path::Path::new("/bridge"), false, false)
-                .env
-                .iter()
-                .any(|(name, value)| name == "VAYUN_DEFER_AGENT" && value == "1")
-        };
-        let mcp = Settings { mcp_enabled: true, ..configured_model() };
-        assert!(deferred(&mcp));
-        assert!(!defer_bridge(&mcp, true));
-        assert!(!deferred(&configured_model()));
-        assert!(!deferred(&Settings { mcp_enabled: true, ..Settings::default() }));
-        assert!(!deferred(&Settings { mic_on: true, ..mcp.clone() }));
-        assert!(!deferred(&Settings { early_start: true, ..mcp.clone() }));
-        assert!(!deferred(&Settings { voice_on: Some(true), ..mcp.clone() }));
-        assert!(!deferred(&Settings { task_model: crate::settings::TaskModel::GeminiLive, ..mcp }));
-    }
-
-    #[test]
-    fn a_real_model_does_not_start_the_bridge_with_fake() {
-        let invocation = invocation_for(&configured_model(), std::path::Path::new("/bridge"), false, false);
-        assert!(invocation.args.iter().any(|arg| arg == "--confirm-all"));
-        assert!(!invocation.args.iter().any(|arg| arg == "--fake"), "{:?}", invocation.args);
-        let from_env = invocation_for(&configured_model(), std::path::Path::new("/bridge"), true, false);
-        assert!(from_env.args.iter().any(|arg| arg == "--fake"));
     }
 
     #[test]

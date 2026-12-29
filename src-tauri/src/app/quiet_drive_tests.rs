@@ -1,29 +1,23 @@
 //! No driver, model, keys, microphone or system input in these admission tests.
-use super::{
-    defer_dormant_drive, dormant_early_start, foreground_drive, foreground_launch, invocation_for, prepare_bridge,
-    Agent, Settings,
-};
+use super::{Agent, Settings};
 use crate::backend::Invocation;
 use crate::model_ref::ModelRef;
-use crate::settings::{TaskModel, VoiceSource};
 use serde_json::{json, Value};
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    mpsc, Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
 };
 use std::time::Duration;
 
-fn profile() -> Settings {
-    Settings {
+/// The worker for steps that another agent plans, without a model of its own.
+fn launch() -> Invocation {
+    let saved = Settings {
         model: ModelRef::parse("ollama/unused").unwrap(),
-        mcp_enabled: true,
-        early_start: true,
         ..Default::default()
-    }
-}
-
-fn choose(settings: &Settings, silent: bool) -> Option<Invocation> {
-    foreground_launch(settings, false, false, silent, || "absent".into())
+    };
+    let mut launch = crate::native_agent::invocation(std::path::Path::new("absent"), &saved, false, false);
+    launch.env.clear();
+    launch
 }
 
 fn start(task: &str) -> String {
@@ -37,98 +31,15 @@ fn stop(agent: &Agent, task: &str, receive: &impl Fn() -> Value) {
 }
 
 #[test]
-fn only_an_idle_speech_preference_gets_a_native_foreground_worker() {
-    let base = profile();
-    assert!(!foreground_drive(&base, false, false));
-    assert!(choose(&base, false).is_none());
-    assert!(dormant_early_start(&base, false, false));
-    assert!(!dormant_early_start(&base, true, false));
-    assert!(!dormant_early_start(&base, false, true));
-    for excluded in [
-        Settings {
-            model: ModelRef::demo(),
-            ..base.clone()
-        },
-        Settings {
-            mcp_enabled: false,
-            ..base.clone()
-        },
-        Settings {
-            private_mode: true,
-            private_app: Some("Notes".into()),
-            ..base.clone()
-        },
-        Settings {
-            background_input: true,
-            ..base.clone()
-        },
-        Settings {
-            voice_approvals: true,
-            ..base.clone()
-        },
-        Settings {
-            voice_on: Some(true),
-            ..base.clone()
-        },
-        Settings {
-            mic_on: true,
-            ..base.clone()
-        },
-        Settings {
-            mic_on: true,
-            voice_source: Some(VoiceSource::Dictation),
-            ..base.clone()
-        },
-        Settings {
-            task_model: TaskModel::GeminiLive,
-            ..base.clone()
-        },
-    ] {
-        assert!(!dormant_early_start(&excluded, false, false));
-        assert!(choose(&excluded, true).is_none());
-    }
-    for pause_on_input in [false, true] {
-        let saved = Settings {
-            voice_on: Some(false),
-            pause_on_input,
-            voice_source: Some(VoiceSource::OpenAi),
-            local_decision_model: true,
-            decision_vision: true,
-            ..base.clone()
-        };
-        let normal = Settings {
-            early_start: false,
-            ..saved.clone()
-        };
-        let launch = choose(&saved, true).unwrap();
-        assert!(launch == choose(&normal, false).unwrap());
-        assert!(launch.program.as_os_str().is_empty() && launch.env.is_empty());
-        assert_eq!(launch.args.iter().any(|a| a == "--no-pause-on-input"), !pause_on_input);
-        assert!(saved.early_start);
-        let old = invocation_for(&saved, std::path::Path::new("absent"), false, true);
-        assert!(old.env.iter().any(|(k, v)| k == "VAYUN_EARLY_START" && v == "1"));
-    }
-}
-
-#[test]
-fn idle_startup_and_stop_during_confirmation_do_not_require_python() {
-    let saved = profile();
+fn a_stop_during_a_question_ends_the_task_and_a_new_one_can_start() {
     let (tx, rx) = mpsc::channel();
-    let agent = Agent::new(
-        || panic!("unexpected process lookup"),
-        Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
-    );
-    assert!(!defer_dormant_drive(&agent, &saved, false));
-    let agent = agent
-        .with_drive(|silent| choose(&profile(), silent))
-        .with_capture_source(Arc::new(|_, _| panic!("unexpected capture")));
+    let agent = Agent::new(Arc::new(move |line| {
+        tx.send(serde_json::from_str(&line).unwrap()).unwrap()
+    }))
+    .with_drive(|_| Some(launch()))
+    .with_capture_source(Arc::new(|_, _| panic!("unexpected capture")));
     let next = || -> Value { rx.recv_timeout(Duration::from_secs(4)).unwrap() };
-    agent.duplex.request();
-    assert!(!defer_dormant_drive(&agent, &saved, false));
-    assert!(agent.duplex.stop());
-    prepare_bridge(&agent, &saved, false);
     agent.restart();
-    prepare_bridge(&agent, &saved, false);
     agent.send_remote(&start("first"));
     assert_eq!(next()["type"], "thinking");
     agent.send(
@@ -163,59 +74,43 @@ fn idle_startup_and_stop_during_confirmation_do_not_require_python() {
 }
 
 #[test]
-fn voice_changes_are_rechecked_between_tasks_without_a_settings_restart() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let count = calls.clone();
-    let settings = Arc::new(Mutex::new(profile()));
-    let saved = settings.clone();
+fn a_refused_task_leaves_the_next_one_its_own_choice() {
+    let allowed = Arc::new(AtomicBool::new(true));
+    let now = allowed.clone();
     let (tx, rx) = mpsc::channel();
-    let agent = Agent::new(
-        move || {
-            count.fetch_add(1, Ordering::SeqCst);
-            // Record an interpreter selection, substitute a synthetic backend.
-            crate::native_agent::invocation(std::path::Path::new("absent"), &Settings::default(), true, false)
-        },
-        Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
-    )
-    .with_drive(move |silent| choose(&saved.lock().unwrap(), silent));
+    let agent = Agent::new(Arc::new(move |line| {
+        tx.send(serde_json::from_str(&line).unwrap()).unwrap()
+    }))
+    .with_drive(move |_| now.load(Ordering::SeqCst).then(launch));
     let next = || -> Value { rx.recv_timeout(Duration::from_secs(4)).unwrap() };
-    for (task, mic, expected) in [("one", false, 0), ("two", true, 1), ("three", false, 1)] {
-        settings.lock().unwrap().mic_on = mic;
+    for (task, allow) in [("one", true), ("two", false), ("three", true)] {
+        allowed.store(allow, Ordering::SeqCst);
         agent.send_remote(&start(task));
-        // A build without the bridge has no other worker for the second one.
-        if cfg!(windows) {
-            if mic {
-                let refused = next();
-                assert_eq!((&refused["type"], &refused["task"]), (&json!("failed"), &json!(task)));
-                assert_eq!(refused["detail"], "nothing changed");
-                assert!(!agent.is_busy());
-                continue;
-            }
+        // No other worker can take the second one.
+        if allow {
             assert_eq!(next()["type"], "thinking");
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
             stop(&agent, task, &next);
-            continue;
+        } else {
+            let refused = next();
+            assert_eq!((&refused["type"], &refused["task"]), (&json!("failed"), &json!(task)));
+            assert_eq!(refused["detail"], "nothing changed");
+            assert!(!agent.is_busy());
         }
-        assert_eq!(next()["type"], "thinking");
-        assert_eq!(calls.load(Ordering::SeqCst), expected);
-        stop(&agent, task, &next);
     }
-    assert!(settings.lock().unwrap().early_start);
     agent.restart();
 }
 
 #[test]
-fn stale_worker_replacement_cannot_turn_a_pending_voice_request_into_silent_drive() {
+fn only_a_plain_request_of_another_agent_reaches_the_selector_as_one() {
     let (tx, rx) = mpsc::channel();
     let (selected, picks) = mpsc::channel();
-    let agent = Agent::new(
-        || panic!("unexpected process lookup"),
-        Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
-    )
-    .with_drive(move |silent| {
-        selected.send(silent).unwrap();
+    let agent = Agent::new(Arc::new(move |line| {
+        tx.send(serde_json::from_str(&line).unwrap()).unwrap()
+    }))
+    .with_drive(move |plain| {
+        selected.send(plain).unwrap();
         // Observe selection only. No live worker or microphone is needed.
-        choose(&profile(), true)
+        Some(launch())
     });
     let next = || -> Value { rx.recv_timeout(Duration::from_secs(4)).unwrap() };
     agent.send(&start("local"));
@@ -225,7 +120,7 @@ fn stale_worker_replacement_cannot_turn_a_pending_voice_request_into_silent_driv
     stop(&agent, "local", &next);
     agent.duplex.request();
     agent.send_remote(&start("requested"));
-    assert!(!picks.try_recv().unwrap());
+    assert!(picks.try_recv().unwrap(), "voice is no part of the request");
     assert_eq!(next()["type"], "live_voice");
     assert_eq!(next()["type"], "thinking");
     stop(&agent, "requested", &next);

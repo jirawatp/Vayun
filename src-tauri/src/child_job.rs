@@ -1,4 +1,4 @@
-//! Bound a Windows demo or read-only bridge and its workers to this handle.
+//! Bound a helper process of this program to this handle: it ends with it.
 //! This does not restrict filesystem, network or screen access. Never put a task that can
 //! launch the user's apps in this job, as closing it would also end those apps.
 use std::io;
@@ -18,7 +18,6 @@ pub fn attach_or_stop(child: &mut Child) -> io::Result<OwnedHandle> {
 }
 
 /// For a second helper of the same owner: it ends with the first one.
-#[cfg(windows)]
 pub fn join_or_stop(job: &OwnedHandle, child: &mut Child) -> io::Result<()> {
     // SAFETY: both handles are borrowed and alive for the call.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0 {

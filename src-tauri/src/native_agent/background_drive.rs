@@ -2,6 +2,7 @@
 //! Drive, local bar and authenticated Handoff have disjoint capture and input profiles.
 use super::{private_drive, Invocation};
 use serde_json::Value;
+#[cfg(any(test, windows))]
 use std::path::Path;
 
 const FLAG: &str = "--background-read";
@@ -11,6 +12,7 @@ pub(super) const DIRECTED_REFUSAL: &str =
     "With Background input on, read the image of one named window first. Then send a left, right or double click, scroll or drag in that image, or type one line or press one editing key in its focused text box. No other key, chord or step works here. No input was sent.";
 pub(super) const REFUSAL: &str = "Windows background reads require one named app. This route cannot send input.";
 
+#[cfg(any(test, windows))]
 pub(crate) fn launch(dir: &Path) -> Invocation {
     Invocation {
         program: Default::default(),

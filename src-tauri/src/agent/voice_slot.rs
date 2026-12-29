@@ -54,8 +54,8 @@ fn cloud(provider: Provider, config: &Invocation, emit: Emit, exit: Exit) -> io:
     })
 }
 
-fn words(bridge: PathBuf, task: String, emit: Emit, exit: Exit) -> io::Result<Opened> {
-    let (backend, feed) = crate::native_voice::local::open(bridge, task, emit, exit)?;
+fn words(dir: PathBuf, task: String, emit: Emit, exit: Exit) -> io::Result<Opened> {
+    let (backend, feed) = crate::native_voice::local::open(dir, task, emit, exit)?;
     Ok(Opened {
         backend,
         controls_tasks: true,
@@ -340,7 +340,7 @@ pub(super) fn is_audio(line: &str) -> bool {
 impl Agent {
     /// The only place that decides between a conversation and a task. A voice
     /// that cannot hear "stop" never runs next to one.
-    pub(super) fn floor(&self, worker: &Worker) -> Floor {
+    pub(super) fn floor(&self, worker: Option<&Worker>) -> Floor {
         if self.voice.controls_tasks() {
             // Also while it connects: a hold needs no answer from the cloud.
             Floor::Free
@@ -348,7 +348,9 @@ impl Agent {
             // A pending switch counts too.
             // A task ends it, also one of an MCP client. Only a Handoff to a
             // local model waits for the person instead.
-            super::silent_handoff(worker).map_or(Floor::End, |_| Floor::Refuse(SWITCHING))
+            worker
+                .and_then(super::silent_handoff)
+                .map_or(Floor::End, |_| Floor::Refuse(SWITCHING))
         } else {
             Floor::Free
         }
@@ -473,8 +475,8 @@ impl Agent {
 
     /// After the person's own F8 for this task. `slot` was taken while the
     /// task was looked at, so no other one can have begun since.
-    pub(super) fn begin_words(&self, slot: VoiceSlot<'_>, bridge: PathBuf, task: String) -> io::Result<()> {
-        let open = |emit, exit| (self.voice.words)(bridge.clone(), task.clone(), emit, exit);
+    pub(super) fn begin_words(&self, slot: VoiceSlot<'_>, dir: PathBuf, task: String) -> io::Result<()> {
+        let open = |emit, exit| (self.voice.words)(dir.clone(), task.clone(), emit, exit);
         let launch = Launch {
             local: true,
             line: WORDS_ON,

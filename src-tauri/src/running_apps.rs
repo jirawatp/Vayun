@@ -1,25 +1,28 @@
-//! The running apps Private mode can share, as the bridge's computer-use library names them.
-
-use std::path::Path;
-use std::time::Duration;
+//! The running apps Private mode can share, as the desktop driver names them.
 
 #[cfg(not(windows))]
 use crate::{backend::python, login_env::run_with_timeout};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::time::Duration;
 
 #[cfg(any(windows, test))]
 pub(crate) mod picker;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::list;
 
 /// Listing starts the computer-use helper, which takes a few seconds.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
-#[cfg(not(windows))]
 /// Runs `openskydive_bridge.running_apps` from the bridge folder, which needs no working directory.
+#[cfg(not(windows))]
 const LISTER: &str =
     "import sys; sys.path.insert(0, sys.argv[1]); from openskydive_bridge.running_apps import main; main()";
 
 /// The JSON list of names the lister prints, among whatever else is printed.
+#[cfg(not(windows))]
 pub fn parse(output: &str) -> Option<Vec<String>> {
     output
         .lines()
@@ -28,16 +31,14 @@ pub fn parse(output: &str) -> Option<Vec<String>> {
         .find_map(|line| serde_json::from_str(line).ok())
 }
 
+#[cfg(not(windows))]
 pub fn list(bridge_dir: &Path) -> Result<Vec<String>, String> {
-    #[cfg(windows)]
-    return windows::list(bridge_dir);
-    #[cfg(not(windows))]
     list_with(bridge_dir, LISTER)
 }
 
 #[cfg(not(windows))]
 fn list_with(bridge_dir: &Path, script: &str) -> Result<Vec<String>, String> {
-    let python = python(bridge_dir, cfg!(windows));
+    let python = python(bridge_dir);
     let dir = bridge_dir.to_string_lossy();
     let mut args = python.flags.to_vec();
     args.extend(["-c", script, &dir]);
@@ -46,7 +47,7 @@ fn list_with(bridge_dir: &Path, script: &str) -> Result<Vec<String>, String> {
     parse(&output).ok_or_else(|| "Couldn't read the list of running apps.".to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
@@ -62,7 +63,6 @@ mod tests {
         assert_eq!(parse("[1, 2]"), None);
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn the_bridge_lists_the_running_apps_through_its_own_python() {
         let bridge = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bridge");

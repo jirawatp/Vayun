@@ -167,6 +167,7 @@ pub(super) fn cut(text: &str, limit: usize) -> Text {
 }
 
 /// One line, for a name.
+#[cfg(windows)]
 pub(super) fn line(text: &str) -> String {
     let words = text.split(|character: char| character.is_whitespace() || character.is_control());
     words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
@@ -206,6 +207,7 @@ pub(super) trait Host: Send + Sync {
 }
 
 /// UI Automation's control types, in the words that the pictures' reader uses.
+#[cfg(windows)]
 pub(super) fn role(control: i32) -> &'static str {
     match control {
         50_000 => "button",

@@ -1,6 +1,8 @@
-//! Native x64 libraries shared by Windows setup and both Doctor paths.
+//! Native x64 libraries shared by voice, its setup and the doctor.
 //! Read metadata only. The speech loader verifies the pinned hashes on use.
+use std::os::windows::fs::MetadataExt;
 use std::{fs, path::Path};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub(crate) const DLLS: &[(&str, u64)] = &[
     ("windows-speech/lib/sherpa-onnx-c-api.dll", 5_864_960),
@@ -8,23 +10,14 @@ pub(crate) const DLLS: &[(&str, u64)] = &[
 ];
 
 fn plain(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-    }
-    #[cfg(not(windows))]
-    {
-        !meta.is_symlink()
-    }
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
-pub(crate) fn installed(bridge: &Path) -> bool {
+pub(crate) fn installed(dir: &Path) -> bool {
     ["windows-speech", "windows-speech/lib"]
         .iter()
-        .all(|path| fs::symlink_metadata(bridge.join(path)).is_ok_and(|m| m.is_dir() && plain(&m)))
+        .all(|path| fs::symlink_metadata(dir.join(path)).is_ok_and(|m| m.is_dir() && plain(&m)))
         && DLLS.iter().all(|&(file, size)| {
-            fs::symlink_metadata(bridge.join(file)).is_ok_and(|m| m.is_file() && plain(&m) && m.len() == size)
+            fs::symlink_metadata(dir.join(file)).is_ok_and(|m| m.is_file() && plain(&m) && m.len() == size)
         })
 }

@@ -459,10 +459,10 @@ fn every_worker_that_uses_the_window_in_front_waits_for_the_overlay() {
 #[cfg(windows)]
 #[test]
 fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_consent() {
-    fn running(_: &std::path::Path, _: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
+    fn running(_: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
         Ok(vec!["Secret Diary".into(), "Notes".into()])
     }
-    fn paused(_: &std::path::Path, stop: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
+    fn paused(stop: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
         stop.store(true, Ordering::Release);
         Ok(vec!["Notes".into()])
     }
@@ -475,7 +475,7 @@ fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_cons
     for (marker, mode) in workers() {
         let events = Events::default();
         let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
-        e.running_apps = |_, _| panic!("nothing is listed before the model is approved");
+        e.running_apps = |_| panic!("nothing is listed before the model is approved");
         e.accept(start(mode), &token());
         let ask = asked(&events);
         let answer = json!({"dir":"command","type":"answer","task":"t","id":ask["id"],"allow":true});

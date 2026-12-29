@@ -218,9 +218,7 @@ impl<F: Fn(String)> Engine<F> {
         let id = op.id.as_deref();
         let target = op.data["app"].as_str().unwrap_or_default();
         let background = self.background_planner();
-        let desktop = self
-            .desktop
-            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+        let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
         let list = if background {
             let Some(profile) = background_drive::profile(&self.invocation) else {
                 return self.refuse(task, id, RESTRICTED);

@@ -1,4 +1,4 @@
-//! Knows which task is live by watching the lines that pass, so that a bridge
+//! Knows which task is live by watching the lines that pass, so that a worker
 //! that dies mid-task is reported as a failure instead of a pill stuck on Working.
 
 use serde_json::{json, Value};
@@ -19,13 +19,13 @@ fn kind_and_task(line: &str) -> Option<(String, String)> {
     ))
 }
 
-/// A `follow_up` typed while the task ran: an instruction for that run, which the bridge never starts a run for.
+/// A `follow_up` typed while the task ran: an instruction for that run, which the worker never starts a run for.
 fn steers(line: &str) -> bool {
     serde_json::from_str::<Value>(line).is_ok_and(|value| value.get("steer").and_then(Value::as_bool) == Some(true))
 }
 
 impl TaskTracker {
-    /// Call with every command line handed to the bridge.
+    /// Call with every command line handed to the worker.
     pub fn sent(&mut self, line: &str) {
         if let Some((kind, task)) = kind_and_task(line) {
             if STARTS.contains(&kind.as_str()) && !steers(line) {
@@ -34,7 +34,7 @@ impl TaskTracker {
         }
     }
 
-    /// Call with every line the bridge writes.
+    /// Call with every line the worker writes.
     pub fn received(&mut self, line: &str) {
         if let Some((kind, task)) = kind_and_task(line) {
             if ENDINGS.contains(&kind.as_str()) && self.live.as_deref() == Some(task.as_str()) {

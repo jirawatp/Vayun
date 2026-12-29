@@ -3,6 +3,7 @@
 use super::planner::limits::REQUEST_BYTES;
 use crate::{backend::Invocation, language::Language};
 use serde_json::Value;
+#[cfg(any(test, windows))]
 use std::borrow::Cow;
 
 const PREFIX: &str = "--reply-language=";
@@ -43,6 +44,7 @@ fn verify(expected: Language, command: &Value) -> Option<()> {
     Some(())
 }
 
+#[cfg(any(test, windows))]
 pub(crate) fn request(expected: Language, command: &Value) -> Option<Cow<'_, Value>> {
     verify(expected, command)?;
     if expected == Language::Auto {
@@ -65,6 +67,7 @@ pub(super) fn consume(launch: &Invocation, message: &mut Value) -> Option<()> {
     Some(())
 }
 
+#[cfg(any(test, windows))]
 pub(crate) fn bind(mut launch: Invocation, selected: Language) -> Option<Invocation> {
     if let Some(tag) = selected.tag() {
         accepts_marker(&launch)?;

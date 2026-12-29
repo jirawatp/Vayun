@@ -65,7 +65,7 @@ fn engine<'a>(
         answers: answers.into(),
         sent: Vec::new(),
     });
-    let mut desktop = Desktop::new(std::path::Path::new("absent"));
+    let mut desktop = Desktop::new();
     desktop.script = Some(Script {
         acts: looks.into(),
         ..Default::default()

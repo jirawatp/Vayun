@@ -41,13 +41,12 @@ fn end(agent: &Agent, task: &str) {
     agent.tracker.lock().unwrap().received(&done);
 }
 
-fn install(agent: &Agent, worker: Worker, listens: bool) -> mpsc::Receiver<Value> {
+fn install(agent: &Agent, worker: Worker) -> mpsc::Receiver<Value> {
     let (tx, rx) = mpsc::sync_channel(8);
     *agent.running.lock().unwrap() = Some(Running {
         backend: Box::new(Mailbox(tx)),
         worker,
         alive: Arc::new(AtomicBool::new(true)),
-        listens,
     });
     rx
 }
@@ -59,7 +58,7 @@ fn admitted(mode: &str) -> (Agent, mpsc::Receiver<Value>, mpsc::Receiver<Value>)
     } else {
         "--local-preview"
     };
-    let (agent, events) = test_agent(|| panic!("a text turn cannot start a process"));
+    let (agent, events) = test_agent();
     let agent = agent.with_handoff(|_| None).with_overlay(move |command, _| {
         let mut config = launch(flag);
         match command["text"].as_str() {
@@ -189,13 +188,9 @@ fn a_text_turn_refuses_other_modes_senders_models_tasks_and_malformed_lines() {
         half["early"] = json!(true);
         agent.send(&valid);
         agent.send(&half.to_string());
-        if cfg!(windows) {
-            let event = events.try_recv().unwrap();
-            assert_eq!((&event["type"], &event["withdrawn"]), (&json!("stopped"), &json!(true)));
-            assert!(events.try_recv().is_err() && !agent.is_busy());
-        } else {
-            refused(&agent, &events, "current");
-        }
+        let event = events.try_recv().unwrap();
+        assert_eq!((&event["type"], &event["withdrawn"]), (&json!("stopped"), &json!(true)));
+        assert!(events.try_recv().is_err() && !agent.is_busy());
         agent.send(&valid);
         agent.send(&follow.replacen('{', r#"{"task":"old","#, 1));
         refused(&agent, &events, "current");
@@ -281,70 +276,46 @@ fn a_missing_stale_or_dead_worker_never_boots_another_for_a_text_turn() {
 }
 
 #[test]
-fn a_voice_bridge_never_recalls_a_text_turn_but_keeps_its_own() {
+fn another_worker_never_recalls_a_text_turn_while_voice_starts() {
     let (agent, events, commands) = admitted("act");
     end(&agent, "current");
-    let voice = install(&agent, Worker::Process, true);
+    let other = install(&agent, Worker::Drive(demo()));
     agent.duplex.request();
     agent.send(&steer("current"));
     not_taken(&events, "current");
     agent.send(&set_mode("act").to_string());
     agent.send(&recap("current").to_string());
     refused(&agent, &events, "current");
-    assert!(voice.try_recv().is_err() && commands.try_recv().is_err());
+    assert!(other.try_recv().is_err() && commands.try_recv().is_err());
 
     let mut spoken = request("spoken", "act");
     spoken["text"] = json!("unsupported");
     agent.send(&spoken.to_string());
-    if cfg!(windows) {
-        // Voice has its own worker there and no task goes to another one.
-        refused(&agent, &events, "spoken");
-        agent.send(&set_mode("act").to_string());
-        agent.send(&recap("current").to_string());
-        refused(&agent, &events, "current");
-        assert!(voice.try_recv().is_err() && commands.try_recv().is_err());
-        agent.duplex.stop();
-        return;
-    }
-    assert_eq!(voice.try_recv().unwrap(), spoken);
-    end(&agent, "spoken");
-    // The earlier text stays private after another worker took a task.
-    agent.send(&steer("current"));
-    not_taken(&events, "current");
+    // No task goes to a worker that was not chosen for it.
+    refused(&agent, &events, "spoken");
     agent.send(&set_mode("act").to_string());
     agent.send(&recap("current").to_string());
     refused(&agent, &events, "current");
-    assert!(voice.try_recv().is_err());
-    let own = steer("spoken");
-    agent.send(&own);
-    assert_eq!(voice.try_recv().unwrap(), serde_json::from_str::<Value>(&own).unwrap());
-    agent.send(&set_mode("act").to_string());
-    agent.send(&recap("spoken").to_string());
-    assert_eq!(voice.try_recv().unwrap(), set_mode("act"));
-    assert_eq!(voice.try_recv().unwrap(), recap("spoken"));
-    assert!(events.try_recv().is_err());
+    assert!(other.try_recv().is_err() && commands.try_recv().is_err());
     agent.duplex.stop();
 }
 
 #[test]
-fn a_pending_voice_request_refuses_a_follow_up_on_the_same_text_worker() {
+fn a_pending_voice_request_ends_before_a_follow_up_on_the_same_text_worker() {
     let (agent, events, commands) = admitted("guide");
     end(&agent, "current");
     agent.duplex.request();
     agent.send(&set_mode("guide").to_string());
     agent.send(&recap("current").to_string());
-    if cfg!(windows) {
-        // Voice is a worker of its own there. It ends before the text goes on.
-        let ended = events.try_recv().unwrap();
-        assert_eq!((&ended["type"], &ended["on"]), (&json!("live_voice"), &json!(false)));
-        assert!(!agent.duplex.requested_or_active());
-        assert_eq!(commands.try_recv().unwrap(), set_mode("guide"));
-        assert_eq!(commands.try_recv().unwrap(), recap("current"));
-        end(&agent, "current");
-        agent.duplex.request();
-        agent.send(&recap("current").to_string());
-        assert!(agent.duplex.requested_or_active(), "a refused request leaves voice alone");
-    }
+    let ended = events.try_recv().unwrap();
+    assert_eq!((&ended["type"], &ended["on"]), (&json!("live_voice"), &json!(false)));
+    assert!(!agent.duplex.requested_or_active());
+    assert_eq!(commands.try_recv().unwrap(), set_mode("guide"));
+    assert_eq!(commands.try_recv().unwrap(), recap("current"));
+    end(&agent, "current");
+    agent.duplex.request();
+    agent.send(&recap("current").to_string());
+    assert!(agent.duplex.requested_or_active(), "a refused request leaves voice alone");
     refused(&agent, &events, "current");
     agent.duplex.stop();
     agent.send(&recap("current").to_string());
@@ -352,29 +323,10 @@ fn a_pending_voice_request_refuses_a_follow_up_on_the_same_text_worker() {
     assert!(commands.try_recv().is_err());
 }
 
-#[cfg(not(windows))]
-#[test]
-fn a_new_text_request_during_voice_startup_keeps_the_compatibility_worker() {
-    // The fallback is the scripted in-process worker, not a child process.
-    let (agent, events) = test_agent(demo);
-    let agent = agent
-        .with_handoff(|_| None)
-        .with_overlay(|_, _| Some(launch("--local-act")));
-    agent.stale.store(true, Ordering::SeqCst);
-    agent.duplex.request();
-    agent.send(&request("voice", "act").to_string());
-    let lost = events.recv_timeout(Duration::from_secs(4)).unwrap();
-    assert_eq!(lost["type"], "live_voice");
-    assert!(matches!(
-        agent.running.lock().unwrap().as_ref().unwrap().worker,
-        Worker::Process
-    ));
-}
-
 #[test]
 fn a_real_text_worker_asks_again_for_each_follow_up() {
     for (mode, flag) in [("act", "--local-act"), ("guide", "--local-preview")] {
-        let (agent, events) = test_agent(|| panic!("a text turn cannot start a process"));
+        let (agent, events) = test_agent();
         let agent = agent
             .with_handoff(|_| None)
             .with_overlay(move |_, _| Some(launch(flag)))
@@ -405,7 +357,7 @@ fn remote(task: &str, mode: &str) -> String {
 }
 
 fn handoff_agent() -> (Agent, mpsc::Receiver<Value>) {
-    let (agent, events) = test_agent(|| panic!("a text Handoff cannot start a process"));
+    let (agent, events) = test_agent();
     let agent = agent
         .with_handoff(|_| Some(launch(TEXT_HANDOFF)))
         .with_overlay(|_, _| Some(launch("--local-act")))
@@ -456,12 +408,8 @@ fn a_text_handoff_waits_for_silence_and_its_refusal_is_not_recalled() {
         agent.stale.store(stale, Ordering::SeqCst);
         agent.duplex.request();
         agent.send_remote(&remote("current", "act"));
-        // With a worker of its own, voice does not end with a deferred restart.
-        if stale && cfg!(not(windows)) {
-            assert_eq!(events.try_recv().unwrap()["type"], "live_voice");
-        } else {
-            assert!(agent.duplex.requested_or_active());
-        }
+        // Voice has a worker of its own and does not end with a deferred restart.
+        assert!(agent.duplex.requested_or_active());
         let denied = events.try_recv().unwrap();
         assert_eq!(denied["type"], "failed");
         assert!(denied["reason"].as_str().unwrap().contains("voice"));
@@ -479,7 +427,7 @@ fn a_text_handoff_waits_for_silence_and_its_refusal_is_not_recalled() {
 fn only_a_valid_mcp_worker_can_start_with_the_text_marker() {
     let (agent, events) = handoff_agent();
     let denied = |worker: Worker| {
-        let error = agent.spawn(worker, || panic!("no process")).err().unwrap();
+        let error = agent.spawn(worker, None).err().unwrap();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     };
     denied(Worker::Drive(launch(TEXT_HANDOFF)));

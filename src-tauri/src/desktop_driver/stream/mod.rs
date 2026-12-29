@@ -1,6 +1,5 @@
 //! `--desktop-stream`: the newest pictures of one window's place on the
-//! screen, in shared memory, for the area mode of `watch_and_click`. It does
-//! the work of the C# helper ScreenStream.cs. Its other modes are left out.
+//! screen, in shared memory, for the area mode of `watch_and_click`.
 //!
 //! * The app chooses the name of the memory. This process makes it, starts the
 //!   capture and then writes one JSON line, `ready`. After that, stdout has
@@ -34,10 +33,12 @@ use writer::{Look, Memory, State, Writer};
 /// The first argument of this mode.
 pub(crate) const MODE: &str = "--desktop-stream";
 
-/// Exit codes of the C# program.
+/// The exit codes of this mode.
 const DONE: i32 = 0;
+#[cfg(windows)]
 const USAGE: i32 = 2;
 const STOPPED: i32 = 4;
+#[cfg(windows)]
 const SYSTEM: i32 = 5;
 
 /// How often the window is looked at. The reader refuses a picture when the

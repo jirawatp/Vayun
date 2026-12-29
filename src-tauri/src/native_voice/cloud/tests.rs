@@ -650,7 +650,7 @@ fn only_a_strict_local_opt_in_loads_or_connects_anything() {
 #[test]
 fn qwen_rejects_a_different_workspace_on_reconnect_before_looking_up_the_key() {
     let local = Local {
-        bridge: PathBuf::new(),
+        dir: PathBuf::new(),
         provider: Provider::Qwen,
         workspace: OnceLock::new(),
     };

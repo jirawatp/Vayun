@@ -115,17 +115,12 @@ impl Shared {
 /// and must be attached before the switch is sent. `emit` and `on_exit` are called from this worker's thread only.
 /// It listens for `task` and for no other one, also when that one began before the switch arrived.
 pub(crate) fn open(
-    bridge: PathBuf,
+    dir: PathBuf,
     task: String,
     emit: impl Fn(String) + Send + 'static,
     on_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<(Box<dyn AgentBackend>, VoiceFeed)> {
-    let load = move || -> Option<Ears> {
-        Some((
-            Box::new(windows::silero(&bridge)?),
-            Box::new(windows::commands(&bridge)?),
-        ))
-    };
+    let load = move || -> Option<Ears> { Some((Box::new(windows::silero(&dir)?), Box::new(windows::commands(&dir)?))) };
     let (backend, feed) = launch(task, Box::new(load), MIC_SILENT, emit, on_exit)?;
     Ok((Box::new(backend), feed))
 }
@@ -554,7 +549,7 @@ mod tests {
     }
 
     /// The tray's switch, the word and the button, with the real worker of a local task beside it.
-    #[cfg(all(windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+    #[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
     #[test]
     fn a_pause_word_pauses_a_real_task_until_the_person_resumes_it() {
         use crate::{agent::Agent, backend::Invocation};
@@ -562,7 +557,7 @@ mod tests {
         let sink = move |line: String| {
             let _ = tx.send(serde_json::from_str::<Value>(&line).unwrap());
         };
-        let agent = Agent::new(|| panic!("no process exists here"), Arc::new(sink))
+        let agent = Agent::new(Arc::new(sink))
             .with_overlay_route(|_, _| {
                 Ok(Invocation {
                     program: Default::default(),

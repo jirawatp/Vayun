@@ -34,8 +34,8 @@ pub(in crate::native_agent) struct WindowList {
     app: String,
     text: String,
     rows: Vec<(u64, String)>,
-    /// Pixels of the picture that the places count in. Only the build without Python sends both.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Pixels of the picture that the places count in.
+    #[cfg(any(test, windows))]
     size: [u32; 2],
 }
 

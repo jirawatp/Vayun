@@ -699,7 +699,7 @@ mod tests {
 
     #[test]
     fn local_handoff_disarms_while_asking_and_pauses_if_input_cannot_be_checked() {
-        let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+        let config = Invocation::offline(&[]);
         let mut monitor = Monitor::new(&config);
         let events = Mutex::new(Vec::new());
         let mut engine = Engine::new(config, |line| {
@@ -853,7 +853,7 @@ mod tests {
     fn input_during_offer_or_after_approval_revokes_the_step_before_dispatch() {
         for interrupt_at in ["confirm", "step"] {
             INPUT.set(Some(1));
-            let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+            let config = Invocation::offline(&[]);
             let mut monitor = Monitor::new(&config);
             let events = Mutex::new(Vec::new());
             let mut engine = Engine::new(config, |line| {
@@ -1013,7 +1013,7 @@ mod tests {
     #[test]
     fn switching_the_pause_off_and_on_never_ends_the_task_or_forgets_a_touch() {
         INPUT.set(Some(1));
-        let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+        let config = Invocation::offline(&[]);
         let mut monitor = Monitor::new(&config);
         let events = Mutex::new(Vec::new());
         let mut engine = Engine::new(config, |line| {

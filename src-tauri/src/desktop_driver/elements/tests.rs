@@ -208,6 +208,24 @@ fn a_list_has_every_control_once_in_the_order_of_reading() {
 }
 
 #[test]
+fn a_half_open_folder_opens_and_closes_and_a_leaf_does_neither() {
+    let mut bench = Bench::new();
+    for (name, expansion) in [("Partly", Expansion::Partly), ("Leaf", Expansion::Leaf)] {
+        bench.fake.add(Some(0), "tree_item", name, |item| {
+            item.facts.offers.expand = true;
+            item.facts.expansion = Some(expansion);
+        });
+    }
+    let list = bench.list(all()).unwrap();
+    let (partly, leaf) = (&list["elements"][1], &list["elements"][2]);
+    assert_eq!(
+        (&partly["expanded"], &partly["actions"]),
+        (&json!(false), &json!(["expand", "collapse"]))
+    );
+    assert_eq!((&leaf["expanded"], &leaf["actions"]), (&Value::Null, &json!([])));
+}
+
+#[test]
 fn an_element_keeps_its_number_and_no_number_is_used_twice() {
     let mut bench = Bench::new();
     let (one, two) = (bench.fake.button("One"), bench.fake.button("Two"));

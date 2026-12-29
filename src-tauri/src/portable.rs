@@ -1,6 +1,9 @@
 //! The portable demo admits only the local overlay's fixed, in-memory script.
 //! No request can supply an executable, provider, driver, target or input.
-use crate::{agent::Agent, backend::Invocation};
+use crate::{
+    agent::{Agent, Sink},
+    backend::Invocation,
+};
 use serde_json::{json, Value};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -20,6 +23,11 @@ pub(crate) fn invocation() -> Invocation {
         cwd: Default::default(),
         env: Vec::new(),
     }
+}
+
+/// An agent that can run nothing but the script.
+pub(crate) fn agent(sink: Sink) -> Agent {
+    Agent::new(sink).with_overlay_route(|_, _| Ok(invocation()))
 }
 
 fn prompt_id(value: &Value) -> bool {
@@ -201,14 +209,11 @@ pub(crate) fn self_check() -> Result<Value, &'static str> {
         return Err(FAILED);
     }
     let (tx, events) = mpsc::sync_channel(8);
-    // Even the fallback is the same fixed fake invocation. No app handles,
-    // settings, model credentials, live agent or capture source are attached.
-    let agent = Agent::new(
-        invocation,
-        Arc::new(move |line| {
-            let _ = tx.send(line);
-        }),
-    );
+    // The fixed script is the only worker. No app handles, settings, model
+    // credentials, live agent or capture source are attached.
+    let agent = agent(Arc::new(move |line| {
+        let _ = tx.send(line);
+    }));
     let mut check = Check {
         agent,
         events,

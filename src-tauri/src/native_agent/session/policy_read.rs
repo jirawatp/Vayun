@@ -318,7 +318,7 @@ impl<F: Fn(String)> Engine<F> {
             self.door
         };
         // A fresh one for each read. It keeps no window that an input could be for.
-        let mut fresh = Desktop::with_door(&self.invocation.cwd, door);
+        let mut fresh = Desktop::with_door(door);
         #[cfg(test)]
         let desktop = self.desktop.as_mut().unwrap_or(&mut fresh);
         #[cfg(not(test))]

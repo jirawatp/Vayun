@@ -271,7 +271,7 @@ fn cloud_consent_names_the_destination_and_revocation_blocks_late_answers() {
 fn harness(flags: &[&str]) -> (session::Engine<impl Fn(String)>, Events) {
     let out: Events = Arc::default();
     let sink = out.clone();
-    let mut invocation = Invocation::bridge(std::path::Path::new("nonexistent-test-directory"), false, cfg!(windows));
+    let mut invocation = Invocation::offline(&[]);
     invocation.args.extend(flags.iter().map(|s| s.to_string()));
     (
         session::Engine::new(invocation, move |line| {
@@ -735,7 +735,7 @@ fn scripted_drive_preserves_dry_and_guide_and_rejects_invalid_profiles() {
 #[test]
 fn overlay_demo_waits_without_a_driver_and_stop_clears_the_deadline() {
     let (mut engine, out) = harness(&["--fake", "--ui-demo", "--confirm-all"]);
-    let monitor = input_monitor::Monitor::new(&Invocation::bridge(std::path::Path::new(""), true, cfg!(windows)));
+    let monitor = input_monitor::Monitor::new(&Invocation::offline(&["--fake"]));
     let before = std::time::Instant::now();
     engine.accept(overlay_start("act"), &token());
     assert_eq!(take(&out).last().unwrap()["title"], "Reading the window");
@@ -916,7 +916,7 @@ fn local_stream_requires_a_named_monitored_drive_read_and_its_own_consent() {
                 Some(token())
             }));
         }
-        let mut spec = Invocation::bridge(std::path::Path::new("unused"), false, cfg!(windows));
+        let mut spec = Invocation::offline(&[]);
         if !watch {
             spec.args.push("--no-pause-on-input".into());
         }
@@ -956,7 +956,7 @@ fn revoked_stream_consent_cannot_start_the_desktop() {
     let revoked = token();
     let signal = revoked.clone();
     engine.captures = Some(Arc::new(move |_, _| Some(signal.clone())));
-    let spec = Invocation::bridge(std::path::Path::new("unused"), false, cfg!(windows));
+    let spec = Invocation::offline(&[]);
     let mut monitor = input_monitor::Monitor::new(&spec);
     let t = token();
     engine.accept(drive(), &t);
@@ -1181,7 +1181,7 @@ fn dry_and_guide_never_send_input_and_no_model_is_contacted_on_refusal() {
 
 #[test]
 fn duplicate_json_keys_do_not_enter_the_queue() {
-    let invocation = Invocation::bridge(std::path::Path::new("absent"), true, cfg!(windows));
+    let invocation = Invocation::offline(&["--fake"]);
     let mut worker = Backend::start(&invocation, |_| panic!("no event"), || {}).unwrap();
     let line = r#"{"dir":"command","type":"start","type":"stop","task":"t"}"#;
     assert_eq!(worker.send(line).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
@@ -1192,12 +1192,9 @@ fn duplicate_json_keys_do_not_enter_the_queue() {
 fn cold_drive_cannot_touch_the_process_backend_or_skip_point_safety() {
     use crate::agent::Agent;
     let (tx, rx) = mpsc::channel();
-    let agent = Agent::new(
-        || panic!("a native task must not touch the old bridge"),
-        Arc::new(move |line| {
-            let _ = tx.send(parse_json(line.as_bytes()).unwrap());
-        }),
-    )
+    let agent = Agent::new(Arc::new(move |line| {
+        let _ = tx.send(parse_json(line.as_bytes()).unwrap());
+    }))
     .with_drive(|_| {
         Some(invocation(
             std::path::Path::new("absent"),
@@ -1229,12 +1226,9 @@ fn private_drive_checks_a_fresh_task_after_an_app_change_without_opening_any_dev
     let (tx, rx) = mpsc::channel();
     let selected = Arc::new(Mutex::new("Notes"));
     let picker = selected.clone();
-    let agent = Agent::new(
-        || panic!("unexpected interpreter"),
-        Arc::new(move |line| {
-            tx.send(parse_json(line.as_bytes()).unwrap()).unwrap();
-        }),
-    )
+    let agent = Agent::new(Arc::new(move |line| {
+        tx.send(parse_json(line.as_bytes()).unwrap()).unwrap();
+    }))
     .with_drive(move |_| {
         Some(private_drive::launch(
             std::path::Path::new("absent-test-runtime"),
@@ -1276,22 +1270,21 @@ fn private_drive_checks_a_fresh_task_after_an_app_change_without_opening_any_dev
 }
 
 #[test]
-fn app_backend_finishes_drive_without_an_interpreter() {
+fn the_apps_agent_finishes_the_steps_of_another_agent_in_this_process() {
     use crate::agent::Agent;
     let (tx, rx) = mpsc::channel();
-    let agent = Agent::new(
-        || {
-            invocation(
-                std::path::Path::new("absent-test-runtime"),
-                &crate::settings::Settings::default(),
-                true,
-                false,
-            )
-        },
-        Arc::new(move |line| {
-            let _ = tx.send(parse_json(line.as_bytes()).unwrap());
-        }),
-    );
+    let agent = Agent::new(Arc::new(move |line| {
+        let _ = tx.send(parse_json(line.as_bytes()).unwrap());
+    }))
+    .with_drive(|_| {
+        let saved = crate::settings::Settings::default();
+        Some(invocation(
+            std::path::Path::new("absent-test-runtime"),
+            &saved,
+            true,
+            false,
+        ))
+    });
     let receive = || rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
     agent.send(&drive().to_string());
     assert_eq!(receive()["type"], "thinking");
@@ -1345,9 +1338,13 @@ fn restricted_launch_never_opens_the_driver_or_falls_back_to_a_child() {
         assert_eq!(parse_json(rx.try_recv().unwrap().as_bytes()).unwrap()["type"], "failed");
         assert!(!engine.has_driver());
     }
-    let mut bridge = Invocation::bridge(dir, false, cfg!(windows));
-    bridge.args.extend(["--private-app".into(), "--native-agent".into()]);
-    assert!(!selected(&bridge));
+    #[cfg(not(windows))]
+    {
+        // An app with this name does not turn the bridge into this worker.
+        let mut bridge = Invocation::bridge(dir, false);
+        bridge.args.extend(["--private-app".into(), "--native-agent".into()]);
+        assert!(!selected(&bridge));
+    }
 }
 
 #[test]

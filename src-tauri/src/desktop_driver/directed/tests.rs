@@ -181,6 +181,7 @@ impl Bench {
 
 /// Target and reply of one finished gesture, for the tests of the client that
 /// checks them.
+#[cfg(windows)]
 pub(crate) fn reply(kind: &str) -> (Value, Value) {
     let mut bench = Bench::new().with_child().capturing();
     let reply = match kind {

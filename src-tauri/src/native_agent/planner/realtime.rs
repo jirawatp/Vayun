@@ -31,8 +31,8 @@ const MAX_FRAME: usize = 64 * 1024;
 const MAX_SENT: usize = 512 * 1024;
 const CAPPED: &str = "The realtime task model has reached its spending limit.";
 
-// This worker has no Python bridge. Keep the cap for the whole native app,
-// independent of task replacement. Do not queue behind another paid request.
+// The cap is for the whole life of the app, whatever worker replaces another.
+// Do not queue behind another paid request.
 static ACCOUNT: Mutex<Option<Budget>> = Mutex::new(None);
 
 /// Who gets the requests, for the question. The ids of Settings name a model, not a company.

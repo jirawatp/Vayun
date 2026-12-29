@@ -4,32 +4,6 @@ use super::*;
 use crate::native_agent::{self, reply};
 use crate::settings::OverlayMode;
 
-// The caller checks the task policy, agent and preview switches. Match the
-// saved profile before deferring startup, then recheck it at admission.
-// select still validates the actual request, including notes and language.
-pub(super) fn default_mode(settings: &Settings, mode: &str, fake: bool, live: bool, visual_configured: bool) -> bool {
-    let flag = match (settings.mode, mode) {
-        (OverlayMode::Act, "act") if !visual_configured => "--local-act",
-        (OverlayMode::Guide, "guide") => "--local-preview",
-        _ => return false,
-    };
-    if !cfg!(windows)
-        || fake
-        || live
-        || !settings.pause_on_input
-        || settings.voice_approvals
-        || !local_profile(settings)
-        || crate::providers::find(&settings.model.provider).is_none_or(|p| p.key_variable.is_some())
-    {
-        return false;
-    }
-    // Check the same model spelling and loopback endpoint as the worker.
-    // No credentials, address overrides, provider probe or filesystem access.
-    let mut launch = native_agent::invocation(Path::new(""), settings, false, false);
-    launch.args.push(flag.into());
-    native_agent::follow_up_model(&launch).is_some()
-}
-
 pub(super) fn select(
     dir: &Path,
     mut settings: Settings,
@@ -79,9 +53,6 @@ pub(super) fn select(
     let selected = std::mem::take(&mut settings.language);
     let stripped;
     let command = if command.get("notes").is_some() {
-        if !cfg!(windows) {
-            return None;
-        }
         native_agent::app_notes::select_local(command).ok()?;
         stripped = native_agent::app_notes::without_notes(command)?;
         &stripped
@@ -105,7 +76,7 @@ pub(super) fn select(
     reply::bind(launch, selected)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -136,68 +107,27 @@ mod tests {
     }
 
     #[test]
-    fn defaults_require_exact_saved_foreground_mode_and_a_quiet_loopback_model() {
-        use crate::settings::TaskModel;
+    fn a_text_worker_gets_the_saved_model_on_this_computer_and_nothing_else() {
         for (saved, mode, flag) in [
             (OverlayMode::Act, "act", "--local-act"),
             (OverlayMode::Guide, "guide", "--local-preview"),
         ] {
-            let profile = Settings { mode: saved, ..local() };
-            let eligible = |s: &Settings| default_mode(s, mode, false, false, false);
+            let model = |name: &str| Settings {
+                mode: saved,
+                model: crate::model_ref::ModelRef::parse(name).unwrap(),
+                custom_address: Some("http://127.0.0.1:8123/v1".into()),
+                ..local()
+            };
             for name in ["ollama/offline-check", "lmstudio/offline-check"] {
-                let settings = Settings {
-                    model: crate::model_ref::ModelRef::parse(name).unwrap(),
-                    ..profile.clone()
-                };
-                assert!(eligible(&settings));
+                let settings = model(name);
                 let env = settings.model.env();
                 let launch = choose(settings, &start(mode)).unwrap();
                 assert!(launch.program.as_os_str().is_empty());
                 assert_eq!(launch.env, env);
                 assert_eq!(launch.args, ["--native-agent", flag]);
             }
-            assert_eq!(
-                default_mode(&profile, mode, false, false, true),
-                saved == OverlayMode::Guide
-            );
-            assert!(!default_mode(&profile, mode, true, false, false));
-            assert!(!default_mode(&profile, mode, false, true, false));
-            for requested in ["act", "guide", "dry", "background", "", "ACT"] {
-                assert_eq!(
-                    default_mode(&profile, requested, false, false, false),
-                    requested == mode
-                );
-            }
-            let changes: [fn(&mut Settings); 11] = [
-                |s| s.mode = OverlayMode::Dry,
-                |s| s.mode = OverlayMode::Background,
-                |s| s.mic_on = true,
-                |s| s.voice_on = Some(true),
-                |s| s.voice_approvals = true,
-                |s| s.early_start = true,
-                |s| s.private_mode = true,
-                |s| s.background_input = true,
-                |s| s.pause_on_input = false,
-                |s| s.task_model = TaskModel::QwenOmni,
-                |s| s.task_model = TaskModel::GeminiLive,
-            ];
-            for change in changes {
-                let mut excluded = profile.clone();
-                change(&mut excluded);
-                assert!(!eligible(&excluded));
-            }
-            for name in [
-                "openai/example",
-                "custom/example",
-                "ollama/example:ClOuD",
-                "lmstudio/bad model",
-            ] {
-                let settings = Settings {
-                    model: crate::model_ref::ModelRef::parse(name).unwrap(),
-                    custom_address: Some("http://127.0.0.1:8123/v1".into()),
-                    ..profile.clone()
-                };
-                assert!(!eligible(&settings));
+            for name in ["openai/example", "custom/example"] {
+                assert!(choose(model(name), &start(mode)).is_none(), "{name}");
             }
         }
     }
@@ -213,7 +143,6 @@ mod tests {
                 language: crate::language::Language::Thai,
                 ..local()
             };
-            assert!(default_mode(&profile, mode, false, false, false));
             let mut request = start(mode);
             request["text"] = json!("Inspect Notes");
             assert!(choose(profile.clone(), &request).is_none());
@@ -284,10 +213,9 @@ mod tests {
     #[test]
     fn text_act_requires_fresh_consent_before_any_access() {
         let (tx, rx) = std::sync::mpsc::channel::<Value>();
-        let agent = Agent::new(
-            || panic!("unexpected process"),
-            std::sync::Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
-        )
+        let agent = Agent::new(std::sync::Arc::new(move |line| {
+            tx.send(serde_json::from_str(&line).unwrap()).unwrap()
+        }))
         .with_capture_source(std::sync::Arc::new(|_, _| panic!("unexpected capture")))
         .with_overlay(|request, _| choose(local(), request));
         let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();

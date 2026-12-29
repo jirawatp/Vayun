@@ -176,7 +176,7 @@ fn place(size: [u32; 2], frame: Option<Rect>, bounds: Option<Rect>) -> Result<Re
     ))
 }
 
-/// The C# driver's limits: input on a larger desktop was never supported.
+/// Input on a larger desktop is not supported, so no picture of one is taken.
 fn usable(layout: &Layout) -> Result<()> {
     let areas = layout.displays.iter().map(|(_, area)| area);
     for area in areas.chain([&layout.canvas]) {

@@ -1,12 +1,11 @@
 //! What cloud voice needs: which keys the bridge gets, what is missing, and how the models' download ends.
+#![cfg(not(windows))]
 
 use vayun_lib::brain;
 use vayun_lib::keys::KeyVault;
 use vayun_lib::model_ref::ModelRef;
 use vayun_lib::settings::{Settings, VoiceSource};
-use vayun_lib::voice_setup::{credentials, in_use, key, on_open, KeyState, Models, NO_ANSWER};
-#[cfg(unix)]
-use vayun_lib::voice_setup::{download, models};
+use vayun_lib::voice_setup::{credentials, download, in_use, key, models, on_open, KeyState, Models, NO_ANSWER};
 use std::sync::Mutex;
 
 struct Vault(&'static [&'static str]);
@@ -94,7 +93,6 @@ fn demo_is_named_because_cloud_voice_is_off_in_it() {
 }
 
 /// A bridge folder whose Python prints `lines` when it runs with `arguments` and nothing otherwise, and exits with `code`.
-#[cfg(unix)]
 fn runtime(arguments: &str, lines: &str, code: i32) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -108,7 +106,6 @@ fn runtime(arguments: &str, lines: &str, code: i32) -> tempfile::TempDir {
     dir
 }
 
-#[cfg(unix)]
 #[test]
 fn the_models_answer_is_read_past_other_output() {
     let dir = runtime("", "a warning\n{\"missing_bytes\": 5, \"problem\": null}", 0);
@@ -117,28 +114,6 @@ fn the_models_answer_is_read_past_other_output() {
     assert_eq!(models(tempfile::tempdir().unwrap().path()), Err(NO_ANSWER.into()));
 }
 
-#[test]
-fn a_file_keeps_the_picked_voice_and_an_unknown_one_reads_as_dictation() {
-    let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap();
-    assert_eq!(read(r#"{"privateMode":true}"#).voice_source, None);
-    assert_eq!(read(r#"{"voiceSource":"dictation"}"#).voice_source, Some(VoiceSource::Dictation));
-    let unpicked = serde_json::to_string(&Settings::default()).unwrap();
-    assert_eq!(read(&unpicked).voice_source, None);
-    let newer = read(r#"{"voiceSource":"someday","privateMode":true}"#);
-    assert_eq!((newer.voice_source, newer.private_mode), (Some(VoiceSource::Dictation), true));
-    let kept = serde_json::to_string(&picked(VoiceSource::OpenAi)).unwrap();
-    assert!(kept.contains(r#""voiceSource":"openai""#));
-    assert_eq!(read(&kept).voice_source, Some(VoiceSource::OpenAi));
-}
-
-#[test]
-fn another_voice_needs_a_new_bridge_to_get_its_key() {
-    let gemini = picked(VoiceSource::Gemini);
-    assert!(Settings::default().restarts_bridge(&gemini));
-    assert!(!gemini.restarts_bridge(&gemini.clone()));
-}
-
-#[cfg(unix)]
 #[test]
 fn a_download_tells_its_progress_and_how_it_ended() {
     let run = |lines: &str, code| {

@@ -110,7 +110,7 @@ fn joined(mut turns: Vec<Exchange>, last: Exchange) -> Vec<Exchange> {
 pub(super) struct Earlier {
     pub(super) turns: Vec<Exchange>,
     /// Another worker of the app held it: a changed model or mode, or a restart of the worker.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg(any(test, windows))]
     pub(super) moved: bool,
     /// Whom it went to before, when that is somebody else.
     from: Option<String>,
@@ -215,6 +215,7 @@ impl Seat {
         });
         Some(Earlier {
             turns: kept.turns,
+            #[cfg(any(test, windows))]
             moved: kept.owner != self.id,
             from,
             recipient: kept.recipient,

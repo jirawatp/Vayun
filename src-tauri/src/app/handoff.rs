@@ -1,91 +1,26 @@
-//! Keep authenticated MCP admission separate from direct overlay requests.
-//! The caller keeps its chosen model. The local bar can plan Dry runs
-//! without an interpreter. Handoff has a separate origin and model.
-use super::{bridge_dir, demo_from_env, Agent, AppHandle, Core, Invocation, Manager, Settings};
-use crate::remote::{self, RemoteAction};
+//! Checks a request of the bar or of another agent against the saved
+//! settings and builds the worker for it. `route` decides between them.
+//! The two origins stay separate, with separate workers and questions.
+use super::admission::has_overrides;
+#[cfg(windows)]
+use super::{bridge_dir, demo_from_env, Agent, AppHandle, Core, Manager};
+use super::{Invocation, Settings};
+#[cfg(windows)]
 use crate::settings::SettingsStore;
 use serde_json::Value;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(windows)]
+use std::ffi::OsString;
 use std::path::Path;
-
-/// Only one start can wait for the overlay. Retain the original request until
-/// its one-time ID is claimed. Nothing supplied by the page can upgrade Dry.
-#[derive(Debug)]
-pub(super) struct Pending<R> {
-    pub reply: R,
-    pub generation: u64,
-    pub scope_revision: Option<u64>,
-    pub request: RemoteAction,
-}
-
-fn matches_start(request: &RemoteAction, command: &Value) -> bool {
-    let (kind, text, mode) = match request {
-        RemoteAction::RunTask { text, mode } => ("start", text, mode),
-        RemoteAction::Begin { text, mode } => ("drive", text, mode),
-        _ => return false,
-    };
-    command["dir"] == "command"
-        && command["type"] == kind
-        && command["task"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty() && s.len() <= 256)
-        && command["mode"].as_str() == Some(mode.as_str())
-        && command["text"].as_str() == Some(text.as_str())
-        && !has_overrides(command)
-}
-
-fn has_overrides(command: &Value) -> bool {
-    ["background", "early", "steer"]
-        .iter()
-        .any(|key| command.get(key).is_some_and(|v| v != false))
-}
-
-pub(super) fn claim<R>(
-    line: &str,
-    asked: Option<&str>,
-    waiting: &remote::Waiting<Pending<R>>,
-    now: std::time::Instant,
-    reject: impl FnOnce(R),
-) -> remote::Asker<Pending<R>> {
-    let result = remote::asker(line, asked, waiting, now);
-    let remote::Asker::Agent(pending) = result else {
-        return result;
-    };
-    let command = serde_json::from_str::<Value>(line).unwrap_or_default();
-    if matches_start(&pending.request, &command) {
-        remote::Asker::Agent(pending)
-    } else {
-        reject(pending.reply);
-        remote::Asker::Lapsed(stopped(&command))
-    }
-}
-
-pub(super) fn stopped(command: &Value) -> String {
-    serde_json::json!({"dir":"event","type":"stopped","task":command["task"]}).to_string()
-}
-
-pub(super) fn current(core: &Core, generation: u64) -> bool {
-    let server = core.remote.lock().unwrap();
-    server.is_some() && core.bar_inbox.lock().unwrap().generation() == generation
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Routing {
-    Legacy,
     Demo,
     Local,
     Cloud,
     LocalAndCloud,
     LocalPreview,
     LocalPreviewAndCloud,
-}
-
-fn routing(value: Option<&OsStr>) -> Routing {
-    match value {
-        None => Routing::Demo,
-        Some(v) if v == "1" => Routing::Local,
-        _ => Routing::Legacy,
-    }
 }
 
 fn with_cloud(route: Routing, flag: Option<&OsStr>) -> Routing {
@@ -105,25 +40,6 @@ fn with_preview(route: Routing, flag: Option<&OsStr>) -> Routing {
         (Routing::Local, Some(v)) if v == "1" => Routing::LocalPreview,
         _ => route,
     }
-}
-
-fn configured() -> Routing {
-    if !cfg!(windows)
-        || std::env::var_os("VAYUN_NATIVE_AGENT").is_some()
-        || std::env::var_os("VAYUN_TASK_POLICY").is_some()
-    {
-        return Routing::Legacy;
-    }
-    with_cloud(
-        with_preview(
-            match std::env::var_os("VAYUN_NATIVE_HANDOFF") {
-                None if cfg!(windows) => Routing::Local,
-                value => routing(value.as_deref()),
-            },
-            std::env::var_os("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(),
-        ),
-        std::env::var_os("VAYUN_NATIVE_CLOUD_HANDOFF").as_deref(),
-    )
 }
 
 fn with_hosted(route: Routing) -> bool {
@@ -152,16 +68,6 @@ fn scripted(settings: &Settings, fake: bool) -> bool {
 
 fn local_profile(settings: &Settings) -> bool {
     matches!(settings.model.provider.as_str(), "ollama" | "lmstudio") && supported_profile(settings)
-}
-
-// Only an unset preview switch selects the full Dry planner. An explicit
-// 1 retains the single-suggestion worker, 0 and unknown values opt out.
-// configured() already excludes other platforms and external task policy.
-fn default_dry(route: Routing, preview: Option<&OsStr>, var: impl Fn(&str) -> Option<OsString>) -> bool {
-    route != Routing::Legacy
-        && preview.is_none()
-        && super::native_drive_enabled(var("VAYUN_NATIVE_DRIVE").as_deref())
-        && standard_agent(var("VAYUN_AGENT").as_deref())
 }
 
 fn dry_launch(dir: &Path, settings: &Settings) -> Option<Invocation> {
@@ -233,80 +139,6 @@ fn preview_worker(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsS
     Some(launch)
 }
 
-// Preloading is the only point without a submitted command. For an
-// explicit language, require the same exact local launch as admission.
-// Leave profiles with no opt-in alone without cloning their settings.
-fn defer_named(
-    settings: &Settings,
-    fake: bool,
-    route: Routing,
-    preview: Option<&OsStr>,
-    visual: Option<&OsStr>,
-) -> bool {
-    use crate::settings::OverlayMode;
-    let on = Some(OsStr::new("1"));
-    if route == Routing::Legacy || fake || settings.model.is_demo() {
-        return false;
-    }
-    match settings.mode {
-        OverlayMode::Act if visual != on => return false,
-        OverlayMode::Dry | OverlayMode::Guide if preview != on => return false,
-        OverlayMode::Background => return false,
-        _ => {}
-    }
-    let dir = Path::new("");
-    let worker = Settings {
-        language: Default::default(),
-        ..settings.clone()
-    };
-    let launch = if worker.mode == OverlayMode::Act {
-        visual_launch(dir, &worker, fake, visual)
-    } else {
-        preview_worker(dir, &worker, fake, preview, false)
-    };
-    launch
-        .and_then(|spec| crate::native_agent::reply::bind(spec, settings.language))
-        .is_some()
-}
-
-pub(super) fn defer_text_preview(settings: &Settings, fake: bool) -> bool {
-    // defer_dictation has already ruled out a pending or active voice session.
-    // Neither the general overlay preloader nor Handoff gets this exception.
-    if settings.mode == crate::settings::OverlayMode::Act {
-        let Some(flag) = visual_flag() else { return false };
-        return defer_dictated_act(settings, fake, configured(), Some(&flag));
-    }
-    let flag = std::env::var_os("VAYUN_LOCAL_PREVIEW");
-    if flag.is_none() && settings.mode == crate::settings::OverlayMode::Dry {
-        let enabled = default_dry(configured(), None, |key| std::env::var_os(key));
-        return defer_dictated_dry(settings, fake, enabled);
-    }
-    if flag.as_deref() != Some(OsStr::new("1")) {
-        return false;
-    }
-    if settings.language.tag().is_some() {
-        return defer_named(settings, fake, configured(), flag.as_deref(), None);
-    }
-    matches!(
-        settings.mode,
-        crate::settings::OverlayMode::Dry | crate::settings::OverlayMode::Guide
-    ) && configured() != Routing::Legacy
-        && preview_worker(Path::new(""), settings, fake, flag.as_deref(), false).is_some()
-}
-
-fn defer_dictated_act(settings: &Settings, fake: bool, route: Routing, visual: Option<&OsStr>) -> bool {
-    if route == Routing::Legacy || fake || visual != Some(OsStr::new("1")) {
-        return false;
-    }
-    let Some(mut worker) = dictated_act_profile(settings.clone(), false) else {
-        return false;
-    };
-    let language = std::mem::take(&mut worker.language);
-    visual_launch(Path::new(""), &worker, fake, visual)
-        .and_then(|launch| crate::native_agent::reply::bind(launch, language))
-        .is_some()
-}
-
 fn overlay_preview(
     dir: &Path,
     settings: &Settings,
@@ -335,13 +167,6 @@ fn overlay_preview(
     preview_worker(dir, settings, fake, flag, live)
 }
 
-// A preview opt-in must never select a worker that can send input. The
-// platform, native-agent override and task policy are gated by configured().
-fn visual_flag() -> Option<OsString> {
-    std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT")
-        .filter(|flag| flag == "1" && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref()))
-}
-
 fn visual_launch(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsStr>) -> Option<Invocation> {
     if !preview_profile(settings, fake, flag) || !settings.pause_on_input || settings.voice_approvals {
         return None;
@@ -354,17 +179,10 @@ fn visual_launch(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsSt
     crate::native_agent::visual_model(&launch).is_some().then_some(launch)
 }
 
-// The local bar has its own preview switch. An explicit Handoff preview
-// setting (including an opt-out) keeps the existing route for this mode.
-#[cfg(any(test, not(windows)))]
-fn handoff_dry_enabled(route: Routing, var: impl Fn(&str) -> Option<OsString>) -> bool {
-    !matches!(route, Routing::LocalPreview | Routing::LocalPreviewAndCloud)
-        && default_dry(route, var("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(), var)
-}
-
 // Called only after an authenticated remote start. Validate the profile
 // here. The dedicated worker checks the entire start after removal of
 // Core's note fields. No fallback on malformed context or after denial.
+#[cfg(windows)]
 fn dry_handoff(
     dir: &Path,
     settings: &Settings,
@@ -480,47 +298,6 @@ fn local_follow_up(
         .then_some(launch)
 }
 
-fn defer_for(settings: &Settings, fake: bool, route: Routing, preview: Option<&OsStr>, visual: Option<&OsStr>) -> bool {
-    route != Routing::Legacy
-        && (scripted(settings, fake)
-            || preview_profile(settings, fake, preview)
-            || (settings.mode == crate::settings::OverlayMode::Act
-                && visual_launch(Path::new(""), settings, fake, visual).is_some()))
-}
-
-fn defer_dry(settings: &Settings, enabled: bool, fake: bool, live: impl FnOnce() -> bool) -> bool {
-    enabled
-        && !fake
-        && settings.mode == crate::settings::OverlayMode::Dry
-        && dry_launch(Path::new(""), settings)
-            .and_then(|spec| crate::native_agent::reply::bind(spec, settings.language))
-            .is_some()
-        && !live()
-}
-
-pub(super) fn defer_overlay(settings: &Settings, fake: bool, live: impl FnOnce() -> bool) -> bool {
-    let route = configured();
-    let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
-    let default = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
-    if default && !cfg!(windows)
-        && text::defer(settings, fake, std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_some())
-    {
-        return !live();
-    }
-    if defer_dry(settings, default, fake, live) {
-        return true;
-    }
-    let visual = visual_flag();
-    if settings.language.tag().is_some() && !fake && !settings.model.is_demo() {
-        if settings.mic_on {
-            // Only defer_dictation may decide about requested or active voice.
-            return false;
-        }
-        return defer_named(settings, fake, route, preview.as_deref(), visual.as_deref());
-    }
-    defer_for(settings, fake, route, preview.as_deref(), visual.as_deref())
-}
-
 // The Demo overlay shares only the fixed four-step script. Never use an
 // overlay command or a saved model name to opt into a native planner.
 pub(crate) fn ui_demo(
@@ -556,8 +333,7 @@ pub(crate) fn ui_demo(
 }
 
 fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: &Value) -> Option<Invocation> {
-    if route == Routing::Legacy
-        || !eligible(settings)
+    if !eligible(settings)
         || command["type"] != "start"
         || !matches!(command["mode"].as_str(), Some("act" | "dry" | "guide"))
         || has_overrides(command)
@@ -605,16 +381,12 @@ struct BarOptions<'a> {
 
 // Dictation is completed in the WebView. Keep the microphone setting on
 // every profile except this disposable local text-only Dry invocation.
+#[cfg(windows)]
 fn dictated_dry(settings: &Settings) -> bool {
     settings.mode == crate::settings::OverlayMode::Dry && settings.pause_on_input && super::local_dictation(settings)
 }
 
-fn defer_dictated_dry(settings: &Settings, fake: bool, enabled: bool) -> bool {
-    enabled
-        && dictated_dry(settings)
-        && defer_dry(&super::foreground_profile(settings.clone(), || false), enabled, fake, || false)
-}
-
+#[cfg(windows)]
 fn bar_selection(
     settings: Settings,
     command: &Value,
@@ -737,27 +509,7 @@ fn bar_worker(
     reply::bind(launch, selected)
 }
 
-// Only Demo shares microphone normalization with authenticated Handoff.
-#[cfg(not(windows))]
-fn overlay_settings(core: &Core, fake: bool) -> Settings {
-    let settings = core.store.load();
-    if fake || settings.model.is_demo() {
-        super::foreground_profile(settings, || core.agent.duplex.requested_or_active())
-    } else {
-        settings
-    }
-}
-
-// The previously deferred profiles ran the same timed Python script on
-// either side of the bar. Keep its prompts and hold times for both routes.
-// The ordinary native Handoff still uses its own immediate script.
-#[cfg(not(windows))]
-fn saved_demo(settings: &Settings, fake: bool, core: &Core) -> Option<Settings> {
-    super::inactive_demo_profile(settings, fake, std::env::var_os("VAYUN_TASK_POLICY").is_some(), || {
-        core.agent.duplex.requested_or_active()
-    })
-}
-
+#[cfg(windows)]
 pub(crate) fn timed_handoff(profile: &Settings, fake: bool, command: &Value) -> Option<Invocation> {
     if !profile.mcp_enabled || command["type"] != "start" {
         return None;
@@ -765,27 +517,8 @@ pub(crate) fn timed_handoff(profile: &Settings, fake: bool, command: &Value) -> 
     ui_demo(profile, fake, command, None)
 }
 
-fn standard_agent(value: Option<&OsStr>) -> bool {
-    crate::native_agent::classic::choice(value) == crate::native_agent::classic::Choice::Standard
-}
-
-#[cfg(windows)]
-#[test]
-fn an_unrecognized_agent_cannot_claim_default_or_classic_tasks() {
-    use std::os::windows::ffi::OsStringExt;
-    assert!(standard_agent(None));
-    for option in ["", " Default ", "jiuWen", "  "] {
-        assert!(standard_agent(Some(OsStr::new(option))));
-    }
-    for name in [OsString::from("clas sic"), OsString::from("other"), OsString::from_wide(&[0xd800])] {
-        assert!(!classic_bar::requested(Some(&name)));
-        assert!(!standard_agent(Some(&name)));
-    }
-    assert!(!standard_agent(Some(OsStr::new(" classic "))));
-}
-
-/// Without the bridge nothing takes over a request that a selector turns down,
-/// so each one gets a worker of this process or the reason why there is none.
+/// Nothing takes over a request that a selector turns down, so each one gets a
+/// worker of this process or the reason why there is none.
 #[cfg(windows)]
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     fn choose(
@@ -826,7 +559,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             Ok(launch)
         })
         .with_handoff_route(move |command| choose(&remote, command, None, route::handoff))
-        .with_drive_route(move |call| choose(&steps, &Value::Null, None, |ask| route::drive(ask, call)))
+        .with_drive_route(move |plain| choose(&steps, &Value::Null, None, |ask| route::drive(ask, plain)))
 }
 
 /// Why a picture search cannot run, before the request gets anything else.
@@ -844,87 +577,6 @@ pub(super) fn locator_refusal(dir: &Path, saved: &Settings, voiced: bool, comman
     .err()
 }
 
-#[cfg(not(windows))]
-pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
-    let route = configured();
-    if route == Routing::Legacy {
-        return agent;
-    }
-    let notes = app.clone();
-    let agent = agent.with_note_policy(move |approved| {
-        notes
-            .try_state::<Core>()
-            .is_some_and(|core| core.notes.load().is_ok_and(|saved| saved.permits(approved)))
-    });
-    let overlay = app.clone();
-    let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
-    let dry = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
-    let visual = visual_flag();
-    let visual_configured = std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_some();
-    let agent = agent.with_overlay(move |command, pending_mode| {
-        let fake = demo_from_env();
-        let core = overlay.state::<Core>();
-        let settings = overlay_settings(&core, fake);
-        if let Some(profile) = saved_demo(&settings, fake, &core) {
-            return ui_demo(&profile, fake, command, pending_mode);
-        }
-        ui_demo(&settings, fake, command, pending_mode).or_else(|| {
-            if !dry && preview.is_none() && visual.is_none() {
-                return None;
-            }
-            if dry {
-                if let Some(mode) = requested_mode(command, pending_mode) {
-                    let live = core.agent.duplex.requested_or_active();
-                    if native_bar::default_mode(&settings, &mode, fake, live, visual_configured) {
-                        let dir = bridge_dir(overlay.path().resource_dir().ok());
-                        return native_bar::select(&dir, settings, command, pending_mode, &mode, fake, live);
-                    }
-                }
-            }
-            bar_selection(
-                settings,
-                command,
-                pending_mode,
-                BarOptions {
-                    dry,
-                    preview: preview.as_deref(),
-                    visual: visual.as_deref(),
-                    live: core.agent.duplex.requested_or_active(),
-                    fake,
-                },
-                || Some(bridge_dir(overlay.path().resource_dir().ok())),
-            )
-        })
-    });
-    let handle = app.clone();
-    let dry_remote = handoff_dry_enabled(route, |key| std::env::var_os(key));
-    let text_remote = dry_remote && text::default_handoff(|key| std::env::var_os(key));
-    let visual_remote = std::env::var_os("VAYUN_NATIVE_HANDOFF_VISUAL").is_some_and(|v| v == "1")
-        && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref());
-    agent.with_handoff(move |command| {
-        let fake = demo_from_env();
-        let core = handle.state::<Core>();
-        let settings = overlay_settings(&core, fake);
-        if let Some(profile) = saved_demo(&settings, fake, &core) {
-            return timed_handoff(&profile, fake, command);
-        }
-        let dir = bridge_dir(handle.path().resource_dir().ok());
-        if !fake && !settings.model.is_demo() && (dry_remote || visual_remote) {
-            let live = core.agent.duplex.requested_or_active();
-            if let Some(launch) = dry_handoff(&dir, &settings, command, dry_remote, live) {
-                return Some(launch);
-            }
-            if let Some(launch) = text::handoff(&dir, &settings, command, text_remote, live) {
-                return Some(launch);
-            }
-            if let Some(launch) = visual_handoff(&dir, &settings, route, command, visual_remote, live, None) {
-                return Some(launch);
-            }
-        }
-        select(&dir, &settings, fake, route, command)
-    })
-}
-
 #[cfg(windows)]
 mod background_bar;
 #[cfg(windows)]
@@ -934,6 +586,7 @@ mod cloud_bar;
 mod hosted;
 #[cfg(windows)]
 mod realtime_bar;
+#[cfg(windows)]
 mod native_bar;
 #[cfg(windows)]
 pub(crate) mod refusal;
@@ -941,16 +594,17 @@ pub(crate) mod refusal;
 mod route;
 #[cfg(windows)]
 mod sight;
+#[cfg(windows)]
 mod text;
 #[cfg(windows)]
 mod private_bar;
 
 // A model that gets pictures for Act must never lose caption-only Guide.
-#[cfg(any(test, windows))]
 fn native_text_mode(mode: &str, pictures: bool) -> bool {
     mode == "guide" || (mode == "act" && !pictures)
 }
 
+#[cfg(windows)]
 fn requested_mode(command: &Value, pending: Option<&str>) -> Option<String> {
     match command["type"].as_str()? {
         "start" if pending.is_none() => Some(command["mode"].as_str()?.to_owned()),
@@ -1011,7 +665,7 @@ mod tests {
             msg,
             pending,
             BarOptions {
-                dry: default_dry(Routing::Demo, preview, |_| None),
+                dry: preview.is_none(),
                 preview,
                 visual: None,
                 live,
@@ -1022,11 +676,9 @@ mod tests {
     }
 
     #[test]
-    fn local_bar_dry_and_recap_share_the_selected_worker_without_preloading_python() {
+    fn local_bar_dry_and_recap_share_the_selected_worker() {
         use crate::language::Language;
         use crate::settings::OverlayMode;
-        let enabled = default_dry(Routing::Demo, None, |_| None);
-        assert!(enabled);
         for provider in ["ollama/local", "lmstudio/local"] {
             for language in [Language::Auto, Language::Thai] {
                 let settings = Settings {
@@ -1035,7 +687,6 @@ mod tests {
                     language,
                     ..example(provider)
                 };
-                assert!(defer_dry(&settings, enabled, false, || false));
                 let mut first = json!({"dir":"command","type":"start","task":"one","mode":"dry",
                     "text":"แนะนำขั้นตอน","ui":["confirm_picture"],"background":false});
                 let mut next = json!({"dir":"command","type":"follow_up","task":"one","text":"อธิบายเพิ่ม",
@@ -1081,27 +732,12 @@ mod tests {
     }
 
     #[test]
-    fn dry_defaults_obey_rollbacks_and_leave_the_explicit_preview_unchanged() {
-        let settings = Settings {
-            mode: crate::settings::OverlayMode::Dry,
-            ..example("ollama/local")
-        };
+    fn only_a_1_selects_the_worker_that_shows_one_step() {
+        let settings = example("ollama/local");
         let first = json!({"dir":"command","type":"start","task":"one","mode":"dry",
             "text":"Plan a task","ui":["confirm_picture"]});
-        assert!(!default_dry(Routing::Legacy, None, |_| None));
-        for (name, value) in [
-            ("VAYUN_NATIVE_DRIVE", "0"),
-            ("VAYUN_NATIVE_DRIVE", "unknown"),
-            ("VAYUN_AGENT", " Classic "),
-            ("VAYUN_AGENT", "unknown"),
-        ] {
-            assert!(!default_dry(Routing::Demo, None, |key| (key == name).then(|| value.into())));
-        }
         for value in ["", "0", "unknown", "1"] {
-            let preview = Some(OsStr::new(value));
-            let enabled = default_dry(Routing::Demo, preview, |_| None);
-            assert!(!defer_dry(&settings, enabled, false, || false));
-            let selected = dry_bar(&settings, &first, None, preview, false);
+            let selected = dry_bar(&settings, &first, None, Some(OsStr::new(value)), false);
             if value == "1" {
                 assert_eq!(selected.unwrap().args, ["--native-agent", "--local-preview"]);
             } else {
@@ -1119,12 +755,7 @@ mod tests {
         };
         let request = json!({"dir":"command","type":"start","task":"one","mode":"dry",
             "text":"Check Mail","ui":["confirm_picture"]});
-        assert!(!defer_dry(&base, true, true, || false));
-        assert!(!defer_dry(&base, true, false, || true));
         assert!(dry_bar(&base, &request, None, None, true).is_none());
-        for mode in [OverlayMode::Act, OverlayMode::Background, OverlayMode::Guide] {
-            assert!(!defer_dry(&Settings { mode, ..base.clone() }, true, false, || false));
-        }
         for other in [
             Settings {
                 private_mode: true,
@@ -1167,7 +798,6 @@ mod tests {
                 ..base.clone()
             }),
         ) {
-            assert!(!defer_dry(&other, true, false, || false));
             assert!(dry_bar(&other, &request, None, None, false).is_none());
         }
         for (field, value) in [
@@ -1269,59 +899,6 @@ mod tests {
             }
             let background = json!({"dir":"command","type":"set_mode","mode":mode,"background":true}).to_string();
             assert!(route(&settings, &background, on, on, false).is_none());
-        }
-    }
-
-    #[test]
-    fn local_handoff_cannot_change_the_request_during_overlay_delivery() {
-        use crate::remote::{Asker, Waiting};
-        use std::time::Instant;
-        for drive in [false, true] {
-            let text = "sample".to_owned();
-            let mode = "dry".to_owned();
-            let action = if drive {
-                RemoteAction::Begin { text, mode }
-            } else {
-                RemoteAction::RunTask { text, mode }
-            };
-            let kind = if drive { "drive" } else { "start" };
-            for (key, value) in [
-                ("type", json!(if drive { "start" } else { "drive" })),
-                ("mode", json!("act")),
-                ("text", json!("substitution")),
-                ("background", json!(true)),
-                ("early", json!(true)),
-                ("steer", json!(true)),
-                ("mode", json!("dry")),
-            ] {
-                let held = Waiting::default();
-                let now = Instant::now();
-                let id = held
-                    .hold(
-                        Pending {
-                            request: action.clone(),
-                            reply: (),
-                            generation: 7,
-                            scope_revision: None,
-                        },
-                        now,
-                    )
-                    .unwrap();
-                let mut message = start("dry");
-                message["dir"] = json!("command");
-                message["type"] = json!(kind);
-                message[key] = value;
-                let line = message.to_string();
-                let mut declined = false;
-                let result = claim(&line, Some(&id), &held, now, |()| declined = true);
-                assert_eq!(declined, matches!(result, Asker::Lapsed(_)));
-                assert_eq!(
-                    matches!(result, Asker::Agent(_)),
-                    message["mode"] == "dry" && key == "mode",
-                    "{key}"
-                );
-                assert!(!held.current(&id, now));
-            }
         }
     }
 
@@ -1526,9 +1103,6 @@ mod tests {
             assert_eq!(worker.env, settings.model.env());
             assert!(worker.program.as_os_str().is_empty());
             assert!(!crate::native_agent::supports_cloud(&worker));
-            assert!(defer_dictated_act(&settings, false, Routing::Demo, on));
-            assert!(!defer_dictated_act(&settings, false, Routing::Legacy, on));
-            assert!(!defer_dictated_act(&settings, true, Routing::Demo, on));
             assert!(select(Path::new(""), &settings, false, Routing::LocalAndCloud, &first).is_none());
             assert!(visual_launch(Path::new(""), &settings, false, on).is_none());
             assert!(choose(&settings, &next, None, on, false).is_none());
@@ -1543,7 +1117,6 @@ mod tests {
                 assert!(choose(&settings, command, pending, on, true).is_none());
                 for flag in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
                     assert!(choose(&settings, command, pending, flag, false).is_none());
-                    assert!(!defer_dictated_act(&settings, false, Routing::Demo, flag));
                 }
                 for (field, value) in [
                     ("early", json!(true)),
@@ -1578,7 +1151,10 @@ mod tests {
             ..example("ollama/local")
         };
         let on = Some(OsStr::new("1"));
-        assert!(defer_dictated_act(&settings, false, Routing::Demo, on));
+        let typed = |saved: Settings| {
+            dictated_act_profile(saved, false).filter(|saved| visual_launch(Path::new(""), saved, false, on).is_some())
+        };
+        assert!(typed(settings.clone()).is_some());
         assert!(dictated_act_profile(settings.clone(), true).is_none());
         for blocked in [
             Settings {
@@ -1630,7 +1206,6 @@ mod tests {
                 ..settings.clone()
             },
         ] {
-            assert!(!defer_dictated_act(&blocked, false, Routing::Demo, on));
             assert!(dictated_act_profile(blocked, false).is_none());
         }
         for name in [
@@ -1643,42 +1218,7 @@ mod tests {
                 model: example(name).model,
                 ..settings.clone()
             };
-            assert!(!defer_dictated_act(&blocked, false, Routing::Demo, on));
-        }
-    }
-
-    #[test]
-    fn explicit_language_defers_only_for_the_selected_local_mode() {
-        use crate::settings::OverlayMode;
-        let on = Some(OsStr::new("1"));
-        for mode in [
-            OverlayMode::Act,
-            OverlayMode::Dry,
-            OverlayMode::Guide,
-            OverlayMode::Background,
-        ] {
-            let mut settings = Settings {
-                mode,
-                mcp_enabled: false,
-                language: crate::language::Language::Thai,
-                ..example("lmstudio/local")
-            };
-            assert_eq!(
-                defer_named(&settings, false, Routing::Demo, on, None),
-                matches!(mode, OverlayMode::Dry | OverlayMode::Guide)
-            );
-            assert_eq!(
-                defer_named(&settings, false, Routing::Demo, None, on),
-                mode == OverlayMode::Act
-            );
-            assert!(!defer_named(&settings, false, Routing::Legacy, on, on));
-            assert!(!defer_named(&settings, false, Routing::Demo, None, None));
-            assert!(!defer_named(&settings, true, Routing::Demo, on, on));
-            assert_eq!(settings.language, crate::language::Language::Thai);
-            for other in ["openai/model", "custom/test", "ollama/model:cloud"] {
-                settings.model = example(other).model;
-                assert!(!defer_named(&settings, false, Routing::Demo, on, on));
-            }
+            assert!(typed(blocked).is_none());
         }
     }
 
@@ -1904,8 +1444,6 @@ mod tests {
             assert!(launch.program.as_os_str().is_empty());
             assert_eq!(launch.env, settings.model.env());
             assert!(!crate::native_agent::supports_cloud(&launch));
-            assert!(defer_for(&settings, false, Routing::Demo, None, on));
-            assert!(!defer_for(&settings, false, Routing::Legacy, None, on));
             assert!(visual_launch(dir, &settings, true, on).is_none());
             for off in [
                 None,
@@ -1914,11 +1452,7 @@ mod tests {
                 Some(OsStr::new("")),
             ] {
                 assert!(visual_launch(dir, &settings, false, off).is_none());
-                assert!(!defer_for(&settings, false, Routing::Demo, None, off));
             }
-            settings.mode = crate::settings::OverlayMode::Dry;
-            assert!(!defer_for(&settings, false, Routing::Demo, None, on));
-            assert!(defer_for(&settings, false, Routing::Demo, on, None));
         }
     }
 
@@ -1970,7 +1504,6 @@ mod tests {
         ];
         for blocked in excluded {
             assert!(visual_launch(Path::new("absent"), &blocked, false, on).is_none());
-            assert!(!defer_for(&blocked, false, Routing::Demo, None, on));
         }
     }
 
@@ -2024,67 +1557,53 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn inactive_demo_preferences_are_local_to_the_script_and_preserve_task_admission() {
+    fn the_bar_and_another_agent_get_the_same_script_and_only_for_a_plain_start() {
         let mut command = start("act");
         command["dir"] = json!("command");
-        for (background_input, early_start) in [(true, false), (false, true), (true, true)] {
-            for confirm_all in [false, true] {
-                let saved = Settings {
-                    background_input,
-                    early_start,
-                    confirm_all,
-                    ..example("demo/scripted")
-                };
-                let initial = saved.clone();
-                assert!(!defer_for(&saved, false, Routing::Demo, None, None));
-                assert!(select(Path::new(""), &saved, false, Routing::Demo, &command).is_none());
-                let worker = super::super::inactive_demo_profile(&saved, false, false, || false).unwrap();
-                assert_eq!(saved, initial);
-                assert_eq!(
-                    worker,
-                    Settings {
-                        background_input: false,
-                        early_start: false,
-                        ..initial
-                    }
-                );
-                assert!(defer_for(&worker, false, Routing::Demo, None, None));
-                assert!(!defer_for(&worker, false, Routing::Legacy, None, None));
-                let ui = ui_demo(&worker, false, &command, None).unwrap();
-                let handoff = timed_handoff(&worker, false, &command).unwrap();
-                assert_eq!(ui, handoff);
-                assert!(handoff.env.is_empty() && handoff.cwd.as_os_str().is_empty());
-                assert_eq!(handoff.args.iter().any(|a| a == "--confirm-all"), confirm_all);
-                let drive = super::super::demo_drive_profile(&worker, false, false, None).unwrap();
-                assert!(drive.env.is_empty() && drive.args.iter().any(|a| a == "--demo-drive"));
-                assert!(super::super::demo_drive_profile(&worker, false, false, Some("0".as_ref())).is_none());
-                for key in ["background", "early", "steer"] {
-                    let mut other = command.clone();
-                    other[key] = json!(true);
-                    assert!(timed_handoff(&worker, false, &other).is_none());
-                    assert!(ui_demo(&worker, false, &other, None).is_none());
-                }
-                let disabled = Settings {
-                    mcp_enabled: false,
-                    ..worker
-                };
-                assert!(timed_handoff(&disabled, false, &command).is_none());
-                assert!(super::super::demo_drive_profile(&disabled, false, false, None).is_none());
+        for confirm_all in [false, true] {
+            let saved = Settings {
+                confirm_all,
+                ..example("demo/scripted")
+            };
+            let ui = ui_demo(&saved, false, &command, None).unwrap();
+            let handoff = timed_handoff(&saved, false, &command).unwrap();
+            assert_eq!(ui, handoff);
+            assert!(handoff.env.is_empty() && handoff.cwd.as_os_str().is_empty());
+            assert_eq!(handoff.args.iter().any(|a| a == "--confirm-all"), confirm_all);
+            let drive = super::super::demo_drive_profile(&saved, false, false, None).unwrap();
+            assert!(drive.env.is_empty() && drive.args.iter().any(|a| a == "--demo-drive"));
+            assert!(super::super::demo_drive_profile(&saved, false, false, Some("0".as_ref())).is_none());
+            for key in ["background", "early", "steer"] {
+                let mut other = command.clone();
+                other[key] = json!(true);
+                assert!(timed_handoff(&saved, false, &other).is_none());
+                assert!(ui_demo(&saved, false, &other, None).is_none());
             }
+            let disabled = Settings {
+                mcp_enabled: false,
+                ..saved
+            };
+            assert!(timed_handoff(&disabled, false, &command).is_none());
+            assert!(super::super::demo_drive_profile(&disabled, false, false, None).is_none());
         }
+        let real = example("ollama/local");
+        assert!(timed_handoff(&real, false, &command).is_none());
+        let forced = timed_handoff(&real, true, &command).unwrap();
+        assert!(forced.env.is_empty() && forced.args.iter().any(|a| a == "--fake"));
     }
 
     #[cfg(windows)]
     #[test]
     fn timed_demo_handoff_stops_during_the_first_held_step_without_booting_a_process() {
-        use crate::remote::{Asker, Waiting};
+        use crate::app::admission;
+        use crate::remote::{Asker, RemoteAction, Waiting};
         use std::time::{Duration, Instant};
 
         let held = Waiting::default();
         let now = Instant::now();
         let id = held
             .hold(
-                Pending {
+                admission::Pending {
                     request: RemoteAction::RunTask {
                         text: "sample".into(),
                         mode: "act".into(),
@@ -2099,24 +1618,16 @@ mod tests {
         let mut message = start("act");
         message["dir"] = json!("command");
         let line = message.to_string();
-        let result = claim(&line, Some(&id), &held, now, |()| panic!("rejected"));
+        let result = admission::claim(&line, Some(&id), &held, now, |()| panic!("rejected"));
         assert!(matches!(result, Asker::Agent(_)));
         assert!(!held.current(&id, now));
 
         let (tx, rx) = std::sync::mpsc::channel::<Value>();
-        let agent = Agent::new(
-            || panic!("unexpected process"),
-            std::sync::Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
+        let agent = Agent::new(std::sync::Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
         )
         .with_capture_source(std::sync::Arc::new(|_, _| panic!("unexpected capture")))
         .with_handoff(|request| {
-            let saved = Settings {
-                background_input: true,
-                early_start: true,
-                ..example("demo/scripted")
-            };
-            let profile = super::super::inactive_demo_profile(&saved, false, false, || false).unwrap();
-            timed_handoff(&profile, false, request)
+            timed_handoff(&example("demo/scripted"), false, request)
         });
         let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
         agent.send_remote(&line);
@@ -2128,58 +1639,6 @@ mod tests {
         agent.send(r#"{"dir":"command","type":"stop","task":"sample"}"#);
         assert_eq!(next()["type"], "stopped");
         assert!(!agent.is_busy());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn saved_preferences_do_not_opt_in_other_profiles() {
-        use super::super::inactive_demo_profile;
-        let demo = Settings {
-            background_input: true,
-            early_start: true,
-            ..example("demo/scripted")
-        };
-        for excluded in [
-            Settings {
-                private_mode: true,
-                ..demo.clone()
-            },
-            Settings {
-                voice_on: Some(true),
-                ..demo.clone()
-            },
-            Settings {
-                voice_approvals: true,
-                ..demo.clone()
-            },
-            Settings {
-                mic_on: true,
-                ..demo.clone()
-            },
-            Settings {
-                task_model: crate::settings::TaskModel::GeminiLive,
-                ..demo.clone()
-            },
-        ] {
-            for forced in [true, false] {
-                assert!(inactive_demo_profile(&excluded, forced, false, || false).is_none());
-            }
-        }
-        assert!(inactive_demo_profile(&demo, false, true, || false).is_none());
-        assert!(inactive_demo_profile(&demo, false, false, || true).is_none());
-        assert!(inactive_demo_profile(&example("demo/scripted"), false, false, || false).is_none());
-        let real = Settings {
-            background_input: true,
-            early_start: true,
-            ..example("ollama/local")
-        };
-        assert!(inactive_demo_profile(&real, false, false, || false).is_none());
-        let forced = inactive_demo_profile(&real, true, false, || false).unwrap();
-        let mut command = start("act");
-        command["dir"] = json!("command");
-        let worker = timed_handoff(&forced, true, &command).unwrap();
-        assert!(worker.env.is_empty() && worker.args.iter().any(|a| a == "--fake"));
-        assert!(timed_handoff(&forced, false, &command).is_none());
     }
 
     #[test]
@@ -2208,7 +1667,7 @@ mod tests {
                 assert!(choose(&settings, route, &command, false, false).is_none());
                 assert!(choose(&settings, route, &command, true, true).is_none());
             }
-            for route in [Routing::Legacy, Routing::Demo, Routing::Cloud] {
+            for route in [Routing::Demo, Routing::Cloud] {
                 assert!(choose(&settings, route, &command, true, false).is_none());
             }
             for (key, value) in [
@@ -2331,17 +1790,14 @@ mod tests {
     }
 
     #[test]
-    fn handoff_demo_is_keyless_and_has_an_independent_rollback() {
+    fn handoff_demo_is_keyless() {
         let settings = example("demo/scripted");
         let dir = Path::new("bridge");
         for mode in ["act", "guide", "dry"] {
-            let launch = select(dir, &settings, false, routing(None), &start(mode)).unwrap();
+            let launch = select(dir, &settings, false, Routing::Demo, &start(mode)).unwrap();
             assert!(crate::native_agent::selected(&launch));
             assert!(launch.args.iter().any(|a| a == "--fake"));
             assert!(launch.env.is_empty());
-        }
-        for value in ["0", "", "unknown"] {
-            assert!(select(dir, &settings, false, routing(Some(value.as_ref())), &start("dry")).is_none());
         }
         let launch = select(dir, &example("openrouter/example"), true, Routing::Demo, &start("dry")).unwrap();
         assert!(launch.env.is_empty());
@@ -2352,9 +1808,9 @@ mod tests {
     fn preview_is_opt_in_and_never_sends_dry_or_guide_to_a_hosted_model() {
         let dir = Path::new("unused");
         let on = Some("1".as_ref());
-        assert!(matches!(with_preview(routing(None), on), Routing::Demo));
-        assert!(matches!(with_preview(routing(on), None), Routing::Local));
-        let route = with_preview(routing(on), on);
+        assert!(matches!(with_preview(Routing::Demo, on), Routing::Demo));
+        assert!(matches!(with_preview(Routing::Local, None), Routing::Local));
+        let route = with_preview(Routing::Local, on);
         for (on, cloud) in [(route, false), (with_cloud(route, Some("1".as_ref())), true)] {
             for mode in ["dry", "guide"] {
                 let mut local = example("ollama/example");
@@ -2377,7 +1833,7 @@ mod tests {
     #[test]
     fn handoff_local_requires_act_opt_in_and_a_supported_loopback_model() {
         let dir = Path::new("bridge");
-        let on = routing(Some("1".as_ref()));
+        let on = Routing::Local;
         for model in ["ollama/example", "lmstudio/example"] {
             let s = example(model);
             assert!(select(dir, &s, false, Routing::Demo, &start("act")).is_none());
@@ -2408,16 +1864,15 @@ mod tests {
     fn cloud_handoff_requires_separate_consent_and_preserves_the_selected_model() {
         let dir = Path::new("bridge");
         let enabled = Some(OsStr::new("1"));
-        let cloud = with_cloud(routing(None), enabled);
+        let cloud = with_cloud(Routing::Demo, enabled);
         let both = with_cloud(Routing::Local, enabled);
-        assert!(with_cloud(Routing::Legacy, enabled) == Routing::Legacy);
         assert!(with_cloud(Routing::Demo, Some(OsStr::new("true"))) == Routing::Demo);
         let local = example("ollama/offline-check");
         assert!(select(dir, &local, false, cloud, &start("act")).is_none());
         assert!(select(dir, &local, false, both, &start("act")).is_some());
         for provider in ["openai", "anthropic", "google", "deepseek", "openrouter"] {
             let s = example(&format!("{provider}/offline-check"));
-            for route in [Routing::Legacy, Routing::Demo, Routing::Local] {
+            for route in [Routing::Demo, Routing::Local] {
                 assert!(select(dir, &s, false, route, &start("act")).is_none());
             }
             for route in [cloud, both] {
@@ -2453,7 +1908,7 @@ mod tests {
     }
 
     #[test]
-    fn handoff_incompatible_settings_and_commands_stay_on_the_existing_backend() {
+    fn handoff_incompatible_settings_and_commands_get_no_worker() {
         let base = example("demo/scripted");
         let dir = Path::new("bridge");
         for s in [

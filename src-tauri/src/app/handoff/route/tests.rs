@@ -77,13 +77,7 @@ const TAKE_OVER: &str = "--may-take-over";
 const NUMBERS: &str = "--picture-controls";
 
 fn steps(ask: &Ask<'_>) -> Route {
-    drive(
-        ask,
-        DriveCall {
-            plain: true,
-            live: false,
-        },
-    )
+    drive(ask, true)
 }
 
 /// Every voice setting that says nothing about a typed or an MCP request.
@@ -1347,15 +1341,7 @@ fn steps_from_another_agent_keep_to_the_app_and_the_window_the_settings_allow() 
         Some(why::BACKGROUND_READ_OFF)
     );
     // Only a plain request gets one of the two narrow workers.
-    let odd: Pick = |ask| {
-        drive(
-            ask,
-            DriveCall {
-                plain: false,
-                live: false,
-            },
-        )
-    };
+    let odd: Pick = |ask| drive(ask, false);
     for settings in [&private, &covered] {
         assert_eq!(pick(odd, settings, &Value::Null, None, &[]).err(), Some(why::REQUEST));
     }

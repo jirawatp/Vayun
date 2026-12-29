@@ -13,11 +13,10 @@
 //! * A lost connection is opened again, up to 30 s apart, for as long as voice is on. Nothing is sent twice.
 //! * The switch, Private mode, or dropping the worker ends every connection at once, on the caller's thread. A device
 //!   failure first holds the task. Core never waits.
-//! * Spending is held to the bridge's hourly cap in the file all voices share, so neither the switch nor a restart
+//! * Spending is held to the hourly cap in the file all voices share, so neither the switch nor a restart
 //!   renews it. An unreadable file counts as the cap reached.
 //! * Events are the protocol's, in this app's own words. A key is in none, and what the person said only where the page
 //!   shows it or acts on it. The log gets codes, sizes and times.
-#![cfg(windows)]
 
 mod director;
 mod hub;
@@ -153,7 +152,7 @@ fn state(provider: Provider, on: bool, connected: bool, spent: f64, reason: &str
 /// and on, or this worker is replaced.
 static ACCOUNT: Mutex<Option<Ledger>> = Mutex::new(None);
 
-/// The file the bridge keeps next to the app's MCP file (`app_paths.app_directory`).
+/// Next to the app's MCP file, where the bridge keeps it too (`app_paths.app_directory`).
 fn ledger_file() -> Option<PathBuf> {
     const NAME: &str = "live-voice-spend.jsonl";
     if let Some(file) = std::env::var_os("VAYUN_MCP_FILE") {
@@ -227,7 +226,7 @@ impl From<Provider> for session::Provider {
 }
 
 struct Local {
-    bridge: PathBuf,
+    dir: PathBuf,
     provider: Provider,
     workspace: OnceLock<Endpoint>,
 }
@@ -280,10 +279,10 @@ impl Studio for Local {
     }
 
     fn ready(&self) -> Result<(), &'static str> {
-        if !windows::vad_ready(&self.bridge) {
+        if !windows::vad_ready(&self.dir) {
             return Err(strings::NO_VAD_MODEL);
         }
-        if !windows::models_ready(&self.bridge) {
+        if !windows::models_ready(&self.dir) {
             return Err(strings::NO_COMMAND_MODEL);
         }
         let (key, missing) = match self.provider {
@@ -301,11 +300,11 @@ impl Studio for Local {
     }
 
     fn listener(&self) -> Option<Box<dyn Listener>> {
-        Some(Box::new(windows::silero(&self.bridge)?))
+        Some(Box::new(windows::silero(&self.dir)?))
     }
 
     fn ear(&self) -> Option<Box<dyn Ear>> {
-        Some(Box::new(windows::commands(&self.bridge)?))
+        Some(Box::new(windows::commands(&self.dir)?))
     }
 
     fn spent(&self) -> Option<(f64, f64)> {
@@ -381,20 +380,20 @@ fn settled(rooms: &Rooms, most: Duration) -> bool {
 
 // --- the worker ----------------------------------------------------------------------------------------------------
 
-/// The worker for one opted-in person. `bridge` is the packaged bridge folder, `language` the tag picked in Settings and
+/// The worker for one opted-in person. `dir` is the folder with what comes beside the program, `language` the tag picked in Settings and
 /// `shares` what `bar::shares` read of the person's choices. `emit` and `on_exit` are called only from the worker's own
 /// thread, `on_exit` once. The feed is for the worker that runs tasks (`TaskControl::attach`), and stays good for as long
 /// as this worker lives.
 pub(crate) fn open(
     provider: Provider,
-    bridge: PathBuf,
+    dir: PathBuf,
     language: Option<String>,
     shares: Shares,
     emit: impl Fn(String) + Send + Sync + 'static,
     on_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<(Box<dyn AgentBackend>, VoiceFeed)> {
     let studio = Local {
-        bridge,
+        dir,
         provider,
         workspace: OnceLock::new(),
     };

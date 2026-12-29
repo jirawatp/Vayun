@@ -13,8 +13,7 @@ pub(super) fn select(
     fake: bool,
     live: bool,
 ) -> Option<Invocation> {
-    if !cfg!(windows)
-        || fake
+    if fake
         || live
         || settings.mode != OverlayMode::Act
         || !settings.private_mode
@@ -59,7 +58,7 @@ fn acts(line: &str) -> bool {
     })
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{language::Language, model_ref::ModelRef};

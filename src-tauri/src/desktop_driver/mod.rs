@@ -27,8 +27,6 @@
 //! | `stream`    | the second mode, `--desktop-stream`                     |
 //!
 //! Windows calls sit behind traits, so everything else is tested anywhere.
-// Only the Windows build with the native runtime has a process to run this in.
-#![cfg_attr(not(windows), allow(dead_code))]
 
 mod capture;
 mod directed;
@@ -75,7 +73,7 @@ pub(crate) fn displays() -> Vec<(String, [i32; 4])> {
 }
 
 /// The reply for a window point, for the tests of the client that checks it.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn input_context_for_test(target: &serde_json::Value, primitive: &str, click: bool) -> serde_json::Value {
     let session = target["session"].as_str().unwrap();
     let Ok(directory::binding::Target::Window(binding)) = directory::binding::Target::parse(target, session) else {
@@ -84,7 +82,7 @@ pub(crate) fn input_context_for_test(target: &serde_json::Value, primitive: &str
     directory::context::input_context(&binding, "context:1", primitive, click)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) use directed::tests::reply as gesture_reply_for_test;
 
 /// What `hello` promises. The client refuses a driver that lacks a name it

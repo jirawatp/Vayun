@@ -200,7 +200,7 @@ pub struct LookChange {
     pub mascot: bool,
 }
 
-/// Only the workers and the driver in this program can keep to pixels. The Python bridge and the driver in C# read the
+/// Only the workers and the driver of the Windows app can keep to pixels. The bridge of macOS and Linux reads the
 /// controls of a window.
 pub const KEEPS_TO_PIXELS: bool = cfg!(windows);
 
@@ -255,7 +255,7 @@ impl Settings {
         self.private_mode.then(|| self.private_app.as_deref().unwrap_or(""))
     }
 
-    /// The address the bridge is given for a provider that has none of its own: the one entered in Settings, or else
+    /// The address the worker is given for a provider that has none of its own: the one entered in Settings, or else
     /// the shell's variable.
     pub fn address_env(&self, shell: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
         if providers::required_variable(&self.model.provider) != Some(ADDRESS_VARIABLE) {
@@ -317,9 +317,9 @@ impl Settings {
         }
     }
 
-    /// Refresh the startup options once the bridge is idle. Input switches are also delivered
+    /// Refresh the startup options once the worker is idle. Input switches are also delivered
     /// to the current task immediately. Other startup options apply from the next task.
-    pub fn restarts_bridge(&self, after: &Settings) -> bool {
+    pub fn restarts_worker(&self, after: &Settings) -> bool {
         self.model != after.model
             || self.custom_address != after.custom_address
             || (self.brain(), self.voice_source, self.early_start) != (after.brain(), after.voice_source, after.early_start)
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_gets_the_entered_address_before_the_shells_and_only_for_a_custom_server() {
+    fn the_worker_gets_the_entered_address_before_the_shells_and_only_for_a_custom_server() {
         let shell = |name: &str| (name == ADDRESS_VARIABLE).then(|| "http://from-shell/v1".to_string());
         let given = |settings: &Settings, shell: &dyn Fn(&str) -> Option<String>| settings.address_env(shell).map(|(name, value)| {
             assert_eq!(name, "VAYUN_API_BASE");
@@ -573,9 +573,15 @@ mod tests {
     }
 
     #[test]
-    fn a_new_address_needs_a_new_bridge() {
-        assert!(custom(Some("https://one/v1")).restarts_bridge(&custom(Some("https://two/v1"))));
-        assert!(!custom(Some("https://one/v1")).restarts_bridge(&custom(Some("https://one/v1"))));
+    fn a_new_address_or_another_voice_needs_a_new_worker() {
+        let gemini = Settings {
+            voice_source: Some(VoiceSource::Gemini),
+            ..Settings::default()
+        };
+        assert!(Settings::default().restarts_worker(&gemini));
+        assert!(!gemini.restarts_worker(&gemini.clone()));
+        assert!(custom(Some("https://one/v1")).restarts_worker(&custom(Some("https://two/v1"))));
+        assert!(!custom(Some("https://one/v1")).restarts_worker(&custom(Some("https://one/v1"))));
     }
 
     #[test]
@@ -747,11 +753,11 @@ mod tests {
     }
 
     #[test]
-    fn delegating_questions_is_explicit_and_does_not_restart_the_bridge() {
+    fn delegating_questions_is_explicit_and_does_not_restart_the_worker() {
         let mut chosen = Settings::default();
         assert!(!chosen.mcp_approvals);
         chosen.mcp_approvals = true;
-        assert!(!Settings::default().restarts_bridge(&chosen));
+        assert!(!Settings::default().restarts_worker(&chosen));
         assert_eq!(serde_json::to_value(&chosen).unwrap()["mcpApprovals"], true);
         for file in [r#"{"mcpEnabled":true}"#, r#"{"mcpApprovals":"yes"}"#] {
             assert!(!serde_json::from_str::<Settings>(file).unwrap().mcp_approvals);
@@ -759,12 +765,12 @@ mod tests {
     }
 
     #[test]
-    fn local_decision_model_is_opt_in_and_never_restarts_the_bridge() {
+    fn local_decision_model_is_opt_in_and_never_restarts_the_worker() {
         let before = Settings { mcp_enabled: true, ..Settings::default() };
         assert!(!before.local_decision_model);
         let chosen = Settings { local_decision_model: true, ..before.clone() };
-        assert!(!before.restarts_bridge(&chosen));
-        assert!(!chosen.restarts_bridge(&before));
+        assert!(!before.restarts_worker(&chosen));
+        assert!(!chosen.restarts_worker(&before));
         let value = serde_json::to_value(&chosen).unwrap();
         assert_eq!(value["localDecisionModel"], true);
         assert_eq!(serde_json::from_value::<Settings>(value).unwrap(), chosen);
@@ -776,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_the_bridge_reads_at_start_restarts_it_and_others_do_not() {
+    fn a_change_the_worker_reads_at_start_restarts_it_and_others_do_not() {
         let before = Settings::default();
         let changed = [
             Settings {
@@ -804,7 +810,7 @@ mod tests {
             },
         ];
         for after in &changed {
-            assert!(before.restarts_bridge(after), "{after:?}");
+            assert!(before.restarts_worker(after), "{after:?}");
         }
         let unpicked = Settings {
             private_mode: true,
@@ -814,7 +820,7 @@ mod tests {
             private_app: Some("Mail".into()),
             ..unpicked.clone()
         };
-        assert!(unpicked.restarts_bridge(&picked));
+        assert!(unpicked.restarts_worker(&picked));
         let unread = [
             // It goes with each task.
             Settings {
@@ -838,7 +844,7 @@ mod tests {
                 private_app: Some("Mail".into()),
                 ..before.clone()
             },
-            // The overlay reads it, and gives it to the bridge when cloud voice is turned on.
+            // The overlay reads it, and gives it to the worker when cloud voice is turned on.
             Settings {
                 voice_approvals: true,
                 ..before.clone()
@@ -850,29 +856,29 @@ mod tests {
             },
         ];
         for after in &unread {
-            assert!(!before.restarts_bridge(after), "{after:?}");
+            assert!(!before.restarts_worker(after), "{after:?}");
         }
     }
 
     #[test]
-    fn background_input_defaults_off_and_restarts_only_the_windows_bridge() {
+    fn background_input_defaults_off_and_restarts_the_worker_on_windows_only() {
         let older: Settings = serde_json::from_str(r#"{"privateMode":true}"#).unwrap();
         assert_eq!(serde_json::to_value(&older).unwrap()["backgroundInput"], false);
         let picked: Settings = serde_json::from_str(r#"{"privateMode":true,"backgroundInput":true}"#).unwrap();
         assert_eq!(serde_json::to_value(&picked).unwrap()["backgroundInput"], true);
-        assert_eq!(older.restarts_bridge(&picked), cfg!(windows));
-        assert_eq!(picked.restarts_bridge(&older), cfg!(windows));
+        assert_eq!(older.restarts_worker(&picked), cfg!(windows));
+        assert_eq!(picked.restarts_worker(&older), cfg!(windows));
     }
 
     #[test]
-    fn early_start_is_off_in_older_files_and_a_change_restarts_the_bridge() {
+    fn early_start_is_off_in_older_files_and_a_change_restarts_the_worker() {
         let older: Settings = serde_json::from_str(r#"{"voiceSource":"gemini"}"#).unwrap();
         assert_eq!(serde_json::to_value(&older).unwrap()["earlyStart"], false);
         let picked: Settings = serde_json::from_str(r#"{"voiceSource":"gemini","earlyStart":true}"#).unwrap();
         assert_eq!(serde_json::to_value(&picked).unwrap()["earlyStart"], true);
-        assert!(older.restarts_bridge(&picked));
-        assert!(picked.restarts_bridge(&older));
-        assert!(!picked.restarts_bridge(&picked));
+        assert!(older.restarts_worker(&picked));
+        assert!(picked.restarts_worker(&older));
+        assert!(!picked.restarts_worker(&picked));
     }
 
     #[test]
@@ -885,27 +891,27 @@ mod tests {
             ..before.clone()
         };
         assert_eq!(chosen.brain(), Some(Brain::QwenOmni));
-        assert!(before.restarts_bridge(&chosen));
+        assert!(before.restarts_worker(&chosen));
         let private = Settings {
             private_mode: true,
             ..chosen.clone()
         };
         assert_eq!(private.brain(), None);
-        // Already in Private mode: picking the brain changes nothing the bridge reads.
+        // Already in Private mode: picking the brain changes nothing the worker reads.
         let private_before = Settings {
             private_mode: true,
             ..before.clone()
         };
-        assert!(!private_before.restarts_bridge(&private));
+        assert!(!private_before.restarts_worker(&private));
     }
 
     #[test]
-    fn every_switch_between_modes_needs_a_new_bridge() {
+    fn every_switch_between_modes_needs_a_new_worker() {
         let with = |task_model| Settings { task_model, ..Settings::default() };
         let modes = [TaskModel::Configured, TaskModel::QwenOmni, TaskModel::GeminiLive];
         for from in modes {
             for to in modes {
-                assert_eq!(with(from).restarts_bridge(&with(to)), from != to, "{from:?} to {to:?}");
+                assert_eq!(with(from).restarts_worker(&with(to)), from != to, "{from:?} to {to:?}");
             }
         }
     }
@@ -937,6 +943,30 @@ mod tests {
         let later = store.load();
         assert_eq!(later.task_model, TaskModel::Configured);
         assert!(later.private_mode);
+    }
+
+    #[test]
+    fn a_file_keeps_the_picked_voice_and_an_unknown_one_reads_as_dictation() {
+        let picked = |voice| Settings {
+            voice_source: Some(voice),
+            ..Settings::default()
+        };
+        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap();
+        assert_eq!(read(r#"{"privateMode":true}"#).voice_source, None);
+        assert_eq!(
+            read(r#"{"voiceSource":"dictation"}"#).voice_source,
+            Some(VoiceSource::Dictation)
+        );
+        let unpicked = serde_json::to_string(&Settings::default()).unwrap();
+        assert_eq!(read(&unpicked).voice_source, None);
+        let newer = read(r#"{"voiceSource":"someday","privateMode":true}"#);
+        assert_eq!(
+            (newer.voice_source, newer.private_mode),
+            (Some(VoiceSource::Dictation), true)
+        );
+        let kept = serde_json::to_string(&picked(VoiceSource::OpenAi)).unwrap();
+        assert!(kept.contains(r#""voiceSource":"openai""#));
+        assert_eq!(read(&kept).voice_source, Some(VoiceSource::OpenAi));
     }
 
     #[test]

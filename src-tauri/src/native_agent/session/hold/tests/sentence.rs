@@ -10,7 +10,7 @@ thread_local! {
     static WARMED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn warm(_: &std::path::Path, _: Door, _: &Arc<AtomicBool>) -> Option<Desktop> {
+fn warm(_: Door, _: &Arc<AtomicBool>) -> Option<Desktop> {
     WARMED.set(WARMED.get() + 1);
     None
 }

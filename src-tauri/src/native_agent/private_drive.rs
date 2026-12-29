@@ -2,6 +2,7 @@
 //! request cannot name a process alias or set the scope of the next request.
 use super::Invocation;
 use serde_json::Value;
+#[cfg(any(test, windows))]
 use std::path::Path;
 
 const FLAG: &str = "--private-drive";
@@ -19,6 +20,7 @@ pub(super) fn valid_name(name: &str) -> bool {
         })
 }
 
+#[cfg(any(test, windows))]
 pub(crate) fn launch(dir: &Path, name: &str) -> Invocation {
     // Even a corrupt selection must not turn into a flag, an unscoped
     // worker or an interpreter launch. An empty selection fails admission.

@@ -127,7 +127,7 @@ const INVALID: &str = "Unsupported native action. No input was sent.";
 const LONG: &str =
     "This text is too long to show in full in one question. Send it in shorter parts. No input was sent.";
 const RESTRICTED: &str = if cfg!(windows) {
-    "This task or setting is unavailable in the native Windows build. No action was sent."
+    "This task or setting is unavailable in the Windows app. No action was sent."
 } else {
     "This mode requires the standard agent. No action was sent."
 };
@@ -374,7 +374,7 @@ pub(super) struct Engine<F> {
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
     #[cfg(windows)]
-    running_apps: fn(&std::path::Path, &Arc<AtomicBool>) -> Result<Vec<String>, &'static str>,
+    running_apps: fn(&Arc<AtomicBool>) -> Result<Vec<String>, &'static str>,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
     demo_policy: demo_drive::Policy,
@@ -393,7 +393,7 @@ pub(super) struct Engine<F> {
     /// Only while a request begins with a sentence that is over.
     heard: Option<sentence::Heard>,
     desktop: Option<Desktop>,
-    pub(super) warm: fn(&std::path::Path, Door, &Arc<AtomicBool>) -> Option<Desktop>,
+    pub(super) warm: fn(Door, &Arc<AtomicBool>) -> Option<Desktop>,
     pub(super) controls: Arc<Controls>,
     pub(super) seat: super::conversation::Seat,
     scrubber: std::sync::LazyLock<Scrubber>,
@@ -1846,7 +1846,7 @@ impl<F: Fn(String)> Engine<F> {
         #[cfg(windows)]
         if feedback.is_none() && image.is_none() && planner.may_look_first() {
             // The names are compared with the request here and dropped. Without them the model proposes its read.
-            if let Ok(running) = (self.running_apps)(&self.invocation.cwd, cancelled) {
+            if let Ok(running) = (self.running_apps)(cancelled) {
                 planner.look_first(&running);
             }
             if interrupted(cancelled) {
@@ -2596,7 +2596,7 @@ impl<F: Fn(String)> Engine<F> {
                 let numbered = self.numbered();
                 let desktop = self
                     .desktop
-                    .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+                    .get_or_insert_with(|| Desktop::with_door(self.door));
                 desktop.number_controls(numbered);
                 let observed = if private {
                     let Some(app) = super::private_bar::scope(&self.invocation) else {
@@ -2671,7 +2671,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             driver.perform_directed(&op.data, profile, cancelled)
         } else if self.background_read {
-            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
             if background_drive::directed(&self.invocation) {
                 let Some(profile) = background_drive::profile(&self.invocation) else {
                     return self.refuse(task, id, RESTRICTED);
@@ -2689,14 +2689,14 @@ impl<F: Fn(String)> Engine<F> {
             let Some(shared) = scope.map(str::to_owned) else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
-            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
             driver.perform_private(&shared, &op.data, cancelled)
         } else if self.fake {
             Ok(vec![
                 json!({"type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{}",op.code)}),
             ])
         } else {
-            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
             driver.perform(
                 &op.data,
                 op.stream.as_ref().map(|flag| (approved, flag.clone())),

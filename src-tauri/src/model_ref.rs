@@ -50,7 +50,7 @@ impl ModelRef {
         self.provider == DEMO
     }
 
-    /// The variables that tell the bridge which model to use.
+    /// The variables that tell the worker which model to use.
     pub fn env(&self) -> [(String, String); 2] {
         [
             ("VAYUN_PROVIDER".into(), self.provider.clone()),

@@ -4,6 +4,7 @@
 //! send no input.
 use crate::accessibility::Door;
 use serde_json::Value;
+#[cfg(windows)]
 use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc};
 
@@ -79,7 +80,7 @@ const NO_TITLE: &str = "The foreground window has no usable native title.";
 const OURS: &str = "Vayun has focus. Return to the target window before requesting a read.";
 
 /// The message has to say that nothing was sent, so that a client can wait.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(super) const RESTARTING: &str =
     "The desktop driver was stopped. Wait 30 seconds before requesting another read. No input was sent.";
 
@@ -225,8 +226,6 @@ impl Readout {
 
 pub(super) struct Desktop {
     #[cfg(windows)]
-    bridge: std::path::PathBuf,
-    #[cfg(windows)]
     shared: Option<String>,
     #[cfg(windows)]
     driver: Option<Driver>,
@@ -259,77 +258,31 @@ pub(super) struct Desktop {
 }
 
 #[cfg(windows)]
-pub(crate) fn running_applications(bridge: &Path) -> Result<Vec<String>> {
+pub(crate) fn running_applications() -> Result<Vec<String>> {
     let budget = crate::running_apps::TIMEOUT;
-    Driver::running_applications(&driver_program(bridge)?, budget, &Arc::new(AtomicBool::new(false)))
+    Driver::running_applications(&driver_program()?, budget, &Arc::new(AtomicBool::new(false)))
 }
 
 /// The same names for a task that is about to start. It waits for a short time only, and stops with the task.
 #[cfg(windows)]
-pub(super) fn apps_at_start(bridge: &Path, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+pub(super) fn apps_at_start(cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
     check_cancel(cancelled)?;
-    Driver::running_applications(&driver_program(bridge)?, Duration::from_secs(5), cancelled)
+    Driver::running_applications(&driver_program()?, Duration::from_secs(5), cancelled)
 }
 
-#[cfg(test)]
-pub(crate) const WINDOWS_DRIVER_BUILD: &str = "windows-driver/os_adapter/windows/.build";
-
-/// The program to start as the computer-use driver.
+/// The program to start as the computer-use driver: this very program, which
+/// has the driver as a second mode. No other file is looked for.
 #[cfg(windows)]
-fn driver_program(bridge: &Path) -> Result<std::path::PathBuf> {
-    // This very program has the driver as a second mode. There is no other
-    // file to look for, to verify or to be replaced.
-    #[cfg(windows)]
-    {
-        let _ = bridge;
-        std::env::current_exe().map_err(|_| "Vayun could not find its own program to start the Windows driver.")
-    }
-    #[cfg(not(windows))]
-    verified_driver_path(bridge)
-}
-
-#[cfg(test)]
-fn driver_path(bridge: &Path) -> std::path::PathBuf {
-    const DRIVER: &str = "computer-use-driver.exe";
-    // A checkout may use the SDK's development build. An incomplete
-    // package, broken link or failed metadata check is never a checkout.
-    // Releases and native-only builds always use the verified standalone package.
-    #[cfg(all(debug_assertions, not(windows)))]
-    {
-        let absent = |name: &str| matches!(bridge.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-        if absent("windows-driver") && absent("runtime") && bridge.join(".venv").is_dir() {
-            return bridge
-                .join(".venv/Lib/site-packages/computer_use/_resources/os_adapter/windows/.build")
-                .join(DRIVER);
-        }
-    }
-    bridge.join(WINDOWS_DRIVER_BUILD).join(DRIVER)
-}
-
-// Verify the four binaries once per launch, never per request. The debug
-// checkout has no package manifest of its own. Its SDK path is selected
-// only if neither deployment directory is present.
-#[cfg(test)]
-fn verified_driver_path(bridge: &Path) -> Result<std::path::PathBuf> {
-    let exe = driver_path(bridge);
-    #[cfg(all(debug_assertions, not(windows)))]
-    if exe.starts_with(bridge.join(".venv")) {
-        return Ok(exe);
-    }
-    if !crate::doctor::verify_driver(bridge) {
-        return Err("The packaged Windows driver is incomplete or does not match its manifest.");
-    }
-    Ok(exe)
+fn driver_program() -> Result<std::path::PathBuf> {
+    std::env::current_exe().map_err(|_| "Vayun could not find its own program to start the Windows driver.")
 }
 
 impl Desktop {
     /// Every worker says here whether it may ask programs for their controls.
-    pub(super) fn with_door(bridge: &Path, door: Door) -> Self {
+    pub(super) fn with_door(door: Door) -> Self {
         #[cfg(not(windows))]
-        let _ = (bridge, door);
+        let _ = door;
         Self {
-            #[cfg(windows)]
-            bridge: bridge.to_path_buf(),
             #[cfg(windows)]
             shared: None,
             #[cfg(windows)]
@@ -363,26 +316,26 @@ impl Desktop {
 
     /// The driver of an ordinary task, started before its first step. It is
     /// asked for nothing but what it can do. None: that step starts one.
-    pub(super) fn warm(bridge: &Path, door: Door, cancelled: &Arc<AtomicBool>) -> Option<Self> {
+    pub(super) fn warm(door: Door, cancelled: &Arc<AtomicBool>) -> Option<Self> {
         if cfg!(test) {
             return None; // a test has no driver beside it
         }
         #[cfg(windows)]
         {
-            let mut desktop = Self::with_door(bridge, door);
+            let mut desktop = Self::with_door(door);
             desktop.connect(cancelled).is_ok().then_some(desktop)
         }
         #[cfg(not(windows))]
         {
-            let _ = (bridge, door, cancelled);
+            let _ = (door, cancelled);
             None
         }
     }
 
     /// Only for tests: the setting is off.
     #[cfg(test)]
-    pub(super) fn new(bridge: &Path) -> Self {
-        Self::with_door(bridge, Door::Open)
+    pub(super) fn new() -> Self {
+        Self::with_door(Door::Open)
     }
 
     /// Time the actual protocol without inspecting a window. No target,
@@ -391,10 +344,8 @@ impl Desktop {
     pub(super) fn probe() -> Result<()> {
         use std::io::{self, BufRead, Read, Write};
         const FAILED: &str = "Driver benchmark failed.";
-        let exe = std::env::current_exe().map_err(|_| FAILED)?;
-        let root = exe.parent().ok_or(FAILED)?.join("bridge");
         let cancelled = Arc::new(AtomicBool::new(false));
-        let mut driver = Driver::connect(&driver_program(&root)?, &cancelled)?;
+        let mut driver = Driver::connect(&driver_program()?, &cancelled)?;
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
         let mut send = |data: &[u8]| output.write_all(data).and_then(|_| output.flush()).map_err(|_| FAILED);
@@ -626,7 +577,7 @@ impl Desktop {
         }
         super::input_monitor::before_dispatch()?;
         let window = select()?;
-        let exe = driver_program(&self.bridge)?;
+        let exe = driver_program()?;
         self.last_start = Some(Instant::now());
         let frame = capture(&exe, &window, app, cancelled)?;
         let image = WindowImage::checked(app, frame.png, &frame.bytes)?;
@@ -916,7 +867,7 @@ impl Desktop {
             }
             check_cancel(cancelled)?;
             self.last_start = Some(Instant::now());
-            self.driver = Some(start(&driver_program(&self.bridge)?, cancelled, self.door)?);
+            self.driver = Some(start(&driver_program()?, cancelled, self.door)?);
         }
         self.driver.as_mut().ok_or(STALE)
     }
@@ -1334,7 +1285,7 @@ pub(super) fn fixture_rows(app: &str, serial: u64, digest: [u8; 32], labels: &[&
 #[cfg(test)]
 #[test]
 fn a_batch_cannot_create_its_own_observation() {
-    let desktop = Desktop::new(Path::new("absent-test-runtime"));
+    let desktop = Desktop::new();
     assert!(desktop.batch_origin("Notes").is_err());
     assert!(!desktop.connected());
 }
@@ -1342,7 +1293,7 @@ fn a_batch_cannot_create_its_own_observation() {
 #[cfg(all(windows, test))]
 #[test]
 fn idle_retirement_preserves_window_numbers_and_launch_cooldown() {
-    let mut desktop = Desktop::new(Path::new("bridge"));
+    let mut desktop = Desktop::new();
     desktop.serial = 8;
     let prior = Instant::now();
     desktop.last_start = Some(prior);
@@ -1355,110 +1306,28 @@ fn idle_retirement_preserves_window_numbers_and_launch_cooldown() {
     assert!(desktop.document.is_none() && desktop.seen.is_none());
 }
 
-#[cfg(test)]
-mod driver_paths {
-    use super::*;
-    use std::fs;
-
-    #[cfg(windows)]
-    #[test]
-    fn a_locator_never_borrows_a_previous_session_or_opens_after_cancellation() {
-        let cancelled = Arc::new(AtomicBool::new(true));
-        let mut fresh = Desktop::new(Path::new(""));
-        assert!(fresh.fresh_locator("Notes"));
-        assert!(matches!(
-            fresh.locator_image("Notes", &cancelled),
-            Err("Desktop operation cancelled.")
-        ));
-        assert!(fresh.last_start.is_none());
-        for app in ["", "-app", "Notes\nMail", " Notes", "Notes\u{202e}"] {
-            assert!(!fresh.fresh_locator(app));
+#[cfg(all(windows, test))]
+#[test]
+fn a_locator_never_borrows_a_previous_session_or_opens_after_cancellation() {
+    let cancelled = Arc::new(AtomicBool::new(true));
+    let mut fresh = Desktop::new();
+    assert!(fresh.fresh_locator("Notes"));
+    assert!(matches!(
+        fresh.locator_image("Notes", &cancelled),
+        Err("Desktop operation cancelled.")
+    ));
+    assert!(fresh.last_start.is_none());
+    for app in ["", "-app", "Notes\nMail", " Notes", "Notes\u{202e}"] {
+        assert!(!fresh.fresh_locator(app));
+    }
+    for prior in 0..3 {
+        let mut desktop = Desktop::new();
+        match prior {
+            0 => desktop.last_start = Some(Instant::now()),
+            1 => desktop.shared = Some("Notes".to_owned()),
+            _ => desktop.serial = 1,
         }
-        for prior in 0..3 {
-            let mut desktop = Desktop::new(Path::new(""));
-            match prior {
-                0 => desktop.last_start = Some(Instant::now()),
-                1 => desktop.shared = Some("Notes".to_owned()),
-                _ => desktop.serial = 1,
-            }
-            assert!(!desktop.fresh_locator("Notes"));
-            assert!(desktop.seen.is_none() && !desktop.connected());
-        }
-    }
-
-    const PACKAGE: &str = "windows-driver/os_adapter/windows/.build/computer-use-driver.exe";
-    const SDK: &str = "Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe";
-
-    fn selected(root: &Path, expected: &Path) {
-        assert_eq!(driver_path(root), expected);
-        #[cfg(windows)]
-        assert_eq!(driver_path(&Desktop::new(root).bridge), expected);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn checkout_uses_the_driver_in_the_venv_without_starting_an_interpreter() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path();
-        let dev = root.join(".venv").join(SDK);
-        let packaged = root.join(PACKAGE);
-        selected(root, &packaged);
-        fs::create_dir_all(dev.parent().unwrap()).unwrap();
-        selected(root, if cfg!(debug_assertions) { &dev } else { &packaged });
-        // An incomplete old package must not be mistaken for a checkout.
-        fs::create_dir(root.join("runtime")).unwrap();
-        selected(root, &packaged);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn native_runtime_refuses_an_sdk_driver_even_when_no_package_markers_exist() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path();
-        let dev = root.join(".venv").join(SDK);
-        fs::create_dir_all(dev.parent().unwrap()).unwrap();
-        fs::write(dev, b"test fixture").unwrap();
-        selected(root, &root.join(PACKAGE));
-        assert!(verified_driver_path(root).is_err());
-    }
-
-    #[test]
-    fn standalone_driver_is_selected_without_python_and_with_stale_sdk_copies() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path();
-        let packaged = root.join(PACKAGE);
-        fs::create_dir_all(packaged.parent().unwrap()).unwrap();
-        selected(root, &packaged);
-        assert!(verified_driver_path(root).is_err());
-        for folder in [".venv", "runtime"] {
-            let stale = root.join(folder).join(SDK);
-            fs::create_dir_all(stale.parent().unwrap()).unwrap();
-            fs::write(stale, b"stale test fixture").unwrap();
-            // The packaged executable is still missing. Never search elsewhere.
-            selected(root, &packaged);
-        }
-        fs::write(&packaged, b"damaged test fixture").unwrap();
-        selected(root, &packaged);
-    }
-
-    #[test]
-    fn broken_package_marker_prevents_checkout_fallback() {
-        for marker in ["windows-driver", "runtime"] {
-            let base = tempfile::tempdir().unwrap();
-            let root = base.path();
-            fs::create_dir(root.join(".venv")).unwrap();
-            fs::write(root.join(marker), b"not a directory").unwrap();
-            selected(root, &root.join(PACKAGE));
-        }
-    }
-
-    #[cfg(all(unix, debug_assertions))]
-    #[test]
-    fn a_dangling_package_marker_is_not_absent() {
-        let base = tempfile::tempdir().unwrap();
-        let root = base.path();
-        fs::create_dir(root.join(".venv")).unwrap();
-        std::os::unix::fs::symlink(root.join("missing"), root.join("windows-driver")).unwrap();
-        selected(root, &root.join(PACKAGE));
+        assert!(!desktop.fresh_locator("Notes"));
+        assert!(desktop.seen.is_none() && !desktop.connected());
     }
 }

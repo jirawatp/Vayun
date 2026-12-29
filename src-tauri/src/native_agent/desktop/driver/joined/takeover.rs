@@ -31,7 +31,7 @@ fn a_covered_window_comes_forward_and_the_front_goes_back() {
         assert!(scene.desktop.keeps_front(&front));
 
         // From here on it is a window in front, with a desktop of its own.
-        let mut ahead = Desktop::new(Path::new("not used"));
+        let mut ahead = Desktop::new();
         ahead.perform(&picture, None, &scene.cancel)?;
         assert!(ahead.read_of(&front));
         scene.settled();

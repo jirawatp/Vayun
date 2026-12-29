@@ -31,7 +31,7 @@ fn recap() -> Value {
 
 fn flags() -> BarOptions<'static> {
     BarOptions {
-        dry: default_dry(Routing::Demo, None, |_| None),
+        dry: true,
         preview: None,
         visual: Some(OsStr::new("1")),
         live: false,
@@ -58,9 +58,6 @@ fn dictated_dry_start_and_recap_use_the_same_credential_free_text_planner_as_the
         ]
     );
     assert_eq!(settings, saved());
-    assert!(defer_dictated_dry(&settings, false, true));
-    assert!(!defer_dictated_dry(&settings, true, true));
-    assert!(!defer_dictated_dry(&settings, false, false));
     assert!(dry_launch(Path::new("absent"), &settings).is_none());
     assert!(pick(&settings, &recap(), Some(PENDING), flags()).as_ref() == Some(&worker));
     for provider in ["ollama/offline-check", "lmstudio/offline-check"] {
@@ -142,7 +139,6 @@ fn dictation_does_not_waive_other_mode_policy_voice_or_request_checks() {
             ..saved()
         },
     ] {
-        assert!(!defer_dictated_dry(&invalid, false, true));
         assert!(pick(&invalid, &request(), None, flags()).is_none());
         assert!(pick(&invalid, &recap(), Some(PENDING), flags()).is_none());
     }
@@ -193,14 +189,9 @@ fn dictation_does_not_waive_other_mode_policy_voice_or_request_checks() {
 #[test]
 fn a_pending_voice_request_cannot_look_like_completed_dictation_after_a_worker_restart() {
     let (tx, rx) = mpsc::channel();
-    let (picked, fallback) = mpsc::channel();
-    let agent = Agent::new(
-        move || {
-            picked.send(()).unwrap();
-            crate::native_agent::invocation(Path::new("absent"), &Settings::default(), true, false)
-        },
-        Arc::new(move |line| tx.send(serde_json::from_str::<Value>(&line).unwrap()).unwrap()),
-    )
+    let agent = Agent::new(Arc::new(move |line| {
+        tx.send(serde_json::from_str::<Value>(&line).unwrap()).unwrap()
+    }))
     .with_handoff(|_| panic!("unexpected remote request"))
     .with_overlay(|cmd, pending| pick(&saved(), cmd, pending, flags()))
     .with_capture_source(Arc::new(|_, _| panic!("unexpected screen access")));
@@ -211,7 +202,6 @@ fn a_pending_voice_request_cannot_look_like_completed_dictation_after_a_worker_r
     assert_eq!(next()["type"], "thinking");
     assert_eq!(next()["type"], "task_model");
     assert_eq!(next()["type"], "confirm");
-    assert!(fallback.try_recv().is_err());
     agent.restart();
     agent.send(&stop);
     assert_eq!(next()["type"], "stopped");
@@ -220,21 +210,9 @@ fn a_pending_voice_request_cannot_look_like_completed_dictation_after_a_worker_r
     let ended = next();
     assert_eq!((&ended["type"], &ended["on"]), (&json!("live_voice"), &json!(false)));
     assert!(!agent.duplex.requested_or_active());
-    if cfg!(windows) {
-        // No bridge can take it: voice ends first, then the Dry planner asks.
-        assert_eq!(next()["type"], "thinking");
-        assert_eq!(next()["type"], "task_model");
-        assert_eq!(next()["type"], "confirm");
-        assert!(fallback.try_recv().is_err());
-        return agent.restart();
-    }
-    assert!(fallback.try_recv().is_ok());
-    // The in-process fallback simulates two reads, each of which
-    // returns to thinking, and previews the two intervening writes.
-    for expected in [
-        "thinking", "step", "thinking", "step", "step", "step", "thinking", "done",
-    ] {
-        assert_eq!(next()["type"], expected);
-    }
+    // Voice ends first, then the Dry planner asks.
+    assert_eq!(next()["type"], "thinking");
+    assert_eq!(next()["type"], "task_model");
+    assert_eq!(next()["type"], "confirm");
     agent.restart();
 }

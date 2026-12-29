@@ -1,5 +1,5 @@
-//! A bridge reply identifies its step, not the task, socket or settings.
-//! Namespace the bridge id after revocation so that reusing even the same
+//! A worker's reply identifies its step, not the task, socket or settings.
+//! Namespace the worker id after revocation so that reusing even the same
 //! client task and step cannot claim an old reply, form or capture lease.
 use super::Settings;
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
         || before.sees_pixels_only() != after.sees_pixels_only()
 }
 
-// Without the bridge a conversation has a worker of its own. No task is chosen
+// On Windows a conversation has a worker of its own. No task is chosen
 // by these settings, so a change of them ends the conversation and no task.
 #[cfg(windows)]
 fn apart_from_voice(before: &Settings, after: &Settings) -> Settings {
@@ -45,7 +45,7 @@ pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
 pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
     #[cfg(windows)]
     let after = &apart_from_voice(before, after);
-    planner_changed(before, after) || before.restarts_bridge(after)
+    planner_changed(before, after) || before.restarts_worker(after)
         || before.mcp_enabled != after.mcp_enabled
         || super::client_forms_enabled(before) != super::client_forms_enabled(after)
 }
@@ -127,20 +127,20 @@ pub(super) struct Step<T> {
 }
 
 impl<T> Step<T> {
-    pub fn id<'a>(&'a self, bridge: &'a str) -> &'a str {
-        self.original.as_deref().unwrap_or(bridge)
+    pub fn id<'a>(&'a self, worker: &'a str) -> &'a str {
+        self.original.as_deref().unwrap_or(worker)
     }
 
     /// Change only the top-level reply id. Never replace text in a screenshot
     /// or in a label. An unmodified id needs no extra parsing or allocation.
-    pub fn restore(&self, bridge: &str, line: &mut String) -> Option<()> {
+    pub fn restore(&self, worker: &str, line: &mut String) -> Option<()> {
         let Some(id) = &self.original else { return Some(()) };
         #[derive(serde::Deserialize)]
         struct Borrowed<'a> {
             id: &'a str,
         }
         let field = serde_json::from_str::<Borrowed<'_>>(line).ok()?.id;
-        if field != bridge {
+        if field != worker {
             return None;
         }
         let offset = field.as_ptr() as usize - line.as_ptr() as usize;
@@ -166,7 +166,7 @@ impl<T> Steps<T> {
 
     /// Keep a stable id within an epoch for the worker's duplicate check.
     /// Reserve the entire internal namespace even before the first change.
-    fn bridge_id(&self, id: &str) -> Option<String> {
+    fn worker_id(&self, id: &str) -> Option<String> {
         if !self.scoped && !id.starts_with("scope-") {
             return None;
         }
@@ -177,7 +177,7 @@ impl<T> Steps<T> {
 
     /// Outer None means a duplicate. Inner None keeps the original id.
     pub fn insert(&mut self, id: &str, origin: T) -> Option<Option<String>> {
-        let wire = self.bridge_id(id);
+        let wire = self.worker_id(id);
         let key = wire.as_deref().unwrap_or(id);
         if self.entries.contains_key(key) {
             return None;
@@ -242,8 +242,8 @@ mod tests {
             assert_eq!(changed(from, to), kept);
             assert_eq!(planner_changed(from, to), kept);
             assert_eq!(handoff_changed(from, to), kept);
-            assert_eq!(from.restarts_bridge(to), kept);
-            assert!(!changed(from, from) && !planner_changed(from, from) && !from.restarts_bridge(from));
+            assert_eq!(from.restarts_worker(to), kept);
+            assert!(!changed(from, from) && !planner_changed(from, from) && !from.restarts_worker(from));
         }
     }
 

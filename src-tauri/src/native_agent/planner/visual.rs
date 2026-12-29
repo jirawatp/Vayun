@@ -89,6 +89,11 @@ impl Extra {
 }
 
 impl Frame {
+    #[cfg(windows)]
+    pub(super) fn with_numbers(self, numbered: bool) -> Self {
+        Self { numbered, ..self }
+    }
+
     pub(super) fn from_png(app: &str, png: &str) -> Result<Self, &'static str> {
         // WindowImage already checked this PNG. Decode just its first 24 bytes
         // (through IHDR height), without allocating a second image buffer.
@@ -205,10 +210,9 @@ pub(super) fn prepare(
     reply: Option<&'static str>,
     extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut rules = format!("{RULES}{}", super::TITLES);
+    let rules = format!("{RULES}{}", super::TITLES);
     #[cfg(windows)]
-    rules.push_str(&super::screen::rule());
+    let rules = rules + &super::screen::rule();
     body["messages"][0]["content"] = super::instructions(&rules, recap, notes, reply);
     #[cfg(windows)]
     let extra = match previous.and_then(|step| step["app"].as_str()) {

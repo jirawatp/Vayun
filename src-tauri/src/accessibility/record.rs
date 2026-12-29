@@ -60,10 +60,9 @@ impl Recorder {
     /// The calls since the last look: first those of the app, then those of
     /// its driver.
     pub(crate) fn calls(&self) -> Vec<Call> {
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut calls = watched().map_or(Vec::new(), |calls| std::mem::take(&mut *calls.lock().unwrap()));
+        let calls = watched().map_or(Vec::new(), |calls| std::mem::take(&mut *calls.lock().unwrap()));
         #[cfg(windows)]
-        calls.extend(self.drivers.take());
+        let calls = [calls, self.drivers.take()].concat();
         calls
     }
 }

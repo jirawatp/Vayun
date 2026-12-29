@@ -116,6 +116,7 @@ impl Windows {
         self.registry.watch(window)
     }
 
+    #[cfg(windows)]
     pub(crate) fn registry(&self) -> &Arc<Registry> {
         &self.registry
     }

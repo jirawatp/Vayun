@@ -23,7 +23,7 @@ pub mod backend;
 pub mod bar_spot;
 pub mod brain;
 #[cfg(windows)]
-mod bridge_job;
+mod child_job;
 mod decision;
 #[cfg(any(test, windows))]
 mod desktop_driver;
@@ -57,7 +57,8 @@ mod native_voice;
 pub use native_voice::{realtime, transport as realtime_transport};
 pub mod notes;
 pub mod permissions;
-// Hosted task models use it. The recipes for cloud voice have no route yet.
+// Every picture that leaves the computer goes through it. Some of what it can
+// tell about one, only its tests ask.
 #[cfg(windows)]
 #[cfg_attr(not(test), allow(dead_code))]
 mod picture;
@@ -70,7 +71,7 @@ pub mod ring;
 pub mod running_apps;
 pub mod settings;
 pub mod shortcuts;
-#[cfg(any(test, windows))]
+#[cfg(windows)]
 mod speech_resources;
 #[cfg(windows)]
 mod store_app;

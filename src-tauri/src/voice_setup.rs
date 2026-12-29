@@ -1,5 +1,5 @@
 //! What cloud voice needs before it can be turned on: the picked provider's key and its local speech files.
-//! Windows checks and downloads the models without starting an interpreter, including in a checkout.
+//! Windows checks and downloads the models in this program, macOS and Linux through the bridge.
 
 #[cfg(windows)]
 mod packaged;
@@ -8,7 +8,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{self, key_variable, KeyVault};
+use crate::keys::KeyVault;
+#[cfg(not(windows))]
+use crate::keys::{self, key_variable};
 use crate::settings::{Settings, VoiceSource};
 
 #[cfg(not(windows))]
@@ -35,8 +37,8 @@ pub fn cloud_available(source: VoiceSource) -> bool {
     }
 }
 
-/// The compatibility bridge can check models without selecting a provider.
-/// Native cloud voice requires an explicit supported provider first.
+/// The bridge can check the models without a provider. On Windows cloud voice
+/// needs an explicit, supported one first.
 pub fn cloud_models(bridge_dir: &Path) -> Result<Models, String> {
     if !cfg!(windows) {
         models(bridge_dir)
@@ -94,6 +96,7 @@ pub fn in_use(settings: &Settings) -> VoiceSource {
 }
 
 /// Only a voice the person explicitly switched on can resume when the bar opens.
+#[cfg(not(windows))]
 fn starting(settings: &Settings, shell: &dyn Fn(&str) -> Option<String>, vault: &dyn KeyVault) -> Option<VoiceSource> {
     let source = in_use(settings);
     let starts = settings.voice_on == Some(true) && source != VoiceSource::Dictation;
@@ -102,6 +105,7 @@ fn starting(settings: &Settings, shell: &dyn Fn(&str) -> Option<String>, vault: 
 
 /// The cloud voice that starts when the person opens the bar (`starting`), with its key and the speech models there.
 /// Looking for the models takes a moment in which the person may pick another voice, so `settings` is read again after.
+#[cfg(not(windows))]
 pub fn on_open(
     settings: impl Fn() -> Settings,
     shell: &dyn Fn(&str) -> Option<String>,
@@ -127,6 +131,7 @@ fn recheck(
 }
 
 /// The variables of the voice in use for the bridge, where they were found; none in Private mode or Demo, which keep voice off.
+#[cfg(not(windows))]
 pub fn credentials(
     settings: &Settings,
     shell: &dyn Fn(&str) -> Option<String>,
@@ -144,7 +149,7 @@ pub fn credentials(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyState {
-    /// The bridge has it.
+    /// Voice may use it.
     Ready,
     /// It is on this computer, and the person has not said voice may use it.
     Found,
@@ -159,11 +164,12 @@ pub struct VoiceKey {
     pub variables: Vec<&'static str>,
     /// Demo runs no model, so cloud voice is off in it whatever key there is.
     pub demo: bool,
-    /// This build gets a task ready before the sentence ends. Settings offers it on Windows only when it is said here.
+    /// This app gets a task ready before the sentence ends. Settings offers it on Windows only when it is said here.
     #[serde(rename = "earlyStart")]
     pub early_start: bool,
 }
 
+#[cfg(not(windows))]
 pub fn key(
     source: VoiceSource,
     settings: &Settings,
@@ -297,7 +303,5 @@ pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(),
 
 #[cfg(not(windows))]
 fn command(bridge_dir: &Path, download: bool) -> std::process::Command {
-    let mut command = crate::backend::Invocation::voice_models(bridge_dir, download, cfg!(windows)).command();
-    crate::update::hide_console(&mut command);
-    command
+    crate::backend::Invocation::voice_models(bridge_dir, download).command()
 }

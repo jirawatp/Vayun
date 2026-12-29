@@ -1,35 +1,22 @@
-//! Windows diagnostics keep model checks and the single optional ping in this
-//! process. Only releases that ship an interpreter need import evidence.
+//! The Windows app checks its own package, the settings of a task and the single
+//! optional ping in this process. It starts no program and opens no device.
+#[cfg(windows)]
 mod package;
 mod ping;
 
 #[cfg(windows)]
 pub(crate) use package::speech_installed;
-#[cfg(test)]
-pub(super) use package::tests::put_driver;
-#[cfg(any(test, not(windows)))]
-pub(super) use package::{driver, DriverCheck};
 
-use super::{
-    key_line, line, local_model_line, model_line, ping_line, runtime_line, KeySource, Line, ModelRef, Ping, Probe,
-    Status,
-};
+use super::{key_line, line, model_line, ping_line, runtime_line, KeySource, Line, ModelRef, Ping, Probe, Status};
 use crate::providers;
-#[cfg(any(test, not(windows)))]
-use std::ffi::OsStr;
+#[cfg(windows)]
 use std::path::Path;
 
-const VERIFY: &str = "Run --doctor without VAYUN_NATIVE_DOCTOR to check runtime imports.";
 const CLOUD_VOICE: &str = "Cloud voice: keys and speech models were not checked. It needs two models on this computer, the speech detector and the recognizer of spoken commands. Voice setup in Settings downloads both.";
 const INVALID_MODEL: &str = "Choose a valid provider and model in Settings → Models.";
 const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or set VAYUN_API_BASE.";
 const BAD_ADDRESS: &str =
     "Check the custom model server address. It starts with http:// or https:// and has no user name, password, ? or #.";
-
-#[cfg(any(test, not(windows)))]
-pub(super) fn selected(dir: &Path, value: Option<&OsStr>) -> bool {
-    value == Some(OsStr::new("1")) && !dir.join(".venv").is_dir()
-}
 
 // Credentials are borrowed for a single explicit ping. Never derive Debug
 // or Serialize for this type or include a URL from Settings in a report.
@@ -41,35 +28,12 @@ pub(super) struct Inputs<'a> {
     pub ping: bool,
 }
 
-#[cfg(not(windows))]
-pub(super) fn checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
-    let files = package::inspect(dir).map(|()| super::packaged::inspect(dir, |name| std::env::var_os(name)));
-    evaluate(input, Evidence::Files(files), ping::send)
-}
-
-#[cfg(not(windows))]
-pub(super) fn full_checks(dir: &Path, background: bool, input: Inputs<'_>) -> Vec<Line> {
-    let report =
-        package::bridge(dir).and_then(|()| super::runtime::inspect(dir, background, super::runtime::Scope::Imports));
-    evaluate(input, Evidence::Imports(report), ping::send)
-}
-
-#[cfg(test)]
-pub(super) fn verify_driver(dir: &Path) -> bool {
-    #[cfg(windows)]
-    let result = package::standalone(dir, package::DriverCheck::Contents);
-    #[cfg(not(windows))]
-    let result = driver(dir, DriverCheck::Contents);
-    result.is_some()
-}
-
 #[cfg(windows)]
 pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let problem = profile_problem(&input, |key| std::env::var_os(key));
     let proxy = proxy_line(&input);
     let open = open_line(&input);
-    let evidence = Evidence::Native(package::native_files(dir), problem);
-    let mut rows = evaluate(input, evidence, ping::send);
+    let mut rows = evaluate(input, package::inspect(dir), problem, ping::send);
     rows.extend(open);
     rows.extend(proxy);
     if let Some(detail) = crate::native_agent::locator::diagnostic() {
@@ -82,7 +46,6 @@ pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
 }
 
 /// The person's own model server is on another computer and gets everything unencrypted. Its address is not told.
-#[cfg(any(test, windows))]
 fn open_line(input: &Inputs<'_>) -> Option<Line> {
     use crate::decision::{task_server, Reach};
     let address = input.address.filter(|_| input.model.provider == "custom")?;
@@ -97,7 +60,6 @@ fn open_line(input: &Inputs<'_>) -> Option<Line> {
 }
 
 /// A proxy that hosted traffic passes, if one is set. Only where it is set is told, never its address or login.
-#[cfg(any(test, windows))]
 fn proxy_line(input: &Inputs<'_>) -> Option<Line> {
     use crate::proxy::{report, trouble, Report, UNUSABLE};
     let row = |status, text: String, fix: &str| line("proxy", status, text, (!fix.is_empty()).then(|| fix.into()));
@@ -133,7 +95,6 @@ fn proxy_line(input: &Inputs<'_>) -> Option<Line> {
 
 // Check static prerequisites only. Matching a Private window and approving
 // each read remain the worker's job. Never print a launcher-supplied value.
-#[cfg(any(test, windows))]
 fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<Line> {
     if input.model.is_demo() {
         return None;
@@ -193,7 +154,13 @@ fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::Os
     ))
 }
 
-pub(super) fn local_capability() -> Line {
+/// Settings asks about the optional local model alone.
+#[cfg(windows)]
+pub(crate) fn settings_local_model(_dir: &Path, _model: &ModelRef) -> Line {
+    local_capability()
+}
+
+fn local_capability() -> Line {
     #[cfg(windows)]
     let on = crate::native_agent::locator::switches();
     #[cfg(not(windows))]
@@ -217,15 +184,6 @@ fn capability([search, click, repeat]: [bool; 3]) -> Line {
         )
     };
     line("local_model", Status::Warn, format!("Fast local model: {text}"), None)
-}
-
-enum Evidence {
-    #[cfg(any(test, not(windows)))]
-    Files(Result<Option<super::LocalModel>, &'static str>),
-    #[cfg(any(test, not(windows)))]
-    Imports(Result<Option<super::LocalModel>, &'static str>),
-    #[cfg(any(test, windows))]
-    Native(Result<(), &'static str>, Option<Line>),
 }
 
 // A misplaced credential can pass model syntax even with no configured
@@ -258,15 +216,13 @@ fn task_model_id(model: &str) -> Option<&str> {
     crate::decision::valid_model(core).then_some(core)
 }
 
-fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Target<'_>) -> Ping) -> Vec<Line> {
-    let (native, imports, files, problem): (_, _, _, Option<Line>) = match evidence {
-        #[cfg(any(test, not(windows)))]
-        Evidence::Files(result) => (false, false, result, None),
-        #[cfg(any(test, not(windows)))]
-        Evidence::Imports(result) => (false, true, result, None),
-        #[cfg(any(test, windows))]
-        Evidence::Native(result, problem) => (true, false, result.map(|()| None), problem),
-    };
+/// `files` says what is wrong with the package, and `problem` what stops every task.
+fn evaluate(
+    input: Inputs<'_>,
+    files: Result<(), &'static str>,
+    problem: Option<Line>,
+    send: impl FnOnce(&ping::Target<'_>) -> Ping,
+) -> Vec<Line> {
     let key = input.key.and_then(|(secret, source)| {
         let trimmed = secret.trim();
         (!trimmed.is_empty()).then_some((trimmed, source))
@@ -286,10 +242,8 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
     let variable = super::key_variable(&model.provider);
     let source = variable.map(|name| (name, key.map(|(_, from)| from)));
     let mut probe = Probe {
-        runtime: files.as_ref().err().map(|why| (*why).to_owned()),
-        local_model: files.ok().flatten(),
-        model: None,
-        ping: None,
+        runtime: files.err().map(str::to_owned),
+        ..Probe::default()
     };
     let blocked = problem.as_ref().is_some_and(|row| row.status == Status::Missing);
     if !valid {
@@ -302,55 +256,29 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         }
     }
     let missing = probe.runtime.is_some();
-    let local_unknown = !missing && probe.local_model.is_none();
     let result = Ok(probe);
-    let runtime = if missing || imports {
+    let runtime = if missing {
         runtime_line(&result, false)
-    } else if native {
+    } else {
         line(
             "agent_runtime",
             Status::Ok,
             "Native runtime: package files checked. No desktop input was tested.".into(),
             None,
         )
-    } else {
-        // A static file inventory cannot prove Python modules load. Never
-        // report the doctor import check as passed, even for a stock package.
-        line(
-            "agent_runtime",
-            Status::Warn,
-            "Agent runtime: package files and driver manifest checked. Python imports were not tested.".into(),
-            Some(VERIFY.into()),
-        )
     };
-    let local = if native {
-        local_capability()
-    } else if local_unknown && imports {
-        unknown_local()
-    } else if local_unknown {
-        line(
-            "local_model",
-            Status::Warn,
-            "Fast local model: this configuration needs the full runtime check.".into(),
-            Some(VERIFY.into()),
-        )
+    let voice = if crate::voice_setup::cloud_available(crate::settings::VoiceSource::OpenAi) {
+        CLOUD_VOICE
     } else {
-        local_model_line(&result, false)
+        crate::voice_setup::CLOUD_UNAVAILABLE
     };
     let mut checks = vec![
         model_line(&model, &result),
         key_line(&model.provider, source),
         runtime,
-        local,
+        local_capability(),
+        line("cloud_voice", Status::Warn, voice.into(), None),
     ];
-    if native {
-        let voice = if crate::voice_setup::cloud_available(crate::settings::VoiceSource::OpenAi) {
-            CLOUD_VOICE
-        } else {
-            crate::voice_setup::CLOUD_UNAVAILABLE
-        };
-        checks.push(line("cloud_voice", Status::Warn, voice.into(), None));
-    }
     if let Some(problem) = problem {
         checks.push(problem);
     }
@@ -374,15 +302,6 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         });
     }
     checks
-}
-
-pub(super) fn unknown_local() -> Line {
-    line(
-        "local_model",
-        Status::Warn,
-        "Fast local model: availability could not be verified.".into(),
-        None,
-    )
 }
 
 #[cfg(test)]
@@ -480,9 +399,9 @@ mod tests {
             policy: None,
             ping: asked,
         };
-        let files = if installed { Ok(None) } else { Err("Package missing") };
+        let files = if installed { Ok(()) } else { Err("Package missing") };
         let mut calls = 0;
-        let lines = evaluate(input, Evidence::Files(files), |_| {
+        let lines = evaluate(input, files, None, |_| {
             calls += 1;
             Ping {
                 ok: true,
@@ -508,7 +427,7 @@ mod tests {
             _ => None,
         });
         let mut calls = 0;
-        let lines = evaluate(input, Evidence::Native(Ok(()), problem), |_| {
+        let lines = evaluate(input, Ok(()), problem, |_| {
             calls += 1;
             Ping {
                 ok: true,
@@ -636,61 +555,19 @@ mod tests {
     }
 
     #[test]
-    fn full_check_needs_successful_imports_and_explicit_ping_before_model_io() {
-        let model = ModelRef::parse("ollama/offline-check").unwrap();
-        for (ping, verified, expected) in [(false, true, 0), (true, false, 0), (true, true, 1)] {
-            let evidence = Evidence::Imports(if verified { Ok(None) } else { Err("Missing dependency") });
-            let mut calls = 0;
-            let rows = evaluate(
-                Inputs {
-                    model: &model,
-                    key: None,
-                    address: None,
-                    policy: None,
-                    ping,
-                },
-                evidence,
-                |_| {
-                    calls += 1;
-                    Ping {
-                        ok: true,
-                        reason: String::new(),
-                    }
-                },
+    fn a_report_keeps_the_names_that_scripts_match_and_a_broken_package_is_missing() {
+        for (installed, status) in [(true, Status::Ok), (false, Status::Missing)] {
+            let (lines, calls) = run("ollama/offline-check", installed, false);
+            assert_eq!(calls, 0);
+            let names: Vec<_> = lines.iter().map(|item| item.name).collect();
+            assert_eq!(
+                names,
+                ["model", "model_key", "agent_runtime", "local_model", "cloud_voice"]
             );
-            assert_eq!(calls, expected);
-            assert_eq!(rows.len(), if ping { 5 } else { 4 });
-            assert_eq!(rows[2].status, if verified { Status::Ok } else { Status::Missing });
-            assert!(!rows[2].text.contains("not tested"));
-            assert_eq!(rows[3].status, Status::Warn);
-            if verified {
-                assert!(!rows[3].text.contains("full runtime check"));
-            }
-            assert_eq!(super::super::json_report(&rows).1, verified);
+            assert_eq!(lines[2].status, status);
+            assert_eq!(super::super::json_report(&lines).1, installed);
+            assert_eq!(super::super::report(&lines, false).1, installed);
         }
-    }
-
-    #[test]
-    fn packaged_native_check_requires_opt_in_and_excludes_checkouts() {
-        let tmp = tempfile::tempdir().unwrap();
-        for value in [None, Some("0"), Some("yes"), Some("")] {
-            assert!(!selected(tmp.path(), value.map(OsStr::new)));
-        }
-        assert!(selected(tmp.path(), Some(OsStr::new("1"))));
-        std::fs::create_dir(tmp.path().join(".venv")).unwrap();
-        assert!(!selected(tmp.path(), Some(OsStr::new("1"))));
-    }
-
-    #[test]
-    fn native_report_preserves_names_and_distinguishes_files_from_imports() {
-        let (lines, calls) = run("ollama/offline-check", true, false);
-        assert_eq!(calls, 0);
-        let names: Vec<_> = lines.iter().map(|item| item.name).collect();
-        assert_eq!(names, ["model", "model_key", "agent_runtime", "local_model"]);
-        assert_eq!(lines[2].status, Status::Warn);
-        assert!(lines[2].text.contains("imports were not tested"));
-        assert!(super::super::json_report(&lines).1);
-        assert!(super::super::report(&lines, false).1);
     }
 
     #[test]

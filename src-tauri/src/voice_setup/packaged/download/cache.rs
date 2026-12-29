@@ -60,8 +60,8 @@ pub(super) fn lock(layout: &Layout) -> Result<Vec<File>, String> {
     if reparse(&metadata) || !metadata.is_file() {
         return Err(UNSAFE.into());
     }
-    // The whole-file Windows lock overlaps the old Python worker's first-byte
-    // lock, even on an empty file. Closing the handle releases it on all exits.
+    // The lock covers the whole file, so also the first byte, which an older
+    // version of Vayun locks, even on an empty file. Closing the handle releases it on all exits.
     file.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => BUSY,
         TryLockError::Error(_) => DISK,

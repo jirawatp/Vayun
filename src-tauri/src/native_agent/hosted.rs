@@ -50,6 +50,7 @@ pub(crate) enum Mode {
 }
 
 impl Mode {
+    #[cfg(any(test, windows))]
     pub(crate) fn parse(mode: &str) -> Option<Self> {
         match mode {
             "act" => Some(Self::Act),
@@ -67,6 +68,7 @@ impl Mode {
         }
     }
 
+    #[cfg(any(test, windows))]
     pub(crate) fn flag(self) -> Option<&'static str> {
         match self {
             Self::Act => None,
@@ -209,6 +211,7 @@ fn with(mut launch: Invocation, flag: &str) -> Invocation {
 const BAD_ADDRESS: &str = "--refuse=address";
 
 /// A server of the person's own whose address cannot be used. This worker only says so and ends.
+#[cfg(any(test, windows))]
 pub(crate) fn bad_address() -> Invocation {
     let mut launch = super::unavailable();
     launch.args.push(BAD_ADDRESS.into());

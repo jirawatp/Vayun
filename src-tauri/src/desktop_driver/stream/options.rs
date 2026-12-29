@@ -138,11 +138,7 @@ mod tests {
         assert_eq!(options.area().size(), Some([91, 51]));
 
         let short = parse(&line[..6].iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
-        assert_eq!(
-            (short.fps, short.target.slots),
-            (60, 3),
-            "the defaults of the C# program"
-        );
+        assert_eq!((short.fps, short.target.slots), (60, 3), "the defaults");
     }
 
     #[test]
@@ -159,7 +155,7 @@ mod tests {
             &["--fps", "30"][..],
             &["--fps"],
             &["--cursor"],
-            // Options of the C# program this one does not have.
+            // Nothing but the four options above.
             &["--scale", "1"],
             &["--window", "41"],
             &["--synthetic", "9x9"],

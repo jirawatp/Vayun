@@ -317,7 +317,7 @@ fn a_question_for_a_covered_control_names_the_effect_and_no_pointer() {
     ] {
         let covered = background_drive::directed(&launch);
         let mut f = Fixture::new(launch);
-        let mut desktop = Desktop::new(std::path::Path::new("absent"));
+        let mut desktop = Desktop::new();
         desktop.script = Some(Script {
             control,
             ..Script::default()

@@ -108,7 +108,7 @@ impl<F: Fn(String)> Engine<F> {
     // failure is told by the step that needs it.
     fn warm_up(&mut self, task: &Task, cancelled: &Arc<AtomicBool>) {
         if task.mode == "act" && self.desktop.is_none() && !self.background_planner() {
-            self.desktop = (self.warm)(&self.invocation.cwd, self.door, cancelled);
+            self.desktop = (self.warm)(self.door, cancelled);
         }
     }
 

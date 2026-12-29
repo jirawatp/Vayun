@@ -46,7 +46,8 @@ use windows_sys::Win32::{
     },
 };
 
-/// The one argument of the driver process.
+/// The one argument of the driver process. The package check looks for this
+/// text in the finished program: only a program with its own driver has it.
 pub(crate) const DRIVER: &str = "--desktop-driver";
 
 const REFUSED: i32 = 2;

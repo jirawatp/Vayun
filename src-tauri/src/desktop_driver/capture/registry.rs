@@ -33,7 +33,7 @@ impl Geometry {
             ));
         }
         let scale = (f64::from(max) / f64::from(width.max(height))).min(1.0);
-        // Half to even, as the C# driver rounds.
+        // Half to even. The same rule everywhere keeps the size of a picture stable.
         let side = |native: u32| ((f64::from(native) * scale).round_ties_even() as u32).max(1);
         Ok(Self {
             origin,

@@ -348,7 +348,6 @@ fn a_picture_brings_the_controls_and_both_kinds_of_click_work() {
 }
 
 /// `VAYUN_TASK_POLICY` names accessibility text. Text from the picture is something else.
-#[cfg(windows)]
 #[test]
 fn a_task_policy_gets_the_controls_that_the_app_reports_or_nothing() {
     let Some(mut scene) = Scene::planted(false, 1) else {
@@ -358,7 +357,7 @@ fn a_task_policy_gets_the_controls_that_the_app_reports_or_nothing() {
     let read = json!({"version":1,"kind":"read","app":app,"view":"tree"});
     let mut look = |door| {
         scene.again(|scene| {
-            let mut fresh = Desktop::with_door(Path::new("not used"), door);
+            let mut fresh = Desktop::with_door(door);
             fresh.controls_only(&app, &read, &scene.cancel)
         })
     };

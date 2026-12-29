@@ -1,5 +1,6 @@
-//! Owns the bridge process: starts it when the app opens or on the first command, restarts it after it dies,
-//! and reports a task the dead process left unfinished.
+//! Owns the worker of a task: chooses and starts it for a request, replaces it when the choice changes, and reports
+//! a task that a dead worker left unfinished. On macOS and Linux what no selector takes goes to the Python bridge,
+//! which starts with the app or the first command. Windows has no such process: there the request is refused.
 
 #[cfg(all(test, windows))]
 pub(crate) mod demo_bench;
@@ -25,33 +26,24 @@ pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 const VOICE_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Voice stopped with the agent. Turn Cloud voice on again."}"#;
 pub type ExitHook = Arc<dyn Fn() + Send + Sync>;
 /// The worker for a task, or why there is none: a short text for the person
-/// that names the setting in the way. It holds nothing of the request.
+/// that names the setting in the way. It holds nothing of the request. On
+/// macOS and Linux the bridge takes a request without one, so nobody sees it.
 pub(crate) type Route = Result<Invocation, &'static str>;
-type DriveRoute = dyn Fn(DriveCall) -> Route + Send + Sync;
+type DriveRoute = dyn Fn(bool) -> Route + Send + Sync;
 type Handoff = dyn Fn(&serde_json::Value) -> Route + Send + Sync;
 type OverlayRoute = dyn Fn(&serde_json::Value, Option<&str>) -> Route + Send + Sync;
 #[cfg(windows)]
 const NOT_CONTINUED: &str =
     "This task cannot go on: the model, the mode or a setting changed since. Dismiss it, then send a new request.";
-#[cfg(any(test, not(windows)))]
-const NO_WORKER: &str =
-    "No worker in this Windows build takes this request. Check the model and mode in Settings, then send it again.";
-
-/// What only the Agent knows of a Drive request. No command field sets it.
-#[derive(Clone, Copy)]
-pub(crate) struct DriveCall {
-    /// An admitted MCP request that asks for no early, background or steered run.
-    pub(crate) plain: bool,
-    /// Cloud voice is on or starting. Without the bridge it ends before the
-    /// task, so there it chooses nothing.
-    #[cfg_attr(windows, allow(dead_code))]
-    pub(crate) live: bool,
-}
+#[cfg(test)]
+const NO_WORKER: &str = "Nothing here takes this request. Check the model and mode in Settings, then send it again.";
 
 /// Never reuse a Drive worker for Handoff. A native worker owns its launch
 /// configuration, including its model and address. Do not retain process keys.
 #[derive(PartialEq, Eq)]
 enum Worker {
+    /// The Python bridge.
+    #[cfg(not(windows))]
     Process,
     Drive(Invocation),
     Handoff(Invocation),
@@ -79,7 +71,25 @@ fn silent_handoff(worker: &Worker) -> Option<&'static str> {
     }
 }
 
+/// Who runs what no selector took: the bridge, or nobody on Windows.
+fn unrouted() -> Option<Worker> {
+    #[cfg(not(windows))]
+    let other = Some(Worker::Process);
+    #[cfg(windows)]
+    let other = None;
+    other
+}
+
+/// Whether there is a worker and it is of this kind.
+fn is(worker: &Option<Worker>, kind: fn(&Worker) -> bool) -> bool {
+    worker.as_ref().is_some_and(kind)
+}
+
 impl Worker {
+    fn local(&self) -> bool {
+        matches!(self, Self::UiLocal(_))
+    }
+
     #[cfg(windows)]
     fn cloud_bar(&self) -> bool {
         matches!(self, Self::UiLocal(config) if {
@@ -222,6 +232,7 @@ struct Running {
     worker: Worker,
     alive: Arc<AtomicBool>,
     /// Whether cloud voice was turned on in this process, so that it can hear a sentence to its end.
+    #[cfg(not(windows))]
     listens: bool,
 }
 
@@ -230,8 +241,13 @@ impl Running {
         self.alive.load(Ordering::SeqCst)
     }
 
+    /// On Windows a conversation has its own slot, never a task's worker.
     fn hears(&self) -> bool {
-        self.listens && self.is_up()
+        #[cfg(not(windows))]
+        let listens = self.listens;
+        #[cfg(windows)]
+        let listens = false;
+        listens && self.is_up()
     }
 }
 
@@ -277,7 +293,9 @@ pub(crate) fn cloud_mode(line: &str) -> Option<(&'static str, bool)> {
 pub struct Agent {
     note_policy: crate::native_agent::NotePolicy,
     captures: Option<crate::native_agent::CaptureSource>,
-    invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
+    /// How to start the Python bridge.
+    #[cfg(not(windows))]
+    bridge: Option<Box<dyn Fn() -> Invocation + Send + Sync>>,
     drive: Option<Box<DriveRoute>>,
     handoff: Option<Box<Handoff>>,
     overlay: Option<Box<OverlayRoute>>,
@@ -290,18 +308,20 @@ pub struct Agent {
     /// do with the microphone.
     #[cfg(windows)]
     voice: voice_slot::Slot,
-    /// Which bridge process is the current one; lines and exits from a replaced one are ignored.
+    /// Which worker is the current one; lines and exits from a replaced one are ignored.
     generation: Arc<AtomicU64>,
-    /// Set when the bridge must be replaced once the task it is running is over.
+    /// Set when the worker must be replaced once the task it is running is over.
     stale: AtomicBool,
-    /// Called when the current bridge process exits or its output closes, after any failure it left is sent.
+    /// Called when the current worker exits or its output closes, after any failure it left is sent.
     exit_hook: Arc<Mutex<Option<ExitHook>>>,
 }
 
 impl Agent {
-    pub fn new(invocation: impl Fn() -> Invocation + Send + Sync + 'static, sink: Sink) -> Self {
+    /// An agent without a worker. The selectors name one for each request.
+    pub fn new(sink: Sink) -> Self {
         Self {
-            invocation: Box::new(invocation),
+            #[cfg(not(windows))]
+            bridge: None,
             note_policy: Arc::new(|_| false),
             captures: None,
             drive: None,
@@ -320,29 +340,35 @@ impl Agent {
         }
     }
 
-    pub(crate) fn has_drive_selector(&self) -> bool {
-        self.drive.is_some()
+    /// Whatever no selector takes runs in the process that `invocation` names.
+    #[cfg(not(windows))]
+    pub fn with_bridge(mut self, invocation: impl Fn() -> Invocation + Send + Sync + 'static) -> Self {
+        self.bridge = Some(Box::new(invocation));
+        self
     }
 
-    /// The selector may treat saved early speech as idle only for an admitted,
-    /// ordinary MCP request. This fact cannot be supplied by a command field.
-    #[cfg(any(test, not(windows)))]
+    /// The selector is told whether this is an admitted, ordinary MCP request.
+    /// This fact cannot be supplied by a command field.
+    #[cfg(test)]
     pub(crate) fn with_drive(self, route: impl Fn(bool) -> Option<Invocation> + Send + Sync + 'static) -> Self {
-        self.with_drive_route(move |call| route(call.plain && !call.live).ok_or(NO_WORKER))
+        self.with_drive_route(move |plain| route(plain).ok_or(NO_WORKER))
     }
 
-    /// As `with_drive`, and says why there is no worker. A build without the
-    /// bridge has nothing else to give the task to, so it tells the person.
-    pub(crate) fn with_drive_route(mut self, route: impl Fn(DriveCall) -> Route + Send + Sync + 'static) -> Self {
+    /// As `with_drive`, and says why there is no worker. Windows has nothing
+    /// else to give the task to, so it tells the person.
+    #[cfg(any(test, windows))]
+    pub(crate) fn with_drive_route(mut self, route: impl Fn(bool) -> Route + Send + Sync + 'static) -> Self {
         self.drive = Some(Box::new(route));
         self
     }
 
+    #[cfg(any(test, windows))]
     pub(crate) fn with_capture_source(mut self, source: crate::native_agent::CaptureSource) -> Self {
         self.captures = Some(source);
         self
     }
 
+    #[cfg(any(test, windows))]
     pub(crate) fn with_note_policy(
         mut self,
         check: impl Fn(&serde_json::Value) -> bool + Send + Sync + 'static,
@@ -351,7 +377,7 @@ impl Agent {
         self
     }
 
-    #[cfg(any(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn with_overlay(
         self,
         route: impl Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync + 'static,
@@ -359,6 +385,7 @@ impl Agent {
         self.with_overlay_route(move |command, mode| route(command, mode).ok_or(NO_WORKER))
     }
 
+    #[cfg(any(test, windows))]
     pub(crate) fn with_overlay_route(
         mut self,
         route: impl Fn(&serde_json::Value, Option<&str>) -> Route + Send + Sync + 'static,
@@ -367,7 +394,7 @@ impl Agent {
         self
     }
 
-    #[cfg(any(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn with_handoff(
         self,
         route: impl Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync + 'static,
@@ -375,6 +402,7 @@ impl Agent {
         self.with_handoff_route(move |command| route(command).ok_or(NO_WORKER))
     }
 
+    #[cfg(any(test, windows))]
     pub(crate) fn with_handoff_route(
         mut self,
         route: impl Fn(&serde_json::Value) -> Route + Send + Sync + 'static,
@@ -383,7 +411,7 @@ impl Agent {
         self
     }
 
-    /// Calls `hook` each time the current bridge process exits or closes its output.
+    /// Calls `hook` each time the current worker exits or closes its output.
     pub fn on_exit(&self, hook: ExitHook) {
         *self.exit_hook.lock().unwrap() = Some(hook);
     }
@@ -465,7 +493,7 @@ impl Agent {
                 return;
             }
         }
-        // Settle a late change to a text-only turn here. A voice bridge that
+        // Settle a late change to a text-only turn here. A conversation that
         // started since must not read it. The bar can still steer its own run.
         let text_follow_up = kind == "follow_up" && admission.text_follow_up(&command);
         if text_follow_up && command["steer"] == true && (idle || remote || admission.stop_sent) {
@@ -485,15 +513,17 @@ impl Agent {
         }
         // A change typed during a run can arrive after its terminal event.
         // It must never select or start a worker, or consume a later set_mode.
-        // Let an existing voice bridge settle its pending spoken instruction.
         if idle && kind == "follow_up" && command["steer"] == true {
-            let mut running = self.running.lock().unwrap();
-            if let Some(voice) = running.as_mut().filter(|r| r.hears() && r.worker == Worker::Process) {
-                if voice.backend.send(line).is_ok() {
-                    return;
+            // Let an existing voice bridge settle its pending spoken instruction.
+            #[cfg(not(windows))]
+            {
+                let mut running = self.running.lock().unwrap();
+                if let Some(voice) = running.as_mut().filter(|r| r.hears() && r.worker == Worker::Process) {
+                    if voice.backend.send(line).is_ok() {
+                        return;
+                    }
                 }
             }
-            drop(running);
             drop(admission);
             if let Some(task) = command["task"].as_str() {
                 self.report(
@@ -507,7 +537,7 @@ impl Agent {
                 deferred_mode(&command).filter(|_| !remote && text_turn::foreground_mode(line).is_some());
             return;
         }
-        if idle && self.handoff.is_some() && kind == "set_mode" {
+        if idle && (cfg!(windows) || self.handoff.is_some()) && kind == "set_mode" {
             #[cfg(windows)]
             if admission.cloud_turn != CloudTurn::Other && (remote || cloud_mode(line).is_none()) {
                 admission.pending_mode = None;
@@ -520,7 +550,7 @@ impl Agent {
             if kind != "follow_up" {
                 admission.pending_mode = None;
             } else if admission.pending_mode.is_none() {
-                // The process bridge defaults to Act. An old or malformed
+                // A request without a mode means Act. An old or malformed
                 // client must never promote a preview by omitting its mode.
                 drop(admission);
                 if let Some(task) = command["task"].as_str() {
@@ -549,7 +579,7 @@ impl Agent {
         }
         // Closing an overlay can send voice-off before anything has run. Reply
         // exactly as an uninitialized voice session would, without starting one.
-        // A running bridge must handle its own voice teardown and usage totals.
+        // A running worker must handle its own voice teardown and usage totals.
         if command["type"] == "set_live_voice"
             && command["on"] == false
             && idle
@@ -566,6 +596,7 @@ impl Agent {
         let replacing = idle && self.stale.swap(false, Ordering::SeqCst);
         // Replacing a stale worker clears pending voice state. It must
         // not make a Drive or Dry request during voice startup look silent.
+        #[cfg(not(windows))]
         let was_live = replacing && self.deaf_voice();
         if replacing {
             self.replace(opening);
@@ -578,8 +609,7 @@ impl Agent {
                     && ["early", "background", "steer"]
                         .iter()
                         .all(|key| command.get(*key).is_none_or(|v| v == false));
-                let live = was_live || self.deaf_voice();
-                select(DriveCall { plain, live }).map(Worker::Drive)
+                select(plain).map(Worker::Drive)
             }),
             "start" | "follow_up" if route && !remote && command["dir"] == "command" => {
                 self.overlay.as_ref().map(|select| {
@@ -627,23 +657,26 @@ impl Agent {
             Some(Err(reason)) => Some(*reason),
             _ => None,
         };
-        let mut worker = picked.and_then(Result::ok).unwrap_or(Worker::Process);
+        let mut worker = picked.and_then(Result::ok).or_else(unrouted);
         // The selector sees only current voice state. A deferred restart
         // can clear a pending request just before selection. Never share an
         // admitted remote request with a different backend after that race.
         #[cfg(windows)]
-        let floor = if route { self.floor(&worker) } else { voice_slot::Floor::Free };
+        let floor = if route { self.floor(worker.as_ref()) } else { voice_slot::Floor::Free };
         #[cfg(windows)]
         let talking = match &floor {
             voice_slot::Floor::Refuse(reason) => Some(*reason),
             _ => None,
         };
         #[cfg(not(windows))]
-        let talking = silent_handoff(&worker).filter(|_| was_live || self.duplex.requested_or_active());
+        let talking = worker
+            .as_ref()
+            .and_then(silent_handoff)
+            .filter(|_| was_live || self.duplex.requested_or_active());
         if let Some(reason) = talking {
             // The bar can still show a refused text request. Its follow-up
-            // must not give that text to the voice bridge.
-            admission.text_seen |= worker.text_handoff();
+            // must not give that text to a conversation.
+            admission.text_seen |= is(&worker, Worker::text_handoff);
             drop(admission);
             if let Some(task) = command["task"].as_str() {
                 self.report(
@@ -657,30 +690,31 @@ impl Agent {
         // A local transcript can use the text-only planner solely while
         // voice is idle. Recheck after selection, including the state lost
         // to a deferred restart. The prior dry task guard below still
-        // prevents a recap from spilling into another worker. A build without
-        // the bridge ends the conversation further down instead.
+        // prevents a recap from spilling into another worker. On Windows the
+        // conversation ends further down instead.
         #[cfg(windows)]
-        let carried = idle && kind == "follow_up" && !remote && self.carries(&worker, line, other.is_none());
+        let carried = idle
+            && kind == "follow_up"
+            && !remote
+            && worker
+                .as_ref()
+                .is_some_and(|worker| self.carries(worker, line, other.is_none()));
         #[cfg(not(windows))]
         let carried = false;
         #[cfg(windows)]
-        let cloud_follow_up =
-            idle && !carried && kind == "follow_up" && (admission.cloud_turn != CloudTurn::Other || worker.cloud_bar());
+        let cloud_follow_up = idle
+            && !carried
+            && kind == "follow_up"
+            && (admission.cloud_turn != CloudTurn::Other || is(&worker, Worker::cloud_bar));
         #[cfg(not(windows))]
         let cloud_follow_up = false;
         #[cfg(not(windows))]
         {
-            let silent_bar = matches!(&worker, Worker::UiLocal(config)
+            let silent_bar = matches!(&worker, Some(Worker::UiLocal(config))
                 if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config)
                     || crate::native_agent::private_bar::requested(config) || crate::native_agent::classic::requested(config));
-            // The compatibility build keeps a new request made during voice on
-            // the voice bridge. A follow-up to a text turn is refused below.
-            #[cfg(windows)]
-            let silent_bar = silent_bar
-                || (kind == "start"
-                    && matches!(TextTurn::of(&worker, command["mode"].as_str().unwrap_or("")), TextTurn::Bar(_)));
-            if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
-                worker = Worker::Process;
+            if (is(&worker, Worker::local_dry) || silent_bar) && (was_live || self.duplex.requested_or_active()) {
+                worker = unrouted();
             }
         }
         // Local recap is a continuation of an eligible overlay request.
@@ -688,7 +722,7 @@ impl Agent {
         // its existing routing. No data crosses from such a turn to this planner.
         if kind == "follow_up"
             && !carried
-            && matches!(worker, Worker::UiLocal(_))
+            && is(&worker, Worker::local)
             && (command["task"].as_str().is_none()
                 || other.is_some()
                 || !self
@@ -696,9 +730,9 @@ impl Agent {
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .is_some_and(|active| active.is_up() && active.worker == worker))
+                    .is_some_and(|active| active.is_up() && Some(&active.worker) == worker.as_ref()))
         {
-            worker = Worker::Process;
+            worker = unrouted();
         }
         // A recap can only return to the exact live local worker that owns
         // the prior turn. Its session independently verifies the done event
@@ -708,9 +742,9 @@ impl Agent {
             || admission.cloud_turn != CloudTurn::Bar
             || !admission.local_overlay
             || admission.stop_sent
-            || !worker.cloud_bar()
+            || !is(&worker, Worker::cloud_bar)
             || admission.pending_mode.as_deref().and_then(cloud_mode)
-                .is_none_or(|(_, background)| background && !worker.background_bar())
+                .is_none_or(|(_, background)| background && !is(&worker, Worker::background_bar))
             || crate::mcp_native::parse_json(line.as_bytes()).is_none())
         {
             admission.pending_mode = None;
@@ -728,12 +762,14 @@ impl Agent {
         // passes goes to the worker that is up now, or fails. While a run is
         // active, only its own steering gets here and it needs no new turn.
         let text_follow_up = idle && text_follow_up && !carried;
-        let live = cfg!(not(windows))
-            && (was_live || self.duplex.requested_or_active());
+        #[cfg(not(windows))]
+        let live = was_live || self.duplex.requested_or_active();
+        #[cfg(windows)]
+        let live = false;
         if text_follow_up
             && (remote
                 || live
-                || !admission.continues_text(&command, line, &worker))
+                || !admission.continues_text(&command, line, worker.as_ref()))
         {
             admission.pending_mode = None;
             drop(admission);
@@ -748,7 +784,7 @@ impl Agent {
         }
         // A stopped overlay can reappear under a new task id. A declined
         // request must never be handed to a process as follow-up context.
-        if idle && kind == "follow_up" && admission.local_dry && !worker.local_dry() && !carried {
+        if idle && kind == "follow_up" && admission.local_dry && !is(&worker, Worker::local_dry) && !carried {
             admission.pending_mode = None;
             drop(admission);
             if let Some(task) = command["task"].as_str() {
@@ -760,7 +796,7 @@ impl Agent {
             }
             return;
         }
-        if !remote && matches!(&worker, Worker::Drive(config) if {
+        if !remote && matches!(&worker, Some(Worker::Drive(config)) if {
             let config = kind_of(config);
             crate::native_agent::private_drive::requested(&config)
                 || crate::native_agent::background_drive::requested(&config)
@@ -775,25 +811,15 @@ impl Agent {
             }
             return;
         }
-        // With a selector for its sender, a task never goes to a worker that
-        // the selector did not name.
+        // A task never goes to a worker that the selector for its sender did
+        // not name.
         #[cfg(windows)]
-        if route && worker == Worker::Process {
-            let selects = match kind {
-                "drive" => self.drive.is_some(),
-                _ if remote => self.handoff.is_some(),
-                _ => self.overlay.is_some(),
-            };
-            if selects && early {
-                return self.take_back(admission, line);
-            }
-            if selects {
-                return self.refuse(admission, &command, unavailable.unwrap_or(NOT_CONTINUED));
-            }
+        if route && worker.is_none() && !early {
+            return self.refuse(admission, &command, unavailable.unwrap_or(NOT_CONTINUED));
         }
         // A script has nothing to get ready.
         #[cfg(windows)]
-        if early && !matches!(worker, Worker::UiLocal(_)) {
+        if early && !is(&worker, Worker::local) {
             return self.take_back(admission, line);
         }
         #[cfg(windows)]
@@ -806,7 +832,7 @@ impl Agent {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_some_and(|r| r.worker != worker)
+                .is_some_and(|r| Some(&r.worker) != worker.as_ref())
         {
             self.replace(opening);
         }
@@ -814,17 +840,17 @@ impl Agent {
             #[cfg(windows)]
             {
                 admission.local_turn = admission.local_turn.wrapping_add(1);
-                admission.cloud_turn = if !remote && worker.cloud_bar() { CloudTurn::Bar } else { CloudTurn::Other };
+                admission.cloud_turn = if !remote && is(&worker, Worker::cloud_bar) { CloudTurn::Bar } else { CloudTurn::Other };
             }
             admission.task = command["task"].as_str().map(str::to_owned);
             admission.stop_sent = false;
             admission.drive = kind == "drive";
-            admission.local_overlay = matches!(&worker, Worker::UiLocal(_));
+            admission.local_overlay = is(&worker, Worker::local);
             // Only an identical UiLocal worker can continue a Dry request.
             // A Handoff turn has no local recap owner.
-            admission.local_dry = worker.local_dry() || worker.dry_handoff();
+            admission.local_dry = is(&worker, Worker::local_dry) || is(&worker, Worker::dry_handoff);
             let mode = admission.pending_mode.take().filter(|_| kind == "follow_up");
-            admission.bind_text(&worker, &command, mode.as_deref());
+            admission.bind_text(worker.as_ref(), &command, mode.as_deref());
             mode
         } else {
             None
@@ -838,14 +864,14 @@ impl Agent {
                 drop(admission);
                 return self.fail("The agent stopped unexpectedly");
             }
-            if !route && self.handoff.is_some() {
+            if !route && (cfg!(windows) || self.handoff.is_some()) {
                 return;
             }
         }
         // A script does the same in the background, and its session takes no
         // such flag, neither on a request nor on the mode before a follow-up.
         #[cfg(windows)]
-        let (shown, mode) = if matches!(worker, Worker::UiDemo(_)) {
+        let (shown, mode) = if matches!(worker, Some(Worker::UiDemo(_))) {
             (without_background(line), mode.map(|mode| without_background(&mode).unwrap_or(mode)))
         } else {
             (None, mode)
@@ -855,10 +881,10 @@ impl Agent {
         let isolated;
         let line = if remote
             && starts
-            && (worker.visual_handoff()
-                || worker.dry_handoff()
-                || worker.text_handoff()
-                || worker.hosted_handoff())
+            && (is(&worker, Worker::visual_handoff)
+                || is(&worker, Worker::dry_handoff)
+                || is(&worker, Worker::text_handoff)
+                || is(&worker, Worker::hosted_handoff))
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);
@@ -886,13 +912,14 @@ impl Agent {
         };
         self.tracker.lock().unwrap().sent(line);
         drop(admission);
-        // Only the bridge that heard a sentence's first words gets the rest of it.
+        // Only the worker that heard a sentence's first words gets the rest of it.
         if command["early"] == true && !running.as_ref().is_some_and(Running::hears) {
             drop(running);
             return self.withdraw();
         }
-        if idle && !cloud_follow_up && !text_follow_up && (route || self.handoff.is_none()) {
-            if let Err(error) = self.ensure_running(&mut running, worker, || (self.invocation)()) {
+        let new = worker.filter(|_| idle && !cloud_follow_up && !text_follow_up && (route || self.handoff.is_none()));
+        if let Some(worker) = new {
+            if let Err(error) = self.ensure_running(&mut running, worker) {
                 drop(running);
                 if opening && self.duplex.stop() {
                     (self.sink)(VOICE_LOST.to_owned());
@@ -901,7 +928,10 @@ impl Agent {
             }
         }
         if let Some(started) = running.as_mut() {
-            started.listens |= opening;
+            #[cfg(not(windows))]
+            {
+                started.listens |= opening;
+            }
             let send_mode = mode.as_deref().map_or(Ok(()), |mode| started.backend.send(mode));
             if let Err(error) = send_mode.and_then(|()| started.backend.send(line)) {
                 drop(running);
@@ -915,13 +945,14 @@ impl Agent {
 
     /// Starts the bridge if none runs and `ready` accepts how, so that it is up before the first command. A failure
     /// is only logged: the next command tries again and reports it.
+    #[cfg(not(windows))]
     pub fn start(&self, ready: impl FnOnce(&Invocation) -> bool) {
-        if self.is_busy() {
+        let Some(bridge) = self.bridge.as_ref().filter(|_| !self.is_busy()) else {
             return;
-        }
+        };
         // Finding the key may take seconds, so it is done before the lock that saving the settings waits for.
         let generation = self.generation.load(Ordering::SeqCst);
-        let invocation = (self.invocation)();
+        let invocation = bridge();
         if !ready(&invocation) {
             return;
         }
@@ -930,7 +961,12 @@ impl Agent {
         if self.generation.load(Ordering::SeqCst) != generation || self.is_busy() {
             return; // started or replaced meanwhile: this invocation may have old settings
         }
-        if let Err(error) = self.ensure_running(&mut running, Worker::Process, || invocation) {
+        if running.as_ref().is_some_and(Running::is_up) {
+            return;
+        }
+        *running = None;
+        let started = self.spawn(Worker::Process, Some(invocation));
+        if let Err(error) = started.map(|worker| *running = Some(worker)) {
             diagnostic!("Vayun: couldn't start the agent early: {error}");
         }
     }
@@ -949,21 +985,24 @@ impl Agent {
                     .is_some_and(|command| crate::native_agent::conversation::remembers(config, &command)))
     }
 
-    fn ensure_running(
-        &self,
-        running: &mut Option<Running>,
-        worker: Worker,
-        invocation: impl FnOnce() -> Invocation,
-    ) -> std::io::Result<()> {
+    fn ensure_running(&self, running: &mut Option<Running>, worker: Worker) -> std::io::Result<()> {
         if !running.as_ref().is_some_and(Running::is_up) {
             *running = None;
-            *running = Some(self.spawn(worker, invocation)?);
+            #[cfg(not(windows))]
+            let bridge = self
+                .bridge
+                .as_ref()
+                .filter(|_| worker == Worker::Process)
+                .map(|bridge| bridge());
+            #[cfg(windows)]
+            let bridge = None;
+            *running = Some(self.spawn(worker, bridge)?);
         }
         Ok(())
     }
 
-    /// Gives a line to the bridge that runs now, if one does; starts none. For news the core alone has, such as
-    /// Private mode being chosen while a task keeps the old bridge.
+    /// Gives a line to the worker that runs now, if one does; starts none. For news the core alone has, such as
+    /// Private mode being chosen while a task keeps the old worker.
     pub fn tell_if_running(&self, line: &str) -> std::io::Result<()> {
         #[cfg(windows)]
         self.tell_voice(line);
@@ -971,14 +1010,14 @@ impl Agent {
         if let Some(started) = running.as_mut().filter(|r| r.is_up()) {
             return started.backend.send(line);
         }
-        // A future bridge reads the saved settings at startup. A busy one must receive them now.
+        // A future worker reads the saved settings at startup. A busy one must receive them now.
         if self.is_busy() {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         Ok(())
     }
 
-    /// True while a task the bridge was given has not ended.
+    /// True while a task the worker was given has not ended.
     pub fn is_busy(&self) -> bool {
         self.tracker.lock().unwrap().is_busy()
     }
@@ -999,8 +1038,8 @@ impl Agent {
         self.cancel_worker(Revoke::Planners)
     }
 
-    /// A scope change must also revoke the running Drive when the old
-    /// profile required a child process. Never stop an unrelated task.
+    /// A scope change must also revoke the running Drive, whatever ran it.
+    /// Never stop an unrelated task.
     pub(crate) fn cancel_drive(&self) {
         self.cancel_worker(Revoke::Drive)
     }
@@ -1074,8 +1113,8 @@ impl Agent {
         }
     }
 
-    /// Ends the bridge so that the next task uses new settings, for example a new model.
-    /// A task that is running is left to finish on the bridge it started on.
+    /// Ends the worker so that the next task uses new settings, for example a new model.
+    /// A task that is running is left to finish on the worker it started on.
     pub fn restart(&self) {
         let _admission = self.admission.lock().unwrap();
         if self.is_busy() {
@@ -1087,19 +1126,21 @@ impl Agent {
 
     fn replace(&self, opening: bool) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        // Keep a pending click for the new process. Never re-arm a request revoked by close or Private.
+        // On Windows a conversation has its own slot and goes on with the next worker.
         #[cfg(not(windows))]
-        let lost = if opening {
-            self.duplex.stop_device()
-        } else {
-            self.duplex.stop()
-        };
-        // A conversation has its own slot and goes on with the next worker.
-        #[cfg(windows)]
-        let (_, lost) = (opening, false);
-        if lost {
-            (self.sink)(VOICE_LOST.to_owned());
+        {
+            // Keep a pending click for the new process. Never re-arm a request revoked by close or Private.
+            let lost = if opening {
+                self.duplex.stop_device()
+            } else {
+                self.duplex.stop()
+            };
+            if lost {
+                (self.sink)(VOICE_LOST.to_owned());
+            }
         }
+        #[cfg(windows)]
+        let _ = opening;
         self.stale.store(false, Ordering::SeqCst);
         #[cfg(windows)]
         self.voice.seat.lock().unwrap().no_worker();
@@ -1172,13 +1213,14 @@ impl Agent {
         Box::new(backend)
     }
 
-    fn spawn(&self, worker: Worker, process: impl FnOnce() -> Invocation) -> std::io::Result<Running> {
-        let fallback;
+    /// Every worker but the bridge brings its own settings, and no others can
+    /// be given to it. `bridge` is for that one alone.
+    fn spawn(&self, worker: Worker, bridge: Option<Invocation>) -> std::io::Result<Running> {
+        #[cfg(windows)]
+        let _ = bridge;
         let invocation = match &worker {
-            Worker::Process => {
-                fallback = process();
-                &fallback
-            }
+            #[cfg(not(windows))]
+            Worker::Process => bridge.as_ref().ok_or(std::io::ErrorKind::Unsupported)?,
             Worker::Drive(config) | Worker::Handoff(config) | Worker::UiDemo(config) | Worker::UiLocal(config) => {
                 config
             }
@@ -1187,8 +1229,8 @@ impl Agent {
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let current = self.generation.clone();
         let (sink, tracker) = (self.sink.clone(), self.tracker.clone());
-        // The microphone writes to the bridge that opened it. Without the
-        // bridge only the voice slot has one.
+        // The microphone writes to the bridge that opened it. On Windows only
+        // the voice slot has one.
         #[cfg(not(windows))]
         let running = Arc::downgrade(&self.running);
         #[cfg(not(windows))]
@@ -1317,25 +1359,23 @@ impl Agent {
             }
             #[cfg(windows)]
             {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "This Windows build has no external task worker.",
-                ));
+                return Err(std::io::ErrorKind::Unsupported.into());
             }
         };
         Ok(Running {
             backend,
             worker,
             alive,
+            #[cfg(not(windows))]
             listens: false,
         })
     }
 }
 
-/// Windows releases and native-only development builds stay in their own folder.
-/// A missing installation should point to the missing runtime, not a different interpreter.
+/// The folder with what comes beside the program: on macOS and Linux the bridge and its runtime, in a checkout too.
+/// On Windows the provider list and the speech files, and always the folder of the installation: the libraries that
+/// load from it must not come from anywhere else.
 pub fn bridge_dir(resources: Option<PathBuf>) -> PathBuf {
-    // A packaged native worker loads code only from the packaged directory.
     #[cfg(not(windows))]
     if let Ok(dir) = std::env::var("VAYUN_BRIDGE_DIR") {
         return PathBuf::from(dir);
@@ -1356,10 +1396,8 @@ pub fn bridge_dir(resources: Option<PathBuf>) -> PathBuf {
 }
 
 /// The path without Windows' `\\?\` prefix, which the app's resource folder comes with (Tauri canonicalizes the
-/// executable's path). Every program the bridge starts inherits that prefix through the runtime's own path, and the
-/// computer-use driver, a .NET Framework program, cannot start from such a path ("Illegal characters in path"). Kept
-/// when the plain form would not be a path Windows reads as the same file: not a drive or a share, or MAX_PATH or
-/// longer.
+/// executable's path). Not every library and program that gets a path from here can use one with it. Kept when the
+/// plain form would not be a path Windows reads as the same file: not a drive or a share, or MAX_PATH or longer.
 fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     const MAX_PATH: usize = 260;
     let Some(text) = path.to_str() else { return path };
@@ -1399,7 +1437,7 @@ mod bridge_dir_tests {
     }
 
     #[test]
-    fn the_resource_folder_loses_the_verbatim_prefix_the_driver_cannot_start_from() {
+    fn the_resource_folder_loses_the_verbatim_prefix() {
         let plain = |text: &str| without_verbatim_prefix(PathBuf::from(text));
         assert_eq!(
             plain(r"\\?\C:\Users\me\AppData\Local\Vayun"),
@@ -1441,37 +1479,23 @@ mod bridge_dir_tests {
 
     #[cfg(windows)]
     #[test]
-    fn native_runtime_never_selects_the_checkout_when_resources_are_missing_or_incomplete() {
+    fn windows_never_leaves_its_own_folder_when_resources_are_missing_or_incomplete() {
         let resources = tempfile::tempdir().unwrap();
         let root = resources.path();
         let package = root.join("bridge");
         assert_eq!(bridge_dir(Some(root.to_owned())), package);
         std::fs::create_dir_all(package.join(".venv")).unwrap();
-        std::fs::write(package.join("windows-driver"), b"broken").unwrap();
         assert_eq!(bridge_dir(Some(root.to_owned())), package);
-        let exe = without_verbatim_prefix(std::env::current_exe().unwrap());
-        assert_eq!(bridge_dir(None), exe.with_file_name("bridge"));
-    }
-
-    #[cfg(all(windows, not(debug_assertions)))]
-    #[test]
-    fn a_windows_release_without_a_runtime_stays_in_its_own_folder() {
-        let resources = tempfile::tempdir().unwrap();
-        assert_eq!(
-            bridge_dir(Some(resources.path().to_owned())),
-            resources.path().join("bridge")
-        );
         let exe = without_verbatim_prefix(std::env::current_exe().unwrap());
         assert_eq!(bridge_dir(None), exe.with_file_name("bridge"));
     }
 }
 
 #[test]
-fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
-    let agent = Agent::new(
-        || panic!("unexpected startup"),
-        Arc::new(|_| panic!("unexpected event")),
-    );
+fn a_live_update_never_starts_a_worker_or_succeeds_for_an_unreachable_task() {
+    let agent = Agent::new(Arc::new(|_| panic!("unexpected event")));
+    #[cfg(not(windows))]
+    let agent = agent.with_bridge(|| panic!("unexpected startup"));
     agent.tell_if_running("{}").unwrap();
     agent
         .tracker
@@ -1504,12 +1528,16 @@ mod handoff_tests {
         )
     }
 
-    fn test_agent(fallback: impl Fn() -> Invocation + Send + Sync + 'static) -> (Agent, mpsc::Receiver<Value>) {
+    /// A request that no selector takes must not start a process either.
+    fn test_agent() -> (Agent, mpsc::Receiver<Value>) {
         let (tx, rx) = mpsc::channel();
         let sink = Arc::new(move |line: String| {
             let _ = tx.send(serde_json::from_str(&line).unwrap());
         });
-        (Agent::new(fallback, sink), rx)
+        let agent = Agent::new(sink);
+        #[cfg(not(windows))]
+        let agent = agent.with_bridge(|| panic!("unexpected process"));
+        (agent, rx)
     }
 
     fn start(task: &str) -> String {
@@ -1560,6 +1588,7 @@ mod handoff_tests {
             backend: Box::new(Mailbox(tx)),
             worker,
             alive: Arc::new(AtomicBool::new(true)),
+            #[cfg(not(windows))]
             listens: false,
         });
         agent.admission.lock().unwrap().task = Some("current".into());
@@ -1579,7 +1608,7 @@ mod handoff_tests {
         };
         let on = bar::Provider::OpenAi.opening(false);
         let config = select(&serde_json::from_str(on).unwrap(), None).unwrap();
-        let (agent, events) = test_agent(|| panic!("voice cannot use a process"));
+        let (agent, events) = test_agent();
         let mut agent = agent.with_overlay(select);
         let (opened, talks) = mpsc::channel();
         let opened = Mutex::new(opened);
@@ -1612,9 +1641,13 @@ mod handoff_tests {
 
     #[test]
     fn cloud_revocation_only_stops_the_active_cloud_task() {
-        let (agent, events) = test_agent(|| panic!("unexpected worker launch"));
+        let (agent, events) = test_agent();
         agent.cancel_cloud();
-        for worker in [Worker::Process, Worker::Drive(cloud()), Worker::Handoff(demo())] {
+        #[cfg(not(windows))]
+        let others = [Worker::Process, Worker::Drive(cloud()), Worker::Handoff(demo())];
+        #[cfg(windows)]
+        let others = [Worker::Drive(cloud()), Worker::Handoff(demo())];
+        for worker in others {
             let commands = active(&agent, worker, 1);
             agent.cancel_cloud();
             assert!(agent.is_busy());
@@ -1645,7 +1678,7 @@ mod handoff_tests {
         let mut config = cloud();
         config.args[1] = "--cloud-bar".into();
         let selected = config.clone();
-        let (agent, events) = test_agent(|| panic!("no process fallback"));
+        let (agent, events) = test_agent();
         let agent = agent.with_handoff(|_| None).with_overlay(move |cmd, _| {
             let mut worker = selected.clone();
             if cmd["text"] == "switch" {
@@ -1732,7 +1765,7 @@ mod handoff_tests {
     #[cfg(windows)]
     #[test]
     fn cloud_bar_owns_only_its_own_revocation() {
-        let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
+        let (agent, _) = test_agent();
         let mut launch = cloud();
         launch.args[1] = "--cloud-bar".into();
         let commands = active(&agent, Worker::UiLocal(launch), 1);
@@ -1770,7 +1803,7 @@ mod handoff_tests {
             for config in [private_bar::confine(launch.clone(), "Notes").unwrap(), launch] {
                 let worker = Worker::UiLocal(config);
                 assert_eq!((worker.background_bar(), worker.cloud_bar()), (background, !runs_here));
-                let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
+                let (agent, _) = test_agent();
                 let commands = active(&agent, worker, 1);
                 agent.cancel_cloud();
                 assert_eq!(commands.try_recv().is_ok(), !runs_here, "a key was replaced");
@@ -1787,7 +1820,7 @@ mod handoff_tests {
                 let worker = Worker::Handoff(config);
                 assert_eq!((worker.background_handoff(), worker.hosted_handoff()), (background, !runs_here));
                 assert!(runs_here || !worker.visual_handoff());
-                let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
+                let (agent, _) = test_agent();
                 let commands = active(&agent, worker, 1);
                 agent.cancel_handoff();
                 assert_eq!(commands.try_recv().unwrap()["type"], "stop");
@@ -1816,7 +1849,7 @@ mod handoff_tests {
     #[test]
     fn cloud_revocation_retires_an_unreachable_worker_and_reports_failure_once() {
         for disconnected in [false, true] {
-            let (agent, events) = test_agent(|| panic!("unexpected worker launch"));
+            let (agent, events) = test_agent();
             let commands = active(&agent, Worker::Handoff(cloud()), 0);
             if disconnected {
                 drop(commands);
@@ -1834,7 +1867,7 @@ mod handoff_tests {
 
     #[test]
     fn overlay_preview_asks_before_connecting_and_cancels_without_a_fallback() {
-        let (agent, rx) = test_agent(|| panic!("unexpected worker startup"));
+        let (agent, rx) = test_agent();
         let agent = agent
             .with_overlay(|request, pending| {
                 assert_eq!(request["type"], "start");
@@ -1873,7 +1906,7 @@ mod handoff_tests {
 
     #[test]
     fn visual_bar_start_waits_for_consent_and_revokes_without_a_process() {
-        let (agent, rx) = test_agent(|| panic!("unexpected worker startup"));
+        let (agent, rx) = test_agent();
         let agent = agent.with_handoff(|_| Some(demo())).with_overlay(|request, mode| {
             assert!(crate::native_agent::visual_start(request));
             assert!(mode.is_none());
@@ -1907,7 +1940,7 @@ mod handoff_tests {
 
     #[test]
     fn only_an_admitted_private_drive_can_start_and_revocation_stops_it_once() {
-        let (agent, rx) = test_agent(|| panic!("unexpected child process"));
+        let (agent, rx) = test_agent();
         let agent = agent.with_drive(|_| {
             Some(crate::native_agent::private_drive::launch(
                 std::path::Path::new("absent"),
@@ -1931,7 +1964,7 @@ mod handoff_tests {
 
     #[test]
     fn saved_notes_cannot_disrupt_demo_or_attach_to_native_handoff() {
-        let (agent, rx) = test_agent(|| panic!("unexpected bridge"));
+        let (agent, rx) = test_agent();
         let agent = agent
             .with_handoff(|_| Some(demo()))
             .with_overlay(|_, _| Some(demo()))
@@ -1986,7 +2019,7 @@ mod handoff_tests {
     #[cfg(windows)]
     fn check_visual_worker(launch: Invocation, cancel_planner: bool) {
         let background = crate::native_agent::background_drive::handoff(&launch);
-        let (agent, rx) = test_agent(|| panic!("unexpected process"));
+        let (agent, rx) = test_agent();
         let agent = agent
             .with_handoff(move |_| Some(launch.clone()))
             .with_overlay(|_, _| panic!("Handoff cannot inherit the local bar"))
@@ -2028,7 +2061,7 @@ mod handoff_tests {
     #[test]
     fn local_visual_handoff_requires_fresh_consent_and_omits_the_bars_saved_context() {
         for scope in [Revoke::Handoff, Revoke::Planners] {
-            let (agent, rx) = test_agent(|| panic!("unexpected process"));
+            let (agent, rx) = test_agent();
             let agent = agent
                 .with_handoff(|_| Some(handoff_visual()))
                 .with_overlay(|_, _| panic!("remote cannot use the bar worker"))
@@ -2069,7 +2102,7 @@ mod handoff_tests {
     fn hosted_handoff_omits_the_bars_saved_context_and_asks_in_every_mode() {
         // A server of the person's own needs no key, so nothing looks one up here.
         for mode in ["act", "guide", "dry"] {
-            let (agent, rx) = test_agent(|| panic!("unexpected process"));
+            let (agent, rx) = test_agent();
             let agent = agent
                 .with_handoff(move |_| {
                     let mut worker = cloud();
@@ -2109,7 +2142,7 @@ mod handoff_tests {
             ("allow", json!(true)),
             ("notes_override", json!(true)),
         ] {
-            let (agent, rx) = test_agent(|| panic!("unexpected fallback"));
+            let (agent, rx) = test_agent();
             let agent = agent.with_handoff(|_| Some(handoff_visual()));
             let mut command = json!({"dir":"command","type":"start","task":"restricted","mode":"act","text":"Read Mail",
                 "notes":{"Mail":["Never share this"]},"ui":["confirm_picture"]});
@@ -2123,7 +2156,11 @@ mod handoff_tests {
     #[test]
     fn only_a_core_remote_start_can_select_handoff() {
         // Both paths use an in-memory scripted backend. No desktop or child process.
-        let (agent, rx) = test_agent(demo);
+        let (agent, rx) = test_agent();
+        #[cfg(not(windows))]
+        let agent = agent.with_bridge(demo);
+        #[cfg(windows)]
+        let agent = agent.with_overlay(|_, _| Some(demo()));
         let agent = agent.with_handoff(|command| {
             assert_eq!(command["type"], "start");
             match command["task"].as_str() {
@@ -2158,7 +2195,7 @@ mod handoff_tests {
 
     #[test]
     fn handoff_reuses_only_the_same_configuration_and_never_takes_over_drive() {
-        let (agent, rx) = test_agent(|| panic!("unexpected process startup"));
+        let (agent, rx) = test_agent();
         let agent = agent.with_drive(|_| Some(demo())).with_handoff(|command| {
             assert_ne!(command["task"], "busy");
             let mut config = demo();
@@ -2184,6 +2221,7 @@ mod handoff_tests {
         let drive = agent.generation.load(Ordering::SeqCst);
         assert_ne!(handoff, drive);
         agent.restart();
+        #[cfg(not(windows))]
         agent.start(|_| panic!("prewarm during Drive"));
         agent.send_remote(&start("busy"));
         expect(&rx, "busy", "failed");
@@ -2199,7 +2237,7 @@ mod handoff_tests {
 
     #[test]
     fn overlay_demo_and_remote_tasks_never_share_a_worker_or_boot_a_process() {
-        let (agent, rx) = test_agent(|| panic!("unexpected process startup"));
+        let (agent, rx) = test_agent();
         let agent = agent
             .with_handoff(|command| {
                 assert_eq!(command["task"], "remote");
@@ -2237,7 +2275,7 @@ mod handoff_tests {
             ("guide", "--local-preview"),
             ("act", "--local-visual"),
         ] {
-            let (agent, rx) = test_agent(|| panic!("unexpected process"));
+            let (agent, rx) = test_agent();
             let agent = agent.with_handoff(|_| None).with_overlay(move |command, _| {
                 assert_eq!(command["type"], "start");
                 Some(Invocation {
@@ -2291,7 +2329,7 @@ mod handoff_tests {
 
     #[test]
     fn late_steering_does_not_launch_a_worker_for_a_finished_task() {
-        let (agent, events) = test_agent(|| panic!("late steering started a new process"));
+        let (agent, events) = test_agent();
         let agent = agent
             .with_handoff(|_| None)
             .with_overlay(|_, _| panic!("late steering selected a worker"));
@@ -2306,7 +2344,7 @@ mod handoff_tests {
 
     #[test]
     fn a_local_overlay_worker_handles_the_next_turn_without_opening_an_interpreter() {
-        let (agent, rx) = test_agent(|| panic!("unexpected process"));
+        let (agent, rx) = test_agent();
         let agent = agent.with_handoff(|_| None).with_overlay(|command, mode| {
             if command["type"] == "follow_up" {
                 assert_eq!(serde_json::from_str::<Value>(mode.unwrap()).unwrap()["mode"], "act");
@@ -2339,7 +2377,7 @@ mod handoff_tests {
     #[cfg(windows)]
     #[test]
     fn stopped_dry_plan_never_transfers_a_recap_to_a_different_task_or_worker() {
-        let (agent, rx) = test_agent(|| panic!("unexpected process"));
+        let (agent, rx) = test_agent();
         let agent = agent.with_handoff(|_| None).with_overlay(|command, _| {
             if command["text"] == "Unsupported" {
                 return None;
@@ -2389,7 +2427,7 @@ mod handoff_tests {
 
     #[test]
     fn local_preview_follow_up_without_a_fresh_valid_mode_cannot_default_to_act() {
-        let (agent, rx) = test_agent(|| panic!("unsafe default to a new worker"));
+        let (agent, rx) = test_agent();
         let agent = agent.with_handoff(|_| None).with_overlay(|cmd, _| {
             if cmd["type"] != "start" {
                 return None;
@@ -2422,7 +2460,7 @@ mod handoff_tests {
 
     #[test]
     fn invalid_idle_mode_revokes_the_previous_pending_selection() {
-        let (agent, _) = test_agent(|| panic!("unexpected worker"));
+        let (agent, _) = test_agent();
         let agent = agent.with_handoff(|_| None);
         agent.send(r#"{"dir":"command","type":"set_mode","mode":"act"}"#);
         assert!(agent.admission.lock().unwrap().pending_mode.is_some());
@@ -2434,7 +2472,11 @@ mod handoff_tests {
 
     #[test]
     fn idle_mode_never_warms_a_process_and_follow_up_keeps_only_mode_fields() {
-        let (agent, rx) = test_agent(demo);
+        let (agent, rx) = test_agent();
+        #[cfg(not(windows))]
+        let agent = agent.with_bridge(demo);
+        #[cfg(windows)]
+        let agent = agent.with_overlay(|_, _| Some(demo()));
         let agent = agent.with_handoff(|_| Some(demo()));
         agent.send(r#"{"dir":"command","type":"set_mode","mode":"act","background":true,"text":"discard"}"#);
         assert!(agent.running.lock().unwrap().is_none());
@@ -2477,10 +2519,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         (
-            Agent::new(
-                shell(script),
-                Arc::new(move |line| tx.lock().unwrap().send(line).unwrap()),
-            ),
+            Agent::new(Arc::new(move |line| tx.lock().unwrap().send(line).unwrap())).with_bridge(shell(script)),
             rx,
         )
     }
@@ -2536,7 +2575,7 @@ mod tests {
             cwd: "/".into(),
             env: vec![],
         };
-        let agent = Agent::new(missing, Arc::new(move |line| tx.lock().unwrap().send(line).unwrap()));
+        let agent = Agent::new(Arc::new(move |line| tx.lock().unwrap().send(line).unwrap())).with_bridge(missing);
         agent.send(START);
         let event: serde_json::Value = serde_json::from_str(&rx.recv_timeout(WAIT).unwrap()).unwrap();
         assert!(event["reason"]
@@ -2707,10 +2746,7 @@ mod tests {
             }
             invocation
         };
-        let agent = Agent::new(
-            missing_once,
-            Arc::new(move |line| tx.lock().unwrap().send(line).unwrap()),
-        );
+        let agent = Agent::new(Arc::new(move |line| tx.lock().unwrap().send(line).unwrap())).with_bridge(missing_once);
         agent.start(|_| true);
         assert!(rx.try_recv().is_err());
         agent.send(START);

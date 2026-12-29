@@ -38,7 +38,7 @@ fn a_change_from_this_computer_reaches_every_planner_and_no_mcp_task_gets_notes_
         (false, &["--private-text", "Notes"], local, "act"),
         (false, &["--private-guide", "Notes"], local, "guide"),
     ] {
-        let (agent, rx) = test_agent(|| panic!("unexpected process"));
+        let (agent, rx) = test_agent();
         let chosen = worker(args, model);
         let agent = if remote {
             agent.with_handoff(move |_| Some(chosen.clone()))

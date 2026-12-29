@@ -269,9 +269,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         .map(str::to_owned);
         let ears = self.ears();
-        let desktop = self
-            .desktop
-            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+        let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
         let bound = scope.map_or(Ok(()), |shared| desktop.bind_private(&shared, &op.data));
         let result = bound.and_then(|()| {
             if kind == OPEN {
@@ -400,9 +398,7 @@ impl<F: Fn(String)> Engine<F> {
         if self.private || self.keeps_to_one_app() {
             return self.refuse(task, id, PRIVATE_LIST);
         }
-        let desktop = self
-            .desktop
-            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+        let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(self.door));
         let result = desktop.app_names(cancelled);
         if interrupted(cancelled) {
             return self.interrupted_result(task, id);

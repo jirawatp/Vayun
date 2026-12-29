@@ -46,7 +46,7 @@ impl<F: Fn(String)> Engine<F> {
             return Err(INTERRUPTED);
         }
         let app = pin.app().to_owned();
-        let mut desktop = Desktop::with_door(&self.invocation.cwd, Door::Closed);
+        let mut desktop = Desktop::with_door(Door::Closed);
         let image = desktop.first_image(pin, cancelled)?;
         // No reusable observation, input capability or caption goes to the model.
         drop(desktop);

@@ -1,15 +1,19 @@
 //! What macOS lets the agent do. The agent sees and uses apps through the computer-use helper
 //! (Jiuwen CUA), so the permissions belong to that helper; its own command reports and asks for them.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(windows))]
+use std::path::PathBuf;
 use std::process::Command;
+#[cfg(not(windows))]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
 use serde_json::Value;
 
-use crate::backend::python;
-use crate::login_env::run_with_timeout;
+#[cfg(not(windows))]
+use crate::{backend::python, login_env::run_with_timeout};
 
 /// The tray menu's item that opens the setup window. Only macOS has permissions to give.
 pub const SETUP_ITEM: &str = if cfg!(target_os = "macos") { "Permissions and key…" } else { "Setup and keys…" };
@@ -35,9 +39,11 @@ impl Permissions {
 }
 
 /// How long a check or a request may take before it is given up on.
+#[cfg(not(windows))]
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The status line the helper's command prints, among whatever else it prints.
+#[cfg(not(windows))]
 pub fn parse(output: &str) -> Option<Permissions> {
     let value = output
         .lines()
@@ -52,12 +58,14 @@ pub fn parse(output: &str) -> Option<Permissions> {
 
 /// The helper's `computer-use-permissions` command, run through the bridge's Python. Installed
 /// console scripts name the interpreter by an absolute path, which a bundled runtime does not keep.
+#[cfg(not(windows))]
 const HELPER: &str =
     "import sys; from computer_use_native_tools.native import permissions_cli; sys.exit(permissions_cli())";
 
 /// The program and arguments that run the permission helper, asking for permissions when `request`.
+#[cfg(not(windows))]
 pub fn helper(bridge_dir: &Path, request: bool) -> (PathBuf, Vec<&'static str>) {
-    let python = python(bridge_dir, false);
+    let python = python(bridge_dir);
     let mut args = python.flags.to_vec();
     args.extend(["-c", HELPER]);
     if request {
@@ -66,7 +74,20 @@ pub fn helper(bridge_dir: &Path, request: bool) -> (PathBuf, Vec<&'static str>) 
     (python.program, args)
 }
 
+/// Windows asks for no permission.
+#[cfg(windows)]
+pub fn check(_bridge_dir: &Path) -> Result<Permissions, String> {
+    Ok(Permissions::ALL)
+}
+
+/// Windows has no permission to ask for.
+#[cfg(windows)]
+pub fn request(_bridge_dir: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 /// What is granted now. Only macOS asks; elsewhere everything counts as granted.
+#[cfg(not(windows))]
 pub fn check(bridge_dir: &Path) -> Result<Permissions, String> {
     if !cfg!(target_os = "macos") {
         return Ok(Permissions::ALL);
@@ -78,6 +99,7 @@ pub fn check(bridge_dir: &Path) -> Result<Permissions, String> {
 }
 
 /// Opens System Settings at the first missing permission, with the helper's guide beside it.
+#[cfg(not(windows))]
 pub fn request(bridge_dir: &Path) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
         return Ok(());
@@ -128,7 +150,7 @@ fn reset_with(tccutil: &Path, permission: Permission) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
@@ -183,7 +205,7 @@ mod tests {
     fn the_helper_runs_through_the_python_that_runs_the_bridge() {
         let dir = tempfile::tempdir().unwrap();
         let (program, args) = helper(dir.path(), false);
-        assert_eq!(program, python(dir.path(), false).program);
+        assert_eq!(program, python(dir.path()).program);
         assert_eq!(args[..4], ["-B", "-s", "-E", "-c"]);
         assert!(args[4].contains("permissions_cli"));
         assert_eq!(args.len(), 5);

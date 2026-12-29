@@ -907,8 +907,7 @@ impl Planner {
                     true => numbered::covered(rules, numbered),
                     false => numbered::ahead(rules, numbered),
                 };
-                #[cfg_attr(not(windows), allow(unused_mut))]
-                let (wire, mut frame) = visual::prepare_background(
+                let (wire, frame) = visual::prepare_background(
                     body,
                     previous,
                     image,
@@ -917,9 +916,7 @@ impl Planner {
                     only,
                 )?;
                 #[cfg(windows)]
-                if let Some(frame) = &mut frame {
-                    frame.numbered = numbered.is_some();
-                }
+                let frame = frame.map(|frame| frame.with_numbers(numbered.is_some()));
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
             } else {
