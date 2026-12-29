@@ -16,9 +16,9 @@ has its numbers and how they were taken in its message (`git log 609ebea..`).
 
 | Metric | Phase | Before | After | How measured | Still to confirm on Windows |
 | --- | --- | ---: | ---: | --- | --- |
-| `vayun.exe`, bytes | 1 | `70aabdfa`: 19,021,824 | 10,326,016 | Cross build of each source with its own official options and pages, stripped | Size of `src-tauri\target\release\vayun.exe` after `scripts\build-exe.ps1` |
-| `vayun.exe`, bytes | 2 | `1914c1e5`: 19,731,456 | 10,326,016 | The same | The same |
-| `vayun-mcp.exe`, bytes | 2 | `1914c1e5`: 18,328,576 | 2,277,376 | The same | Size of `vayun-mcp.exe` from the same build |
+| `vayun.exe`, bytes | 1 | `70aabdfa`: 19,021,824 | 10,321,408 | Cross build of each source with its own official options and pages, stripped | Size of `src-tauri\target\release\vayun.exe` after `scripts\build-exe.ps1` |
+| `vayun.exe`, bytes | 2 | `1914c1e5`: 19,731,456 | 10,321,408 | The same | The same |
+| `vayun-mcp.exe`, bytes | 2 | `1914c1e5`: 18,328,576 | 2,281,472 | The same | Size of `vayun-mcp.exe` from the same build |
 | Pages built into the program, bytes | 1, 2 | 399,364 | 323,656 | `du -sb dist` | None, the files are the same |
 | Whole installation, bytes | 1 | 513,444,569 | about 39,162,000 | [Record](agent-deps-size.json) of an installed app two days newer than `70aabdfa`, with the same recipe for its Python; sum of the files of today, with the programs of the cross build | `disk_bytes` of the kit |
 | Whole installation, bytes | 2 | 46,203,848 | about 39,162,000 | Record of the last Windows package before `1914c1e5`; the same sum | The same |
@@ -32,7 +32,7 @@ are 4.6 to 4.7 MB and 0.7 MB below that, not 9 and 16 MB. No Windows build of to
 
 Both programs passed the checks of `scripts/windows-artifact.ps1` in PowerShell 7 and started under Wine: the
 offline probe of the driver, and the tool lists of the MCP server in its three modes.
-The library tests also pass under Wine when they are built with the options of the scripts (2,605 names, 24 of them
+The library tests also pass under Wine when they are built with the options of the scripts (2,625 names, 24 of them
 ignored).
 The release loads thirteen system libraries at their first use, and eleven for the screen only in a mode that has one
 (`LATER` and `SCREEN` in [build.rs](../../src-tauri/build.rs)). The MCP process answers without them. The app and the driver
@@ -183,32 +183,68 @@ failing test or by a count. The commits after `e785d09` say how.
 **Numbers that did not hold** are corrected in the tables: the time to a ready driver, the matrix loops of the locator, and the
 gain in size on a PC.
 
+## The last steps
+
+What stood open after the review and could be done without a PC is done. The code before these steps is `aec88ba`. They were
+read once more by another reader as well.
+
+- **A stop while a connection to a realtime model or voice opens** ends the wait at once. Windows opens the connection on the
+  thread that reads it later, and the thread that waits looks at the stop, its limit and the person's hands by itself. With a
+  made-up service that answered late or not at all, the wait after a stop took 0.7 to 11.9 s under Wine. Now it takes 0.03 ms
+  (median, the longest 6.6 ms). A normal opening takes up to 1 ms more.
+- **The MCP process** has two threads and not three, and it and the scripted worker load no library of the screen
+  ([numbers](#both-starts-and-today-side-by-side)).
+- **A connected agent** gets only the fields that a client reads. The number of a step, how many there are, whether it is a dry
+  run and whether a pause can be resumed no longer leave the app, on every system. Older clients answer the same as before.
+- **The second sentence of the OpenRouter voice** is asked for at once when the first request could not start: after 0.06 ms and
+  not 1,000 (median of 9 on Linux).
+- **The kit** starts both builds once before the first block of a workload and does not use those times, so the first block
+  follows the same runs as every other. Reports have a new format, so both builds need a report of this kit.
+- **The Demo** leaves out the commands of Tauri that no page uses: 8,598,528 bytes and not 10,105,344 in a cross build.
+  `vayun-mcp.exe` has no pages, and the setting changes nothing there.
+- **GitHub** has a job that runs the library's tests on a Mac. A manual run of `tests.yml` also runs the check of the driver on
+  a real Windows desktop, so a branch needs no pull request for it.
+
+The second reading found two faults in the new MCP process, and one more on macOS and Linux:
+
+- It stayed behind when its client stopped reading the answers and kept the input open. It ends at once now, as before.
+- A stop or a plan could get its answer from a connection that was already gone. The end of a connection now comes before a
+  limit that has passed.
+- macOS and Linux looked at the clock before the bytes that had come. A pause that is there already now counts before the next
+  step of a plan.
+
 ## What stays open
 
 None of these lets an input out that was not approved.
 
-- While Windows opens a connection for a realtime model or voice, a stop is seen only between its stages: up to 3 s for the
-  name, 4 s to connect and 8 s for the upgrade. The connection can still open then, but no word or picture of the task
-  goes over it.
+- The step that Windows is in when a stop ends the opening of a realtime connection ends by itself: up to 3 s for the name,
+  4 s to connect and 8 s for the upgrade. An upgrade on its way can still reach the service, with the key in its header. No word
+  or picture of the task goes over it. Until it ends it holds one of the three places for such connections. A TLS handshake has
+  no limit of its own: under Wine it ended only when the other side hung up.
+- A stop that comes while a realtime connection is stuck in sending waits for the limit of 3 s for sending.
+- A picture for a choice in a plan of a connected agent can still go to the decision model when a stop or Private mode comes while
+  its connection opens. Both are looked at right before the request and after the answer, which is then not used. It was so
+  before this round. Ending the request itself would change code that macOS and Linux use as well.
 - A request that is written at the very moment the server closes the connection fails. It is not sent again, because nobody
   can tell whether it arrived.
 - A caret or an animation in a covered window can end the wait after a click before its effect shows. The next picture is
   then an early one, and a model can take it for no effect and propose the click again.
-- In a rare case the second sentence of the OpenRouter voice comes up to 1 s later.
 - A shell that takes longer than 2.5 s for a name leaves the application id. The app is then not proposed by its name.
 - The app cannot check that the first digest of a picture belongs to its PNG. Both come from its own driver.
 - A click on a whole screen, area mode and the frames for a connected agent still pack and send PNG files.
-- The first run after a restart in the kit is always one of the original build
-  ([what that does](../../docs/performance.md)).
+- If the Roaming folder was moved and an old `mcp.json` is still in the usual place, the MCP process tries its old address
+  and token first. If they do not work there, it asks Windows where the folder is.
 - Suites of `test_windows.py` that build release programs run in the Windows job of 1,920 MiB. The compiler needs more.
-- No job compiles the tests of the library for macOS.
-- The scripts for the Demo and the MCP package do not leave out unused commands of Tauri.
+- The late load of the libraries has never been linked by the linker for Windows, which does it in the release. Under Wine a
+  build imitates it.
+- No changed workflow has run on GitHub yet, and neither has the new job for macOS.
+- No step of the [checklist](next/windows-checks.md) has been done on a PC.
 
 ## What got larger or slower
 
-- The review added 45,568 bytes to `vayun.exe` and 1,024 to `vayun-mcp.exe`. The MCP process with two threads and without the
-  libraries of the screen added 5,120 to `vayun-mcp.exe`.
-- The largest compiler process of the build needs 3,022 MiB. It was 2,623 MiB for `70aabdfa` and 2,711 MiB for `1914c1e5`.
+- The review added 45,568 bytes to `vayun.exe` and 1,024 to `vayun-mcp.exe`. The last steps added 4,096 to
+  `vayun-mcp.exe` and took 4,608 off `vayun.exe`.
+- The largest compiler process of the build needs 3,019 MiB. It was 2,623 MiB for `70aabdfa` and 2,711 MiB for `1914c1e5`.
 - Photographs as PNG are up to 5.6% larger, and one made-up scene 6.6%. All 16 test pictures together are 0.1% larger.
 - A message to a covered window opens one more capture, for two frames and one copy.
 - A driver that is connected holds 56 KB more for its answers.
@@ -346,7 +382,7 @@ memory of the MCP process does not grow after its first plan, for 680 cycles of 
 | Observation | Better around the picture: the worker answered in 0.16 and not 16 ms in the old records. | Around the picture equal. The picture itself is open. For: one process in place of two, faster loops, and a driver that starts while the first question is open. Against: nobody has timed the C# side. | `first_observe_ms`, `observe_new_ms`, `observe_ms` of `window` |
 | Age of a picture | As Phase 2. | Open, as Wine has no compositor. For: fewer waits, one graphics device. | `picture_age_ms`, `stale_frames` of `window` |
 | Question on the screen | Better: no Python between the worker and the page. | Likely equal: the same path. A driver starts only after the question went out. | `shown_ms` of `question`, `approval_ms` of `desktop-demo` and `worker` |
-| Stop | Better: 3.9 against 0.15 ms in `mcp-handoff`. | MCP equal within the noise (0.28 and 0.26 ms in `mcp-drive`). Faster while a model thinks, which the kit does not see. | `stop_ms`, `cancel_ms` of every workload |
+| Stop | Better: 3.9 against 0.15 ms in `mcp-handoff`. | MCP equal within the noise (0.28 and 0.26 ms in `mcp-drive`). Faster while a model thinks or a realtime connection opens, which the kit does not see. | `stop_ms`, `cancel_ms` of every workload |
 | Throughput | Better: 14 times as many cycles in `mcp-drive`. | Equal within 2%. Nothing in this round aims at it. | `work_per_s` of `window`. The MCP workloads can fall on either side |
 | CPU | Better. | A start of MCP or the worker costs 65% less under Wine, the paced work with plans 6% less, other cycles the same. At rest the bar has no timer. | `cpu_start_ms`, `cpu_active_ms`, `cpu_total_ms` of every workload |
 | Memory, steady | Better: no Python worker (25.8 MB in the old records). | MCP and worker half under Wine, and less by the libraries of the screen on a PC. The app equal. For, with a driver: one small process and not the C# driver with its helpers. | `private_idle`, `ws_idle` of `desktop-demo` and `window` |
@@ -363,7 +399,7 @@ memory of the MCP process does not grow after its first plan, for 680 cycles of 
 | GPU of the mascot | Less for a personal picture. | The same. Glide still draws all the time. | Task Manager with the mascot on and off |
 
 The kit runs `driver-pipe` for Phase 2 only. There it compares the C# driver with today's: start, transactions, handles, threads
-and memory. Today's driver under Wine gave 185 ms, 1.1 ms, 76, 8 and 39.5 MB, together with the process that asks it.
+and memory. Today's driver under Wine gave 135 ms, 1.1 ms, 55, 8 and 33.2 MB, together with the process that asks it.
 About half of that memory is copies of the program.
 
 ### What was worse, and what may be

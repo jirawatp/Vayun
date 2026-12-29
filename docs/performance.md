@@ -329,12 +329,12 @@ They are not the sizes of the Windows release, which another linker makes.
 
 | Bytes | 70aabdfa | 1914c1e5 | 609ebea | With the steps below |
 | --- | ---: | ---: | ---: | ---: |
-| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,326,016 |
-| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,277,376 |
-| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,022 |
+| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,321,408 |
+| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,281,472 |
+| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,019 |
 
 The last column also has the other changes listed in [optimize-23.md](../qa/windows-runtime/optimize-23.md). Together they
-add about 45 KB to `vayun.exe`.
+add about 40 KB to `vayun.exe`.
 70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
 The linker for Windows drops unused functions by itself, so the difference is smaller there. Real Windows builds had
 15,017,472 bytes for `vayun.exe` of 70aabdfa ([record](../qa/handoff/70aabdfa.json)), 14,888,960 shortly before 1914c1e5 and
@@ -351,7 +351,7 @@ imitates this with another linker (one section per function, unused and equal on
 | Compile the libraries in one unit each | 10,280,960 |
 
 The [Demo](building.md#windows-demo-preview) is built the same way. Without Tauri's unused commands its program has
-8,600,576 bytes in such a cross build, with them 10,096,640. `vayun-mcp.exe` has no pages. It contains none of these
+8,598,528 bytes in such a cross build, with them 10,105,344. `vayun-mcp.exe` has no pages. It contains none of these
 commands with or without the setting.
 
 Tried and left out: `lto = "thin"` (15,073,280 bytes after the first step, and more processor time), one unit for the
