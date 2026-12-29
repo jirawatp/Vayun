@@ -93,6 +93,17 @@ class WindowsBuildOptions(unittest.TestCase):
         for crate in used:
             self.assertIn(f"- native/{crate}/**\n", paths)
 
+    def test_the_tests_of_every_crate_in_the_app_run(self) -> None:
+        cargo = toml("Cargo.toml")
+        tables = (cargo["dependencies"], *(table.get("dependencies", {}) for table in cargo["target"].values()))
+        ours = {Path(item["path"]).name for table in tables for item in table.values()
+                if isinstance(item, dict) and "path" in item}
+        self.assertLessEqual({"realtime", "speech", "vision"}, ours)
+        for name, folder in ((".github/workflows/tests.yml", "native/"), ("scripts/test.sh", "")):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for crate in ours:
+                self.assertTrue(f"cargo test --locked --quiet --manifest-path {folder}{crate}/Cargo.toml\n" in text, (name, crate))
+
 
 if __name__ == "__main__":
     unittest.main()
